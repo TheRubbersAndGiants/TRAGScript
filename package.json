@@ -1,0 +1,29 @@
+{
+  "name": "tragscript",
+  "version": "0.1.0",
+  "description": "TRAGScript compiler for The Rubbers and Giants (ontrag.fyi)",
+  "license": "MIT",
+  "type": "module",
+  "module": "index.ts",
+  "bin": {
+    "tragc": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build src/cli.ts --outdir dist --target node",
+    "prepublishOnly": "bun test && bun run build",
+    "tragc": "bun run src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  }
+}

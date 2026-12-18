@@ -1,0 +1,385 @@
+import type { SourceSpan } from "./token.ts";
+
+export interface BaseNode {
+  span: SourceSpan;
+}
+
+export type Program = {
+  kind: "Program";
+  body: Statement[];
+} & BaseNode;
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export interface NamedTypeNode extends BaseNode {
+  kind: "NamedType";
+  name: string;
+}
+
+export interface StarTypeNode extends BaseNode {
+  kind: "StarType";
+}
+
+export interface ArrayTypeNode extends BaseNode {
+  kind: "ArrayType";
+  elementType: TypeNode;
+}
+
+export interface FunctionTypeNode extends BaseNode {
+  kind: "FunctionType";
+  params: TypeNode[];
+  returnType: TypeNode;
+}
+
+export interface ObjectTypeFieldNode {
+  name: string;
+  type: TypeNode;
+  span: SourceSpan;
+}
+
+export interface ObjectTypeNode extends BaseNode {
+  kind: "ObjectType";
+  fields: ObjectTypeFieldNode[];
+}
+
+export type TypeNode =
+  | NamedTypeNode
+  | StarTypeNode
+  | ArrayTypeNode
+  | FunctionTypeNode
+  | ObjectTypeNode;
+
+// ---------------------------------------------------------------------------
+// Statements and declarations
+// ---------------------------------------------------------------------------
+
+export type DeclarationKind = "var" | "const";
+
+export interface VarBinding {
+  name: string;
+  typeAnnotation?: TypeNode;
+  initializer?: Expression;
+  span: SourceSpan;
+}
+
+export interface VarDeclStatement extends BaseNode {
+  kind: "VarDecl";
+  /** `let` is normalized to `const`; both are immutable bindings. */
+  declarationKind: DeclarationKind;
+  bindings: VarBinding[];
+}
+
+export interface AmbientBinding {
+  name: string;
+  typeAnnotation?: TypeNode;
+  span: SourceSpan;
+}
+
+/** Ambient host declaration such as `declare var analytics: dynamic`. Emits no JavaScript. */
+export interface AmbientDeclaration extends BaseNode {
+  kind: "AmbientDeclaration";
+  declarationKind: DeclarationKind;
+  bindings: AmbientBinding[];
+}
+
+export interface Parameter {
+  name: string;
+  typeAnnotation?: TypeNode;
+  defaultValue?: Expression;
+  /** Present for AS4 constructor parameter properties (`var`/`const`/`let`). */
+  propertyKind?: DeclarationKind;
+  span: SourceSpan;
+}
+
+export interface FunctionDeclaration extends BaseNode {
+  kind: "FunctionDeclaration";
+  name: string;
+  params: Parameter[];
+  returnType?: TypeNode;
+  body: BlockStatement;
+}
+
+export interface FieldDeclaration extends BaseNode {
+  kind: "FieldDeclaration";
+  name: string;
+  /** `let` is normalized to `const`. */
+  declarationKind: DeclarationKind;
+  typeAnnotation?: TypeNode;
+  initializer?: Expression;
+}
+
+export interface ConstructorDeclaration extends BaseNode {
+  kind: "ConstructorDeclaration";
+  params: Parameter[];
+  returnType?: TypeNode;
+  body: BlockStatement;
+}
+
+export interface MethodDeclaration extends BaseNode {
+  kind: "MethodDeclaration";
+  name: string;
+  params: Parameter[];
+  returnType?: TypeNode;
+  body: BlockStatement;
+}
+
+export interface ClassDeclaration extends BaseNode {
+  kind: "ClassDeclaration";
+  name: string;
+  superClass?: string;
+  superClassSpan?: SourceSpan;
+  members: ClassMember[];
+}
+
+export type ClassMember = FieldDeclaration | ConstructorDeclaration | MethodDeclaration;
+
+export interface BlockStatement extends BaseNode {
+  kind: "Block";
+  statements: Statement[];
+}
+
+export interface IfStatement extends BaseNode {
+  kind: "If";
+  test: Expression;
+  consequent: BlockStatement;
+  alternate?: BlockStatement;
+}
+
+export interface WhileStatement extends BaseNode {
+  kind: "While";
+  test: Expression;
+  body: BlockStatement;
+}
+
+export interface ForInStatement extends BaseNode {
+  kind: "ForIn";
+  variable: string;
+  variableTypeAnnotation?: TypeNode;
+  variableSpan: SourceSpan;
+  iterable: Expression;
+  body: BlockStatement;
+}
+
+export interface BreakStatement extends BaseNode {
+  kind: "Break";
+}
+
+export interface ContinueStatement extends BaseNode {
+  kind: "Continue";
+}
+
+export interface ReturnStatement extends BaseNode {
+  kind: "Return";
+  value?: Expression;
+}
+
+export type AssignmentOperator =
+  | "="
+  | "+="
+  | "-="
+  | "*="
+  | "/="
+  | "%="
+  | "<<="
+  | ">>="
+  | "&="
+  | "^="
+  | "|=";
+
+export interface AssignmentStatement extends BaseNode {
+  kind: "Assignment";
+  target: AssignmentTarget;
+  operator: AssignmentOperator;
+  value: Expression;
+}
+
+export interface ExpressionStatement extends BaseNode {
+  kind: "ExpressionStatement";
+  expression: Expression;
+}
+
+export type Statement =
+  | VarDeclStatement
+  | AmbientDeclaration
+  | FunctionDeclaration
+  | ClassDeclaration
+  | BlockStatement
+  | IfStatement
+  | WhileStatement
+  | ForInStatement
+  | BreakStatement
+  | ContinueStatement
+  | ReturnStatement
+  | AssignmentStatement
+  | ExpressionStatement;
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+export interface NumberLiteral extends BaseNode {
+  kind: "NumberLiteral";
+  raw: string;
+  value: number;
+  isFloat: boolean;
+  isHex: boolean;
+}
+
+export interface StringLiteral extends BaseNode {
+  kind: "StringLiteral";
+  value: string;
+}
+
+export interface InterpolatedStringPart {
+  kind: "text" | "expr";
+  value?: string;
+  expression?: Expression;
+}
+
+export interface InterpolatedString extends BaseNode {
+  kind: "InterpolatedString";
+  parts: Array<
+    | { kind: "text"; value: string }
+    | { kind: "expr"; expression: Expression }
+  >;
+}
+
+export interface BooleanLiteral extends BaseNode {
+  kind: "BooleanLiteral";
+  value: boolean;
+}
+
+export interface NullLiteral extends BaseNode {
+  kind: "NullLiteral";
+}
+
+export interface Identifier extends BaseNode {
+  kind: "Identifier";
+  name: string;
+}
+
+export interface ThisExpression extends BaseNode {
+  kind: "ThisExpression";
+}
+
+export interface SuperExpression extends BaseNode {
+  kind: "SuperExpression";
+}
+
+export interface MemberExpression extends BaseNode {
+  kind: "MemberExpression";
+  object: Expression;
+  property: string;
+  propertySpan: SourceSpan;
+}
+
+export interface IndexExpression extends BaseNode {
+  kind: "IndexExpression";
+  object: Expression;
+  index: Expression;
+}
+
+export interface ArrayLiteral extends BaseNode {
+  kind: "ArrayLiteral";
+  elements: Expression[];
+}
+
+export interface ObjectLiteralProperty {
+  key: string;
+  value: Expression;
+  span: SourceSpan;
+}
+
+export interface ObjectLiteral extends BaseNode {
+  kind: "ObjectLiteral";
+  properties: ObjectLiteralProperty[];
+}
+
+export interface FunctionExpression extends BaseNode {
+  kind: "FunctionExpression";
+  params: Parameter[];
+  returnType?: TypeNode;
+  body: BlockStatement;
+  /** Present for concise arrow bodies such as `x => x * 2`. */
+  expressionBody?: Expression;
+}
+
+export type UnaryOperator = "+" | "-" | "!" | "~";
+
+export interface UnaryExpression extends BaseNode {
+  kind: "UnaryExpression";
+  operator: UnaryOperator;
+  operand: Expression;
+}
+
+export type BinaryOperator =
+  | "+"
+  | "-"
+  | "*"
+  | "/"
+  | "%"
+  | "<<"
+  | ">>"
+  | "<"
+  | "<="
+  | ">"
+  | ">="
+  | "=="
+  | "!="
+  | "==="
+  | "!=="
+  | "&"
+  | "^"
+  | "|"
+  | "&&"
+  | "||";
+
+export interface BinaryExpression extends BaseNode {
+  kind: "BinaryExpression";
+  operator: BinaryOperator;
+  left: Expression;
+  right: Expression;
+}
+
+export interface ConditionalExpression extends BaseNode {
+  kind: "ConditionalExpression";
+  test: Expression;
+  consequent: Expression;
+  alternate: Expression;
+}
+
+export interface CallExpression extends BaseNode {
+  kind: "CallExpression";
+  callee: Expression;
+  args: Expression[];
+}
+
+export interface NewExpression extends BaseNode {
+  kind: "NewExpression";
+  callee: Identifier;
+  args: Expression[];
+}
+
+export type AssignmentTarget = Identifier | MemberExpression | IndexExpression;
+
+export type Expression =
+  | NumberLiteral
+  | StringLiteral
+  | InterpolatedString
+  | BooleanLiteral
+  | NullLiteral
+  | Identifier
+  | ThisExpression
+  | SuperExpression
+  | MemberExpression
+  | IndexExpression
+  | ArrayLiteral
+  | ObjectLiteral
+  | FunctionExpression
+  | UnaryExpression
+  | BinaryExpression
+  | ConditionalExpression
+  | CallExpression
+  | NewExpression;

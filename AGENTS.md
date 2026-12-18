@@ -1,0 +1,7 @@
+# TRAGScript Compiler Rules
+- **Identity:** This project is **TRAGScript**, the scripting language for *The Rubbers and Giants* (`ontrag.fyi`). Source files use the `.trag` extension, and the CLI compiler/runner is `tragc`.
+- **Source of Truth:** Consult the ActionScript 4 grammar and spec files in `./specs` as the core foundation for static typing, type inference, and compiler architecture.
+- **Language Philosophy (TIMTOWTDI):** Blend AS4's fast, inferred static typing with Ruby's "There Is More Than One Way To Do It" ergonomics. Make semicolons optional, support type inference alongside optional explicit type annotations, allow `#{}` string interpolation, and normalize syntactic aliases into a unified AST.
+- **Architecture:** Build a TypeScript transpiler: Lexer -> Parser (AST) -> Type Checker -> ES2022 JavaScript Generator.
+- **Testing:** Every new feature must include a unit test via `bun test` that compiles a `.trag` snippet and verifies valid JS output and runtime behavior.
+- **DRY Engineering & Syntax:** Keep the compiler codebase strictly DRY—extract shared AST, type-checking, and codegen helpers rather than duplicating logic across features. In TRAGScript syntax, eliminate boilerplate repetition (support default parameter values, concise constructor field declarations, and inferred types).

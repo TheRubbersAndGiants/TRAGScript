@@ -1,0 +1,64 @@
+// TRAGScript example
+
+class BaseItem {
+  const kind: String = "base"
+
+  constructor(var label: String, var value: int = 10) {}
+
+  function describe(): String {
+    return "#{this.label} has value #{this.value}"
+  }
+}
+
+class SpecialItem extends BaseItem {
+  constructor(label: String, var bonus: int = 2) {
+    super(label, 12)
+  }
+
+  function describe(): String {
+    return "Special #{this.label} adds #{this.bonus} and #{super.describe()}"
+  }
+}
+
+const items: BaseItem[] = [
+  new BaseItem("Foo"),
+  SpecialItem("Bar", 3)
+]
+
+for (i in items) {
+  const item = items[i]
+  puts(item.describe())
+}
+
+const numbers: int[] = [3, 8, 12, 5]
+const doubled: Array<int> = numbers.map((n: int) => n * 2)
+const filtered: Array.<int> = doubled.select(n => n >= 10)
+const extras: []int = [1, 2]
+var total = 0
+for (i in filtered) {
+  total += filtered[i]
+}
+for (i in extras) {
+  total += extras[i]
+}
+
+doubled.each((value: int) => puts("value #{value}"))
+
+const user: { name: String, role: String, score: int } = {
+  name: "Alice",
+  role: "Editor",
+  score: 0
+}
+user.score += 2
+puts("#{user.name} (#{user.role}): #{user.score}")
+
+var count = 0
+while (count < 3) {
+  count += 1
+}
+if (count == 3 and total > 0) {
+  puts("Done!")
+} else {
+  puts("Pending")
+}
+puts("Filtered total: #{total}") unless total == 0

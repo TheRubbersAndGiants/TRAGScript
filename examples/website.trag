@@ -1,0 +1,65 @@
+// TRAGScript website example
+// Shows DOM events, keyboard shortcuts, ambient declarations, and Ruby helpers.
+
+declare var analytics: dynamic
+
+class Shortcut {
+  constructor(var key: String, var action: String) {}
+
+  function label(): String {
+    return "#{this.action} (#{this.key.upcase})"
+  }
+}
+
+const shortcuts: Shortcut[] = [
+  new Shortcut("s", "save"),
+  Shortcut("k", "search"),
+  Shortcut("?", "help")
+]
+
+const shortcutKeys = shortcuts.map(shortcut => shortcut.key.upcase)
+const shortcutSummary = shortcutKeys.join(" / ")
+puts("Shortcuts: #{shortcutSummary}")
+
+const labels: String[] = ["home", "about", "contact"]
+const labelSummary = labels.join(" | ")
+puts("Nav: #{labelSummary}")
+puts("Has about? #{labels.include?("about")}")
+puts("Empty nav? #{labels.empty?}")
+
+const headline = "Hello World"
+const headlineLower = headline.downcase
+const headlineUpper = headline.upcase
+puts(headlineLower)
+puts(headlineUpper)
+puts("Headline mentions World? #{headline.include?("World")}")
+puts("Headline empty? #{headline.empty?}")
+
+const app: HTMLElement = document.getElementById("app")
+const status: HTMLElement = document.getElementById("status")
+status.textContent = "Ready"
+
+app.addEventListener("click", (event: MouseEvent) => {
+  const position = "#{event.clientX}, #{event.clientY}"
+  status.textContent = "Clicked at #{position}"
+})
+
+document.addEventListener("keydown", (event: KeyboardEvent) => {
+  const pressed = event.key.downcase
+
+  for (i in shortcuts) {
+    const shortcut = shortcuts[i]
+    const shortcutKey = shortcut.key.downcase
+    if (pressed == shortcutKey or pressed == shortcut.key) {
+      event.preventDefault()
+      analytics.track("shortcut", shortcut.action)
+      const label = shortcut.label()
+      status.textContent = "Shortcut: #{label}"
+      break
+    }
+  }
+
+  if (pressed == "escape") {
+    status.innerHTML = "<strong>Menu closed</strong>"
+  }
+})
