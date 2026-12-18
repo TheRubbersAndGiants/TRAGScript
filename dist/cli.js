@@ -3,24 +3,28 @@
 // src/cli.ts
 import {
   mkdirSync as mkdirSync2,
-  readFileSync as readFileSync2,
+  readFileSync as readFileSync3,
   realpathSync,
   watch as fsWatch,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname as dirname2, resolve as resolve2 } from "node:path";
+import { dirname as dirname3, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/build.ts
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
+  readFileSync as readFileSync2,
   readdirSync,
   statSync,
   writeFileSync
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname as dirname2, join, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+
+// src/modules.ts
+import { readFileSync } from "node:fs";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 
 // src/diagnostics.ts
 function formatDiagnostic(diagnostic) {
@@ -75,8 +79,8 @@ function objectType(fields) {
 function functionType(params, returnType, minArgs = params.length) {
   return { kind: "function", params, minArgs, returnType };
 }
-function instanceType(name, base) {
-  return base ? { kind: "instance", name, base } : { kind: "instance", name };
+function instanceType(name, base, id = name) {
+  return base ? { kind: "instance", name, id, base } : { kind: "instance", name, id };
 }
 function isReferenceType(type) {
   return type.kind === "string" || type.kind === "array" || type.kind === "object" || type.kind === "function" || type.kind === "instance";
@@ -145,7 +149,7 @@ function typesEqual(a, b) {
       return a.params.every((param, index) => typesEqual(param, b.params[index]));
     }
     case "instance":
-      return b.kind === "instance" && a.name === b.name;
+      return b.kind === "instance" && a.id === b.id;
     default:
       return true;
   }
@@ -188,7 +192,7 @@ function commonInstanceType(a, b) {
     aChain.push(current);
   }
   for (let current = b;current; current = current.base) {
-    const match = aChain.find((candidate) => candidate.name === current.name);
+    const match = aChain.find((candidate) => candidate.id === current.id);
     if (match)
       return match;
   }
@@ -267,7 +271,7 @@ function isAssignable(source, target, literal) {
   }
   if (source.kind === "instance" && target.kind === "instance") {
     for (let current = source;current; current = current.base) {
-      if (current.name === target.name)
+      if (current.id === target.id)
         return true;
     }
     return false;
@@ -349,6 +353,8 @@ var BROWSER_GLOBAL_NAMES = [
   "sessionStorage",
   "navigator",
   "location",
+  "Math",
+  "JSON",
   "HTMLElement",
   "Event",
   "KeyboardEvent",
@@ -357,6 +363,16 @@ var BROWSER_GLOBAL_NAMES = [
 function browserEventFields() {
   return new Map([
     ["type", STRING],
+    ["target", DYNAMIC],
+    ["currentTarget", DYNAMIC],
+    ["ctrlKey", BOOL],
+    ["metaKey", BOOL],
+    ["shiftKey", BOOL],
+    ["altKey", BOOL],
+    ["clientX", DOUBLE],
+    ["clientY", DOUBLE],
+    ["button", INT],
+    ["which", INT],
     ["preventDefault", functionType([], VOID)],
     ["stopPropagation", functionType([], VOID)]
   ]);
@@ -371,13 +387,8 @@ function browserTypeForName(name) {
       fields.set("code", STRING);
       return objectType(fields);
     }
-    case "MouseEvent": {
-      const fields = browserEventFields();
-      fields.set("button", INT);
-      fields.set("clientX", INT);
-      fields.set("clientY", INT);
-      return objectType(fields);
-    }
+    case "MouseEvent":
+      return objectType(browserEventFields());
     case "HTMLElement":
       return objectType(new Map([
         ["innerHTML", STRING],
@@ -521,18 +532,24 @@ class TypeChecker {
   loopDepth = 0;
   globalScope;
   classes = new Map;
+  classByBindingName = new Map;
   classInfoByDeclaration = new Map;
   handledTopLevelAmbients = new Set;
+  programBody = [];
   constructor(file = "<input>") {
     this.file = file;
   }
-  check(program) {
+  check(program, imports = new Map) {
+    this.programBody = program.body;
     this.globalScope = new Scope(createBuiltinScope());
+    this.prepareImports(program.body, imports, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
     for (const statement of program.body) {
       if (statement.kind === "ClassDeclaration") {
         this.checkTopLevelClassStatement(statement, this.globalScope);
+      } else if (statement.kind === "ImportDeclaration") {
+        continue;
       } else if (statement.kind === "AmbientDeclaration" && this.handledTopLevelAmbients.has(statement)) {
         continue;
       } else {
@@ -543,6 +560,113 @@ class TypeChecker {
       throw new CompileError(this.diagnostics);
     }
     return this.info;
+  }
+  classRegistry() {
+    return this.classes;
+  }
+  collectExports() {
+    const exports = new Map;
+    for (const statement of this.programBody) {
+      if (statement.kind !== "VarDecl" && statement.kind !== "FunctionDeclaration" && statement.kind !== "ClassDeclaration") {
+        continue;
+      }
+      if (!statement.exported)
+        continue;
+      if (statement.kind === "VarDecl") {
+        for (const binding of statement.bindings) {
+          const symbol = this.globalScope.lookup(binding.name);
+          if (symbol?.kind === "variable") {
+            exports.set(binding.name, {
+              kind: "variable",
+              name: binding.name,
+              type: symbol.type
+            });
+          }
+        }
+      } else if (statement.kind === "FunctionDeclaration") {
+        const symbol = this.globalScope.lookup(statement.name);
+        if (symbol?.kind === "function" && symbol.returnType !== undefined) {
+          exports.set(statement.name, {
+            kind: "function",
+            name: statement.name,
+            params: symbol.params,
+            minArgs: symbol.minArgs,
+            returnType: symbol.returnType
+          });
+        }
+      } else if (statement.kind === "ClassDeclaration") {
+        const info = this.classInfoByDeclaration.get(statement);
+        if (info) {
+          exports.set(statement.name, { kind: "class", name: statement.name, info });
+        }
+      }
+    }
+    return exports;
+  }
+  prepareImports(body, imports, scope) {
+    for (const statement of body) {
+      if (statement.kind !== "ImportDeclaration")
+        continue;
+      const moduleInterface = imports.get(statement);
+      if (!moduleInterface) {
+        this.addError(statement.specifierSpan.start, `Module '${statement.specifier}' was not resolved`);
+        continue;
+      }
+      const moduleExports = moduleInterface.exports;
+      for (const [id, info] of moduleInterface.classes) {
+        if (!this.classes.has(id))
+          this.classes.set(id, info);
+      }
+      for (const binding of statement.bindings) {
+        if (scope.hasCurrent(binding.local)) {
+          this.addError(binding.span.start, `Cannot redeclare '${binding.local}' in the same scope`);
+          continue;
+        }
+        if (binding.kind === "namespace") {
+          scope.define({
+            kind: "namespace",
+            name: binding.local,
+            exports: moduleExports
+          });
+          continue;
+        }
+        const exported = moduleExports.get(binding.imported);
+        if (!exported) {
+          this.addError(binding.span.start, `Module '${statement.specifier}' does not export '${binding.imported}'`);
+          continue;
+        }
+        if (exported.kind === "variable") {
+          scope.define({
+            kind: "variable",
+            name: binding.local,
+            type: exported.type,
+            mutable: false,
+            immutableReason: "import"
+          });
+        } else if (exported.kind === "function") {
+          scope.define({
+            kind: "function",
+            name: binding.local,
+            params: exported.params,
+            minArgs: exported.minArgs,
+            returnType: exported.returnType
+          });
+        } else {
+          this.registerImportedClass(binding.local, exported.info);
+          scope.define({
+            kind: "class",
+            name: binding.local,
+            info: exported.info
+          });
+        }
+      }
+    }
+  }
+  registerImportedClass(localName, info) {
+    if (!this.classes.has(info.id)) {
+      this.classes.set(info.id, info);
+    }
+    this.classByBindingName.set(localName, info);
   }
   addError(location, message) {
     this.diagnostics.push({
@@ -592,25 +716,29 @@ class TypeChecker {
         this.addError(statement.span.start, `Cannot redeclare '${name}' in the same scope`);
         continue;
       }
+      const id = `${this.file}#${name}`;
       const info = {
         name,
+        id,
         declaration: statement,
-        instanceType: instanceType(name),
+        instanceType: instanceType(name, undefined, id),
         fields: new Map,
         methods: new Map,
         analyzed: false,
         analyzing: false
       };
-      this.classes.set(name, info);
+      this.classes.set(id, info);
+      this.classByBindingName.set(name, info);
       this.classInfoByDeclaration.set(statement, info);
       globalScope.define({ kind: "class", name, info });
     }
-    for (const info of this.classes.values()) {
+    const localClasses = [...this.classInfoByDeclaration.values()];
+    for (const info of localClasses) {
       const superName = info.declaration.superClass;
       if (!superName)
         continue;
       const location = info.declaration.superClassSpan?.start ?? info.declaration.span.start;
-      const base = this.classes.get(superName);
+      const base = this.classByBindingName.get(superName);
       if (!base) {
         this.addError(location, `Unknown superclass '${superName}'`);
         continue;
@@ -621,7 +749,7 @@ class TypeChecker {
       }
       info.base = base;
     }
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       let current = info.base;
       let cyclic = false;
       while (current) {
@@ -637,13 +765,13 @@ class TypeChecker {
         info.base = undefined;
       }
     }
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       info.instanceType = this.buildInstanceType(info);
     }
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       this.prepareClassMembers(info);
     }
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       for (const fieldName of info.fields.keys()) {
         let base = info.base;
         while (base) {
@@ -658,7 +786,7 @@ class TypeChecker {
   }
   buildInstanceType(info) {
     const base = info.base ? this.buildInstanceType(info.base) : undefined;
-    return instanceType(info.name, base);
+    return instanceType(info.name, base, info.id);
   }
   simpleDefaultType(expr) {
     switch (expr.kind) {
@@ -1046,7 +1174,7 @@ class TypeChecker {
         const named = NAMED_TYPES[node.name];
         if (named)
           return named;
-        const classInfo = this.classes.get(node.name);
+        const classInfo = this.classByBindingName.get(node.name);
         if (classInfo)
           return classInfo.instanceType;
         const browserType = browserTypeForName(node.name);
@@ -1064,6 +1192,9 @@ class TypeChecker {
         break;
       case "AmbientDeclaration":
         this.checkAmbientDeclaration(statement, scope);
+        break;
+      case "ImportDeclaration":
+        this.addError(statement.span.start, "Import declarations can only appear at the top level");
         break;
       case "FunctionDeclaration":
         this.checkFunctionDeclaration(statement, scope);
@@ -1533,6 +1664,12 @@ class TypeChecker {
     if (callee.object.kind === "SuperExpression") {
       return this.checkSuperMethodCall(callee, expr, scope);
     }
+    if (callee.object.kind === "Identifier") {
+      const objectSymbol = scope.lookup(callee.object.name);
+      if (objectSymbol?.kind === "namespace") {
+        return this.checkNamespaceMemberCall(objectSymbol, callee, expr, scope);
+      }
+    }
     const receiverType = this.checkValueExpression(callee.object, scope);
     if (receiverType.kind === "error") {
       this.checkUntypedArguments(expr.args, scope);
@@ -1558,7 +1695,7 @@ class TypeChecker {
       return ERROR_TYPE;
     }
     if (receiverType.kind === "instance") {
-      const info = this.classes.get(receiverType.name);
+      const info = this.classes.get(receiverType.id);
       if (!info) {
         this.checkUntypedArguments(expr.args, scope);
         return ERROR_TYPE;
@@ -1588,6 +1725,21 @@ class TypeChecker {
       return this.checkMemberValueCall(fieldType, expr, scope, callee.property, callee.propertySpan);
     }
     if (receiverType.kind === "dynamic") {
+      if (isStringAliasName(callee.property)) {
+        const name = callee.property;
+        this.info.callTargets.set(expr, { kind: "stringAlias", name });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (name === "include?") {
+          if (argTypes.length !== 1) {
+            this.addError(expr.span.start, `Ruby helper '.include?' expects 1 argument, but got ${argTypes.length}`);
+          }
+          return BOOL;
+        }
+        if (argTypes.length !== 0) {
+          this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+        }
+        return name === "empty?" ? BOOL : STRING;
+      }
       this.checkUntypedArguments(expr.args, scope);
       if (callee.property === "each")
         return VOID;
@@ -1596,6 +1748,32 @@ class TypeChecker {
     this.checkUntypedArguments(expr.args, scope);
     this.addError(callee.propertySpan.start, `Type '${typeToString(receiverType)}' has no method '${callee.property}'`);
     return ERROR_TYPE;
+  }
+  checkNamespaceMemberCall(namespace, callee, expr, scope) {
+    const exported = namespace.exports.get(callee.property);
+    if (!exported) {
+      this.checkUntypedArguments(expr.args, scope);
+      this.addError(callee.propertySpan.start, `Module namespace '${namespace.name}' does not export '${callee.property}'`);
+      return ERROR_TYPE;
+    }
+    if (exported.kind === "class") {
+      const result = this.checkClassInstantiation(exported.info, expr.args, scope, expr.span, expr);
+      this.info.callTargets.set(expr, {
+        kind: "classConstructor",
+        name: `${namespace.name}.${callee.property}`
+      });
+      return result;
+    }
+    if (exported.kind === "function") {
+      this.info.expressionTypes.set(callee, functionType(exported.params, exported.returnType, exported.minArgs));
+      return this.checkCallArguments({
+        params: exported.params,
+        minArgs: exported.minArgs,
+        returnType: exported.returnType
+      }, expr.args, scope, `Function '${namespace.name}.${callee.property}'`, `'${namespace.name}.${callee.property}'`, expr.span);
+    }
+    this.info.expressionTypes.set(callee, exported.type);
+    return this.checkValueCallable(exported.type, expr, scope, `'${namespace.name}.${callee.property}'`);
   }
   checkMemberValueCall(memberType, expr, scope, description, location) {
     if (memberType.kind === "error") {
@@ -1706,6 +1884,11 @@ class TypeChecker {
       if (symbol.kind === "class") {
         return this.checkClassInstantiation(symbol.info, expr.args, scope, expr.span, expr);
       }
+      if (symbol.kind === "namespace") {
+        this.checkUntypedArguments(expr.args, scope);
+        this.addError(callee.span.start, `Module namespace '${name}' is not callable`);
+        return ERROR_TYPE;
+      }
       if (symbol.kind === "function") {
         if (symbol.builtin) {
           this.checkUntypedArguments(expr.args, scope);
@@ -1792,6 +1975,10 @@ class TypeChecker {
           this.addError(expr.span.start, `Class '${expr.name}' cannot be used as a value`);
           return this.recordExpression(expr, ERROR_TYPE);
         }
+        if (symbol.kind === "namespace") {
+          this.addError(expr.span.start, `Module namespace '${expr.name}' cannot be used as a value`);
+          return this.recordExpression(expr, ERROR_TYPE);
+        }
         return this.recordExpression(expr, symbol.type);
       }
       case "ThisExpression": {
@@ -1864,16 +2051,43 @@ class TypeChecker {
       }
     }
   }
+  checkNamespaceMemberExpression(namespace, expr) {
+    const exported = namespace.exports.get(expr.property);
+    if (!exported) {
+      this.addError(expr.propertySpan.start, `Module namespace '${namespace.name}' does not export '${expr.property}'`);
+      return ERROR_TYPE;
+    }
+    if (exported.kind === "variable")
+      return exported.type;
+    if (exported.kind === "function") {
+      return functionType(exported.params, exported.returnType, exported.minArgs);
+    }
+    return DYNAMIC;
+  }
   checkMemberExpression(expr, scope) {
     if (expr.object.kind === "SuperExpression") {
       this.checkExpression(expr.object, scope);
       return ERROR_TYPE;
     }
+    if (expr.object.kind === "Identifier") {
+      const objectSymbol = scope.lookup(expr.object.name);
+      if (objectSymbol?.kind === "namespace") {
+        return this.checkNamespaceMemberExpression(objectSymbol, expr);
+      }
+    }
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error")
       return ERROR_TYPE;
-    if (objectTypeValue.kind === "dynamic")
+    if (objectTypeValue.kind === "dynamic") {
+      if (expr.property === "downcase" || expr.property === "upcase" || expr.property === "empty?") {
+        this.info.memberTargets.set(expr, {
+          kind: "stringAlias",
+          name: expr.property
+        });
+        return expr.property === "empty?" ? BOOL : STRING;
+      }
       return DYNAMIC;
+    }
     if (objectTypeValue.kind === "object") {
       const fieldType = objectTypeValue.fields.get(expr.property);
       if (fieldType)
@@ -1882,7 +2096,7 @@ class TypeChecker {
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "instance") {
-      const info = this.classes.get(objectTypeValue.name);
+      const info = this.classes.get(objectTypeValue.id);
       if (!info)
         return ERROR_TYPE;
       const field = this.findField(info, expr.property);
@@ -2034,6 +2248,10 @@ class TypeChecker {
         this.addError(target.span.start, `Cannot assign to class '${target.name}'`);
         return { type: ERROR_TYPE, mutable: true, label: target.name };
       }
+      if (symbol.kind === "namespace") {
+        this.addError(target.span.start, `Cannot assign to module namespace '${target.name}'`);
+        return { type: ERROR_TYPE, mutable: true, label: target.name };
+      }
       if (symbol.mutable) {
         return { type: symbol.type, mutable: true, label: target.name };
       }
@@ -2042,6 +2260,8 @@ class TypeChecker {
         immutableMessage = `Cannot assign to parameter '${target.name}'; parameters are immutable`;
       } else if (symbol.immutableReason === "loop") {
         immutableMessage = `Cannot assign to loop variable '${target.name}'; loop variables are immutable`;
+      } else if (symbol.immutableReason === "import") {
+        immutableMessage = `Cannot assign to imported binding '${target.name}'`;
       } else {
         immutableMessage = `Cannot assign to immutable binding '${target.name}'`;
       }
@@ -2073,7 +2293,7 @@ class TypeChecker {
         return { type: fieldType, mutable: true, label };
       }
       if (objectTypeValue.kind === "instance") {
-        const info = this.classes.get(objectTypeValue.name);
+        const info = this.classes.get(objectTypeValue.id);
         if (!info)
           return { type: ERROR_TYPE, mutable: true, label };
         const field = this.findField(info, target.property);
@@ -2385,8 +2605,14 @@ class TypeChecker {
     return false;
   }
 }
-function check(program, file = "<input>") {
-  return new TypeChecker(file).check(program);
+function checkModule(program, file, imports) {
+  const checker = new TypeChecker(file);
+  const info = checker.check(program, imports);
+  return {
+    info,
+    exports: checker.collectExports(),
+    classes: checker.classRegistry()
+  };
 }
 
 // src/codegen.ts
@@ -2435,6 +2661,15 @@ function propertyKey(name) {
 }
 function propertyAccess(object, property) {
   return IDENTIFIER_PATTERN.test(property) ? `${object}.${property}` : `${object}[${JSON.stringify(property)}]`;
+}
+function rewriteModuleSpecifier(specifier) {
+  if (specifier.endsWith(".tragscript")) {
+    return `${specifier.slice(0, -".tragscript".length)}.js`;
+  }
+  if (specifier.endsWith(".trag")) {
+    return `${specifier.slice(0, -".trag".length)}.js`;
+  }
+  return specifier;
 }
 function escapeTemplateText(text) {
   let out = "";
@@ -2532,7 +2767,7 @@ class CodeGenerator {
       return;
     }
     const record = node;
-    for (const key of ["name", "variable", "property", "superClass", "key"]) {
+    for (const key of ["name", "variable", "property", "superClass", "key", "local", "imported"]) {
       const value = record[key];
       if (typeof value === "string")
         this.usedNames.add(value);
@@ -2576,6 +2811,8 @@ class CodeGenerator {
         return this.emitVarDecl(statement, level);
       case "AmbientDeclaration":
         return "";
+      case "ImportDeclaration":
+        return this.emitImportDeclaration(statement, level);
       case "FunctionDeclaration":
         return this.emitFunctionDeclaration(statement, level);
       case "ClassDeclaration":
@@ -2602,13 +2839,29 @@ class CodeGenerator {
       }
     }
   }
+  emitImportDeclaration(statement, level) {
+    const namespace = statement.bindings.find((binding) => binding.kind === "namespace");
+    let clause;
+    if (namespace) {
+      clause = `* as ${namespace.local}`;
+    } else {
+      const names = statement.bindings.map((binding) => {
+        if (binding.kind !== "named")
+          return "";
+        return binding.imported === binding.local ? binding.imported : `${binding.imported} as ${binding.local}`;
+      });
+      clause = `{ ${names.join(", ")} }`;
+    }
+    return `${this.indent(level)}import ${clause} from ${JSON.stringify(rewriteModuleSpecifier(statement.specifier))};`;
+  }
   emitVarDecl(statement, level) {
     const keyword = statement.declarationKind === "var" ? "let" : "const";
+    const prefix = statement.exported ? "export " : "";
     const parts = statement.bindings.map((binding) => {
       const initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : this.defaultInitializer(binding);
       return `${binding.name} = ${initializer}`;
     });
-    return `${this.indent(level)}${keyword} ${parts.join(", ")};`;
+    return `${this.indent(level)}${prefix}${keyword} ${parts.join(", ")};`;
   }
   emitParameterList(params, level) {
     return params.map((param) => {
@@ -2629,12 +2882,14 @@ ${this.indent(level)}}`;
   }
   emitFunctionDeclaration(declaration, level) {
     const params = this.emitParameterList(declaration.params, level);
-    const header = `${this.indent(level)}function ${declaration.name}(${params})`;
+    const prefix = declaration.exported ? "export " : "";
+    const header = `${this.indent(level)}${prefix}function ${declaration.name}(${params})`;
     return `${header}${this.emitBodyAfterHeader(declaration.body, level)}`;
   }
   emitClassDeclaration(declaration, level) {
     const heritage = declaration.superClass ? ` extends ${declaration.superClass}` : "";
-    const header = `${this.indent(level)}class ${declaration.name}${heritage}`;
+    const prefix = declaration.exported ? "export " : "";
+    const header = `${this.indent(level)}${prefix}class ${declaration.name}${heritage}`;
     if (declaration.members.length === 0)
       return `${header} {}`;
     const lines = declaration.members.map((member) => this.emitClassMember(member, declaration, level + 1));
@@ -3602,7 +3857,6 @@ var UNSUPPORTED_CONTROL_KEYWORDS = new Set([
 var UNSUPPORTED_DECLARATION_KEYWORDS = new Set([
   "interface",
   "implements",
-  "import",
   "package",
   "public",
   "private",
@@ -3636,6 +3890,14 @@ class Parser {
     while (!this.check("eof")) {
       if (this.match(";"))
         continue;
+      if (this.isContextualExport()) {
+        body.push(this.parseExportDeclaration());
+        continue;
+      }
+      if (this.check("import")) {
+        body.push(this.parseImportDeclaration());
+        continue;
+      }
       body.push(this.parseStatement());
     }
     return {
@@ -3643,6 +3905,16 @@ class Parser {
       body,
       span: { start, end: this.current().span.end }
     };
+  }
+  isContextualWord(word) {
+    const token = this.current();
+    return token.kind === "identifier" && token.lexeme === word;
+  }
+  isContextualExport() {
+    if (!this.isContextualWord("export"))
+      return false;
+    const next = this.peek();
+    return next.kind === "var" || next.kind === "let" || next.kind === "const" || next.kind === "function" || next.kind === "class";
   }
   current() {
     return this.tokens[this.pos] ?? this.tokens[this.tokens.length - 1];
@@ -3721,6 +3993,15 @@ class Parser {
     if (token.kind === "identifier" && token.lexeme === "declare" && (this.peek().kind === "var" || this.peek().kind === "let" || this.peek().kind === "const")) {
       return this.parseAmbientDeclaration();
     }
+    if (token.kind === "import") {
+      this.fail(token, "Import declarations can only appear at the top level");
+    }
+    if (this.isContextualExport()) {
+      this.fail(token, "Export declarations can only appear at the top level");
+    }
+    if (this.isContextualWord("export") && this.peek().lexeme === "default") {
+      this.fail(this.peek(), "Expected a function, class, or variable declaration after 'export'");
+    }
     if (UNSUPPORTED_CONTROL_KEYWORDS.has(token.kind)) {
       this.fail(token, `'${token.lexeme}' statements are not supported in Phase 2`);
     }
@@ -3728,6 +4009,99 @@ class Parser {
       this.fail(token, `'${token.lexeme}' declarations are not supported in Phase 2`);
     }
     return this.parseExpressionOrAssignmentOrPostfix();
+  }
+  parseExportDeclaration() {
+    const exportToken = this.advance();
+    const exported = this.current();
+    if (exported.kind === "var" || exported.kind === "let" || exported.kind === "const") {
+      const declaration = this.parseVarDecl();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    if (exported.kind === "function") {
+      const declaration = this.parseFunctionDeclaration();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    if (exported.kind === "class") {
+      const declaration = this.parseClassDeclaration();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    this.fail(exported, "Expected a function, class, or variable declaration after 'export'");
+  }
+  parseImportDeclaration() {
+    const importToken = this.expect("import");
+    const bindings = [];
+    if (this.match("{")) {
+      if (this.check("}")) {
+        this.fail(this.current(), "Expected at least one imported name");
+      }
+      while (true) {
+        const importedInfo = this.parseNameWithQuestion();
+        let local = importedInfo.name;
+        let span = importedInfo.span;
+        if (this.match("as")) {
+          const localToken = this.expect("identifier", "Expected local name after 'as'");
+          local = localToken.lexeme;
+          span = { start: importedInfo.span.start, end: localToken.span.end };
+        }
+        bindings.push({
+          kind: "named",
+          imported: importedInfo.name,
+          local,
+          span
+        });
+        if (!this.match(","))
+          break;
+        if (this.check("}"))
+          break;
+      }
+      this.expect("}", "Expected '}' after import list");
+    } else if (this.match("*")) {
+      if (!this.match("as")) {
+        this.fail(this.current(), "Expected 'as' after '*' in namespace import");
+      }
+      const localToken = this.expect("identifier", "Expected namespace name after 'as'");
+      bindings.push({
+        kind: "namespace",
+        local: localToken.lexeme,
+        span: localToken.span
+      });
+    } else {
+      this.fail(this.current(), "Expected '{ ... }' or '* as Name' after 'import'");
+    }
+    if (!this.isContextualWord("from")) {
+      this.fail(this.current(), "Expected 'from' after import bindings");
+    }
+    this.advance();
+    const specifierToken = this.expect("string", "Expected a module path after 'from'");
+    const specifier = this.parseModuleSpecifier(specifierToken);
+    this.consumeStatementTerminator();
+    return {
+      kind: "ImportDeclaration",
+      specifier,
+      specifierSpan: specifierToken.span,
+      bindings,
+      span: { start: importToken.span.start, end: this.previous().span.end }
+    };
+  }
+  parseModuleSpecifier(token) {
+    const parts = token.string?.parts ?? [];
+    if (parts.some((part) => part.kind !== "text")) {
+      this.fail(token, "Module paths cannot contain interpolation");
+    }
+    const value = parts.map((part) => part.kind === "text" ? part.value : "").join("");
+    if (!value.startsWith("./") && !value.startsWith("../")) {
+      this.fail(token, "Module paths must be relative (start with './' or '../')");
+    }
+    if (!value.endsWith(".trag") && !value.endsWith(".tragscript")) {
+      this.fail(token, "Module paths must end with '.trag' or '.tragscript'");
+    }
+    return value;
   }
   parseBlockStatement() {
     const open = this.expect("{");
@@ -4701,14 +5075,137 @@ function parse(tokens, file = "<input>") {
   return new Parser(tokens, file).parseProgram();
 }
 
+// src/modules.ts
+function hasModuleExtension(path) {
+  return path.endsWith(".trag") || path.endsWith(".tragscript");
+}
+function stripModuleExtension(path) {
+  if (path.endsWith(".tragscript")) {
+    return path.slice(0, -".tragscript".length);
+  }
+  if (path.endsWith(".trag")) {
+    return path.slice(0, -".trag".length);
+  }
+  return;
+}
+function createFileSystemModuleHost(cache = new Map) {
+  return {
+    readFile(path) {
+      const cached = cache.get(path);
+      if (cached !== undefined)
+        return cached;
+      try {
+        const source = readFileSync(path, "utf8");
+        cache.set(path, source);
+        return source;
+      } catch {
+        return;
+      }
+    }
+  };
+}
+function isPlaceholderFileName(fileName) {
+  return /^<.*>$/.test(fileName);
+}
+function compileModuleGraph(source, fileName, options = {}) {
+  const host = options.moduleHost ?? createFileSystemModuleHost();
+  const placeholder = isPlaceholderFileName(fileName);
+  const entryId = placeholder ? fileName : resolve(fileName);
+  const entryDir = placeholder ? process.cwd() : dirname(entryId);
+  const cache = new Map;
+  const visiting = [];
+  const displayForCycle = (id) => {
+    if (placeholder && id === entryId)
+      return basename(fileName) || fileName;
+    const rel = relative(entryDir, id).split(sep).join("/");
+    return rel === "" ? basename(id) : rel;
+  };
+  const failAt = (file, diag) => {
+    throw new CompileError({ ...diag, file });
+  };
+  const load = (id, diagnosticName, providedSource) => {
+    const cached = cache.get(id);
+    if (cached)
+      return cached;
+    const moduleSource = providedSource ?? host.readFile(id);
+    if (moduleSource === undefined) {
+      failAt(diagnosticName, {
+        line: 1,
+        column: 1,
+        message: `Cannot read module '${id}'`,
+        phase: "type"
+      });
+    }
+    const tokens = tokenize(moduleSource, { file: diagnosticName });
+    const ast = parse(tokens, diagnosticName);
+    visiting.push(id);
+    const imports = new Map;
+    for (const statement of ast.body) {
+      if (statement.kind !== "ImportDeclaration")
+        continue;
+      const location = statement.specifierSpan.start;
+      if (placeholder) {
+        failAt(diagnosticName, {
+          line: location.line,
+          column: location.column,
+          message: `Relative module import '${statement.specifier}' requires a source file name`,
+          phase: "type"
+        });
+      }
+      const targetId = resolve(dirname(id), statement.specifier);
+      const cycleStart = visiting.indexOf(targetId);
+      if (cycleStart !== -1) {
+        const chain = [...visiting.slice(cycleStart), targetId].map(displayForCycle).join(" -> ");
+        failAt(diagnosticName, {
+          line: location.line,
+          column: location.column,
+          message: `Circular import detected: ${chain}`,
+          phase: "type"
+        });
+      }
+      const targetSource = host.readFile(targetId);
+      if (targetSource === undefined) {
+        failAt(diagnosticName, {
+          line: location.line,
+          column: location.column,
+          message: `Cannot resolve module '${statement.specifier}' (looked for '${targetId}')`,
+          phase: "type"
+        });
+      }
+      const dependency = load(targetId, targetId, targetSource);
+      imports.set(statement, dependency);
+    }
+    let info;
+    let exports;
+    let classes;
+    try {
+      const checked = checkModule(ast, diagnosticName, imports);
+      info = checked.info;
+      exports = checked.exports;
+      classes = checked.classes;
+    } finally {
+      visiting.pop();
+    }
+    const result = {
+      code: generate(ast, info),
+      ast,
+      info,
+      exports,
+      classes
+    };
+    cache.set(id, result);
+    return result;
+  };
+  return load(entryId, fileName, source);
+}
+
 // src/compiler.ts
 function compile(source, options = {}) {
   const fileName = options.fileName ?? "<input>";
-  const tokens = tokenize(source, { file: fileName });
-  const ast = parse(tokens, fileName);
-  const info = check(ast, fileName);
-  const code = generate(ast, info);
-  return { code, ast, info };
+  const result = compileModuleGraph(source, fileName, {
+    moduleHost: options.moduleHost
+  });
+  return { code: result.code, ast: result.ast, info: result.info };
 }
 
 // src/build.ts
@@ -4727,7 +5224,7 @@ function loadBuildConfig(cwd) {
     return {};
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    parsed = JSON.parse(readFileSync2(configPath, "utf8"));
   } catch (error) {
     throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
   }
@@ -4760,14 +5257,14 @@ function resolveBuildSettings(cwd, inputArg) {
   const config = loadBuildConfig(cwd);
   let inputDir;
   if (inputArg !== undefined) {
-    inputDir = resolve(cwd, inputArg);
+    inputDir = resolve2(cwd, inputArg);
   } else if (config.inputDir !== undefined) {
-    inputDir = resolve(cwd, config.inputDir);
+    inputDir = resolve2(cwd, config.inputDir);
   } else {
     const defaultAssetsDir = join(cwd, "assets", "trag");
     inputDir = existsSync(defaultAssetsDir) ? defaultAssetsDir : cwd;
   }
-  const outputDir = config.outputDir !== undefined ? resolve(cwd, config.outputDir) : undefined;
+  const outputDir = config.outputDir !== undefined ? resolve2(cwd, config.outputDir) : undefined;
   return {
     cwd,
     inputDir,
@@ -4812,7 +5309,7 @@ function normalizePattern(pattern) {
   return normalized;
 }
 function isExcluded(relativePath, patterns) {
-  const normalizedPath = relativePath.split(sep).join("/").replace(/^\.\//, "");
+  const normalizedPath = relativePath.split(sep2).join("/").replace(/^\.\//, "");
   if (normalizedPath.length === 0)
     return false;
   for (const rawPattern of patterns) {
@@ -4847,11 +5344,11 @@ function collectTragFiles(inputDir, exclude, outputDir) {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const fullPath = join(dir, entry.name);
-      const relPath = relative(inputDir, fullPath).split(sep).join("/");
+      const relPath = relative2(inputDir, fullPath).split(sep2).join("/");
       if (entry.isDirectory()) {
         if (entry.name === "node_modules" || entry.name === ".git")
           continue;
-        if (outputDir !== undefined && resolve(fullPath) === resolve(outputDir)) {
+        if (outputDir !== undefined && resolve2(fullPath) === resolve2(outputDir)) {
           continue;
         }
         if (isExcluded(relPath, exclude) || isExcluded(`${relPath}/`, exclude)) {
@@ -4862,7 +5359,7 @@ function collectTragFiles(inputDir, exclude, outputDir) {
       }
       if (!entry.isFile())
         continue;
-      if (!entry.name.endsWith(".trag"))
+      if (!hasModuleExtension(entry.name))
         continue;
       if (isExcluded(relPath, exclude))
         continue;
@@ -4874,9 +5371,10 @@ function collectTragFiles(inputDir, exclude, outputDir) {
 }
 function outputPathFor(filePath, inputDir, outputDir) {
   if (outputDir === undefined) {
-    return `${filePath.slice(0, -".trag".length)}.js`;
+    return `${stripModuleExtension(filePath) ?? filePath}.js`;
   }
-  const relJs = `${relative(inputDir, filePath).slice(0, -".trag".length)}.js`;
+  const relativePath = relative2(inputDir, filePath);
+  const relJs = `${stripModuleExtension(relativePath) ?? relativePath}.js`;
   return join(outputDir, relJs);
 }
 function buildProject(options) {
@@ -4902,26 +5400,33 @@ function buildProject(options) {
   const compiled = [];
   const failed = [];
   const diagnostics = [];
+  const seenDiagnostics = new Set;
+  const addDiagnostic = (message) => {
+    if (seenDiagnostics.has(message))
+      return;
+    seenDiagnostics.add(message);
+    diagnostics.push(message);
+  };
   for (const filePath of files) {
     let code;
     try {
-      code = compile(readFileSync(filePath, "utf8"), { fileName: filePath }).code;
+      code = compile(readFileSync2(filePath, "utf8"), { fileName: filePath }).code;
     } catch (error) {
       failed.push(filePath);
       if (error instanceof CompileError) {
-        diagnostics.push(error.message);
+        addDiagnostic(error.message);
       } else {
-        diagnostics.push(`tragc: cannot compile '${filePath}': ${messageOf(error)}`);
+        addDiagnostic(`tragc: cannot compile '${filePath}': ${messageOf(error)}`);
       }
       continue;
     }
     const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
     try {
-      mkdirSync(dirname(outputPath), { recursive: true });
+      mkdirSync(dirname2(outputPath), { recursive: true });
       writeFileSync(outputPath, code, "utf8");
     } catch (error) {
       failed.push(filePath);
-      diagnostics.push(`tragc: cannot write '${outputPath}': ${messageOf(error)}`);
+      addDiagnostic(`tragc: cannot write '${outputPath}': ${messageOf(error)}`);
       continue;
     }
     compiled.push(outputPath);
@@ -4930,8 +5435,8 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.0";
-var USAGE = `Usage: tragc <input.trag> [options]
+var VERSION = "0.2.0";
+var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir] [--watch]
 
 Options:
@@ -4943,11 +5448,12 @@ Options:
 
 Build options:
   [dir]                Input directory (default: ./assets/trag if present, otherwise .)
-  -w, --watch          Rebuild .trag files when sources change
+  -w, --watch          Rebuild .trag and .tragscript files when sources change
   trag.config.json     Optional inputDir, outputDir, and exclude settings
 `;
 function defaultOutputPath(input) {
-  return input.endsWith(".trag") ? `${input.slice(0, -".trag".length)}.js` : `${input}.js`;
+  const stripped = stripModuleExtension(input);
+  return stripped !== undefined ? `${stripped}.js` : `${input}.js`;
 }
 function writeDiagnostics(diagnostics, stderr) {
   for (const message of diagnostics) {
@@ -5027,7 +5533,7 @@ ${USAGE}`);
   };
   const watchCallback = (_event, filename) => {
     const name = filename === null ? "" : String(filename);
-    if (name !== "" && !name.endsWith(".trag"))
+    if (name !== "" && !hasModuleExtension(name))
       return;
     scheduleRebuild();
   };
@@ -5110,7 +5616,7 @@ ${USAGE}`);
   }
   let source;
   try {
-    source = readFileSync2(input, "utf8");
+    source = readFileSync3(input, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -5136,7 +5642,7 @@ ${USAGE}`);
   }
   const outputPath = output ?? defaultOutputPath(input);
   try {
-    mkdirSync2(dirname2(outputPath), { recursive: true });
+    mkdirSync2(dirname3(outputPath), { recursive: true });
     writeFileSync2(outputPath, result.code, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -5157,7 +5663,7 @@ function isMainModule() {
   try {
     return realpathSync(entry) === realpathSync(selfPath);
   } catch {
-    return resolve2(entry) === resolve2(selfPath);
+    return resolve3(entry) === resolve3(selfPath);
   }
 }
 if (isMainModule()) {

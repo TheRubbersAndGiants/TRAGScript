@@ -202,7 +202,7 @@ describe("tragc CLI", () => {
   test("handles --help and --version", () => {
     const help = runCli(["--help"]);
     expect(help.exitCode).toBe(0);
-    expect(help.stdout).toContain("Usage: tragc <input.trag> [options]");
+    expect(help.stdout).toContain("Usage: tragc <input.trag|input.tragscript> [options]");
     expect(runCli(["-h"]).exitCode).toBe(0);
 
     const version = runCli(["--version"]);
@@ -425,9 +425,9 @@ describe("tragc CLI", () => {
       readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("tragscript");
-    expect(pkg.version).toBe("0.1.0");
+    expect(pkg.version).toBe("0.2.0");
     expect(pkg.bin).toEqual({ tragc: "./dist/cli.js" });
-    expect(pkg.files).toEqual(["dist", "README.md", "LICENSE"]);
+    expect(pkg.files).toEqual(["dist", "syntaxes", "editors", "README.md", "LICENSE"]);
     expect((pkg.scripts as Record<string, string>).build).toBe(
       "bun build src/cli.ts --outdir dist --target node",
     );
@@ -447,14 +447,14 @@ describe("tragc CLI", () => {
 
     const viaBun = spawnSync("bun", [cli, "--version"], { encoding: "utf8" });
     expect(viaBun.status).toBe(0);
-    expect(viaBun.stdout).toBe("tragc 0.1.0\n");
+    expect(viaBun.stdout).toBe("tragc 0.2.0\n");
 
     const nodeAvailable =
       spawnSync("node", ["--version"], { encoding: "utf8" }).status === 0;
     if (nodeAvailable) {
       const viaNode = spawnSync("node", [cli, "--version"], { encoding: "utf8" });
       expect(viaNode.status).toBe(0);
-      expect(viaNode.stdout).toBe("tragc 0.1.0\n");
+      expect(viaNode.stdout).toBe("tragc 0.2.0\n");
 
       const dir = tempDir();
       writeFileSync(join(dir, "app.trag"), 'puts("bundled")\n');

@@ -53,7 +53,10 @@ export interface FunctionType {
 
 export interface InstanceType {
   kind: "instance";
+  /** Display name used in diagnostics. */
   name: string;
+  /** Module-qualified identity; defaults to `name` for single-file programs. */
+  id: string;
   base?: InstanceType;
 }
 
@@ -116,8 +119,12 @@ export function functionType(
   return { kind: "function", params, minArgs, returnType };
 }
 
-export function instanceType(name: string, base?: InstanceType): InstanceType {
-  return base ? { kind: "instance", name, base } : { kind: "instance", name };
+export function instanceType(
+  name: string,
+  base?: InstanceType,
+  id = name,
+): InstanceType {
+  return base ? { kind: "instance", name, id, base } : { kind: "instance", name, id };
 }
 
 export function isReferenceType(type: Type): boolean {
@@ -190,7 +197,7 @@ export function typesEqual(a: Type, b: Type): boolean {
       return a.params.every((param, index) => typesEqual(param, b.params[index]!));
     }
     case "instance":
-      return b.kind === "instance" && a.name === b.name;
+      return b.kind === "instance" && a.id === b.id;
     default:
       return true;
   }
@@ -271,7 +278,7 @@ function commonInstanceType(a: InstanceType, b: InstanceType): InstanceType | nu
     aChain.push(current);
   }
   for (let current: InstanceType | undefined = b; current; current = current.base) {
-    const match = aChain.find((candidate) => candidate.name === current!.name);
+    const match = aChain.find((candidate) => candidate.id === current!.id);
     if (match) return match;
   }
   return null;
@@ -368,7 +375,7 @@ export function isAssignable(
 
   if (source.kind === "instance" && target.kind === "instance") {
     for (let current: InstanceType | undefined = source; current; current = current.base) {
-      if (current.name === target.name) return true;
+      if (current.id === target.id) return true;
     }
     return false;
   }

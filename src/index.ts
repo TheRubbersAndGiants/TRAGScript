@@ -5,6 +5,7 @@ export * from "./codegen.ts";
 export * from "./compiler.ts";
 export * from "./diagnostics.ts";
 export * from "./lexer.ts";
+export * from "./modules.ts";
 export * from "./parser.ts";
 export * from "./token.ts";
 export * from "./types.ts";

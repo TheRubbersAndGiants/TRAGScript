@@ -12,6 +12,7 @@ import type {
   FunctionDeclaration,
   FunctionExpression,
   IfStatement,
+  ImportDeclaration,
   MethodDeclaration,
   Parameter,
   Program,
@@ -75,6 +76,17 @@ function propertyAccess(object: string, property: string): string {
   return IDENTIFIER_PATTERN.test(property)
     ? `${object}.${property}`
     : `${object}[${JSON.stringify(property)}]`;
+}
+
+/** Rewrites TRAGScript module extensions to emitted JavaScript extensions. */
+export function rewriteModuleSpecifier(specifier: string): string {
+  if (specifier.endsWith(".tragscript")) {
+    return `${specifier.slice(0, -".tragscript".length)}.js`;
+  }
+  if (specifier.endsWith(".trag")) {
+    return `${specifier.slice(0, -".trag".length)}.js`;
+  }
+  return specifier;
 }
 
 export interface CodeGeneratorOptions {
@@ -180,7 +192,7 @@ export class CodeGenerator {
       return;
     }
     const record = node as Record<string, unknown>;
-    for (const key of ["name", "variable", "property", "superClass", "key"]) {
+    for (const key of ["name", "variable", "property", "superClass", "key", "local", "imported"]) {
       const value = record[key];
       if (typeof value === "string") this.usedNames.add(value);
     }
@@ -236,6 +248,8 @@ export class CodeGenerator {
         return this.emitVarDecl(statement, level);
       case "AmbientDeclaration":
         return "";
+      case "ImportDeclaration":
+        return this.emitImportDeclaration(statement, level);
       case "FunctionDeclaration":
         return this.emitFunctionDeclaration(statement, level);
       case "ClassDeclaration":
@@ -263,15 +277,35 @@ export class CodeGenerator {
     }
   }
 
+  private emitImportDeclaration(statement: ImportDeclaration, level: number): string {
+    const namespace = statement.bindings.find((binding) => binding.kind === "namespace");
+    let clause: string;
+    if (namespace) {
+      clause = `* as ${namespace.local}`;
+    } else {
+      const names = statement.bindings.map((binding) => {
+        if (binding.kind !== "named") return "";
+        return binding.imported === binding.local
+          ? binding.imported
+          : `${binding.imported} as ${binding.local}`;
+      });
+      clause = `{ ${names.join(", ")} }`;
+    }
+    return `${this.indent(level)}import ${clause} from ${JSON.stringify(
+      rewriteModuleSpecifier(statement.specifier),
+    )};`;
+  }
+
   private emitVarDecl(statement: VarDeclStatement, level: number): string {
     const keyword = statement.declarationKind === "var" ? "let" : "const";
+    const prefix = statement.exported ? "export " : "";
     const parts = statement.bindings.map((binding) => {
       const initializer = binding.initializer
         ? this.emitExpression(binding.initializer, 0, level)
         : this.defaultInitializer(binding);
       return `${binding.name} = ${initializer}`;
     });
-    return `${this.indent(level)}${keyword} ${parts.join(", ")};`;
+    return `${this.indent(level)}${prefix}${keyword} ${parts.join(", ")};`;
   }
 
   private emitParameterList(params: Parameter[], level: number): string {
@@ -292,13 +326,15 @@ export class CodeGenerator {
 
   private emitFunctionDeclaration(declaration: FunctionDeclaration, level: number): string {
     const params = this.emitParameterList(declaration.params, level);
-    const header = `${this.indent(level)}function ${declaration.name}(${params})`;
+    const prefix = declaration.exported ? "export " : "";
+    const header = `${this.indent(level)}${prefix}function ${declaration.name}(${params})`;
     return `${header}${this.emitBodyAfterHeader(declaration.body, level)}`;
   }
 
   private emitClassDeclaration(declaration: ClassDeclaration, level: number): string {
     const heritage = declaration.superClass ? ` extends ${declaration.superClass}` : "";
-    const header = `${this.indent(level)}class ${declaration.name}${heritage}`;
+    const prefix = declaration.exported ? "export " : "";
+    const header = `${this.indent(level)}${prefix}class ${declaration.name}${heritage}`;
     if (declaration.members.length === 0) return `${header} {}`;
     const lines = declaration.members.map((member) =>
       this.emitClassMember(member, declaration, level + 1),

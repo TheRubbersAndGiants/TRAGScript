@@ -69,6 +69,30 @@ export interface VarDeclStatement extends BaseNode {
   /** `let` is normalized to `const`; both are immutable bindings. */
   declarationKind: DeclarationKind;
   bindings: VarBinding[];
+  exported?: boolean;
+}
+
+export type ImportBinding =
+  | {
+      kind: "named";
+      /** Name exported by the target module. */
+      imported: string;
+      /** Local binding name (same as `imported` unless aliased). */
+      local: string;
+      span: SourceSpan;
+    }
+  | {
+      kind: "namespace";
+      local: string;
+      span: SourceSpan;
+    };
+
+/** ES module import declaration. Module specifiers always use `.trag`/`.tragscript`. */
+export interface ImportDeclaration extends BaseNode {
+  kind: "ImportDeclaration";
+  specifier: string;
+  specifierSpan: SourceSpan;
+  bindings: ImportBinding[];
 }
 
 export interface AmbientBinding {
@@ -99,6 +123,7 @@ export interface FunctionDeclaration extends BaseNode {
   params: Parameter[];
   returnType?: TypeNode;
   body: BlockStatement;
+  exported?: boolean;
 }
 
 export interface FieldDeclaration extends BaseNode {
@@ -131,6 +156,7 @@ export interface ClassDeclaration extends BaseNode {
   superClass?: string;
   superClassSpan?: SourceSpan;
   members: ClassMember[];
+  exported?: boolean;
 }
 
 export type ClassMember = FieldDeclaration | ConstructorDeclaration | MethodDeclaration;
@@ -203,6 +229,7 @@ export interface ExpressionStatement extends BaseNode {
 export type Statement =
   | VarDeclStatement
   | AmbientDeclaration
+  | ImportDeclaration
   | FunctionDeclaration
   | ClassDeclaration
   | BlockStatement

@@ -21,6 +21,8 @@ import type {
   FunctionTypeNode,
   Identifier,
   IfStatement,
+  ImportBinding,
+  ImportDeclaration,
   IndexExpression,
   InterpolatedString,
   MemberExpression,
@@ -83,7 +85,6 @@ const UNSUPPORTED_CONTROL_KEYWORDS = new Set<TokenKind>([
 const UNSUPPORTED_DECLARATION_KEYWORDS = new Set<TokenKind>([
   "interface",
   "implements",
-  "import",
   "package",
   "public",
   "private",
@@ -117,6 +118,14 @@ export class Parser {
 
     while (!this.check("eof")) {
       if (this.match(";")) continue;
+      if (this.isContextualExport()) {
+        body.push(this.parseExportDeclaration());
+        continue;
+      }
+      if (this.check("import")) {
+        body.push(this.parseImportDeclaration());
+        continue;
+      }
       body.push(this.parseStatement());
     }
 
@@ -125,6 +134,23 @@ export class Parser {
       body,
       span: { start, end: this.current().span.end },
     };
+  }
+
+  private isContextualWord(word: string): boolean {
+    const token = this.current();
+    return token.kind === "identifier" && token.lexeme === word;
+  }
+
+  private isContextualExport(): boolean {
+    if (!this.isContextualWord("export")) return false;
+    const next = this.peek();
+    return (
+      next.kind === "var" ||
+      next.kind === "let" ||
+      next.kind === "const" ||
+      next.kind === "function" ||
+      next.kind === "class"
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -230,6 +256,23 @@ export class Parser {
       return this.parseAmbientDeclaration();
     }
 
+    if (token.kind === "import") {
+      this.fail(token, "Import declarations can only appear at the top level");
+    }
+
+    if (this.isContextualExport()) {
+      this.fail(token, "Export declarations can only appear at the top level");
+    }
+
+    if (
+      this.isContextualWord("export") && this.peek().lexeme === "default"
+    ) {
+      this.fail(
+        this.peek(),
+        "Expected a function, class, or variable declaration after 'export'",
+      );
+    }
+
     if (UNSUPPORTED_CONTROL_KEYWORDS.has(token.kind)) {
       this.fail(token, `'${token.lexeme}' statements are not supported in Phase 2`);
     }
@@ -239,6 +282,114 @@ export class Parser {
     }
 
     return this.parseExpressionOrAssignmentOrPostfix();
+  }
+
+  private parseExportDeclaration(): Statement {
+    const exportToken = this.advance();
+    const exported = this.current();
+
+    if (exported.kind === "var" || exported.kind === "let" || exported.kind === "const") {
+      const declaration = this.parseVarDecl();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+
+    if (exported.kind === "function") {
+      const declaration = this.parseFunctionDeclaration();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+
+    if (exported.kind === "class") {
+      const declaration = this.parseClassDeclaration();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+
+    this.fail(exported, "Expected a function, class, or variable declaration after 'export'");
+  }
+
+  private parseImportDeclaration(): ImportDeclaration {
+    const importToken = this.expect("import");
+    const bindings: ImportBinding[] = [];
+
+    if (this.match("{")) {
+      if (this.check("}")) {
+        this.fail(this.current(), "Expected at least one imported name");
+      }
+      while (true) {
+        const importedInfo = this.parseNameWithQuestion();
+        let local = importedInfo.name;
+        let span = importedInfo.span;
+        if (this.match("as")) {
+          const localToken = this.expect("identifier", "Expected local name after 'as'");
+          local = localToken.lexeme;
+          span = { start: importedInfo.span.start, end: localToken.span.end };
+        }
+        bindings.push({
+          kind: "named",
+          imported: importedInfo.name,
+          local,
+          span,
+        });
+        if (!this.match(",")) break;
+        if (this.check("}")) break;
+      }
+      this.expect("}", "Expected '}' after import list");
+    } else if (this.match("*")) {
+      if (!this.match("as")) {
+        this.fail(this.current(), "Expected 'as' after '*' in namespace import");
+      }
+      const localToken = this.expect("identifier", "Expected namespace name after 'as'");
+      bindings.push({
+        kind: "namespace",
+        local: localToken.lexeme,
+        span: localToken.span,
+      });
+    } else {
+      this.fail(
+        this.current(),
+        "Expected '{ ... }' or '* as Name' after 'import'",
+      );
+    }
+
+    if (!this.isContextualWord("from")) {
+      this.fail(this.current(), "Expected 'from' after import bindings");
+    }
+    this.advance();
+
+    const specifierToken = this.expect("string", "Expected a module path after 'from'");
+    const specifier = this.parseModuleSpecifier(specifierToken);
+
+    this.consumeStatementTerminator();
+    return {
+      kind: "ImportDeclaration",
+      specifier,
+      specifierSpan: specifierToken.span,
+      bindings,
+      span: { start: importToken.span.start, end: this.previous().span.end },
+    };
+  }
+
+  private parseModuleSpecifier(token: Token): string {
+    const parts = token.string?.parts ?? [];
+    if (parts.some((part) => part.kind !== "text")) {
+      this.fail(token, "Module paths cannot contain interpolation");
+    }
+    const value = parts
+      .map((part) => (part.kind === "text" ? part.value : ""))
+      .join("");
+
+    if (!value.startsWith("./") && !value.startsWith("../")) {
+      this.fail(token, "Module paths must be relative (start with './' or '../')");
+    }
+    if (!value.endsWith(".trag") && !value.endsWith(".tragscript")) {
+      this.fail(token, "Module paths must end with '.trag' or '.tragscript'");
+    }
+    return value;
   }
 
   private parseBlockStatement(): BlockStatement {

@@ -1,0 +1,37 @@
+{
+  "name": "tragscript-language",
+  "displayName": "TRAGScript",
+  "description": "TextMate syntax highlighting and language configuration for TRAGScript (.trag, .tragscript).",
+  "version": "0.2.0",
+  "publisher": "ontrag",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tragscript",
+        "aliases": [
+          "TRAGScript",
+          "tragscript"
+        ],
+        "extensions": [
+          ".trag",
+          ".tragscript"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tragscript",
+        "scopeName": "source.tragscript",
+        "path": "../../syntaxes/tragscript.tmLanguage.json"
+      }
+    ]
+  }
+}

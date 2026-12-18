@@ -10,6 +10,7 @@ import type {
   FunctionDeclaration,
   FunctionExpression,
   Identifier,
+  ImportDeclaration,
   IndexExpression,
   MemberExpression,
   MethodDeclaration,
@@ -83,6 +84,27 @@ export interface SemanticInfo {
   functionReturnTypes: Map<FunctionDeclaration, Type>;
 }
 
+export type ExportedBinding =
+  | { kind: "variable"; name: string; type: Type }
+  | {
+      kind: "function";
+      name: string;
+      params: Type[];
+      minArgs: number;
+      returnType: Type;
+    }
+  | { kind: "class"; name: string; info: ClassInfo };
+
+export type ModuleExports = Map<string, ExportedBinding>;
+
+export interface ModuleInterface {
+  exports: ModuleExports;
+  /** All class metadata declared by the module, including non-exported helper classes. */
+  classes: ReadonlyMap<string, ClassInfo>;
+}
+
+export type ResolvedModuleImports = ReadonlyMap<ImportDeclaration, ModuleInterface>;
+
 export const BROWSER_GLOBAL_NAMES = [
   "document",
   "window",
@@ -90,6 +112,8 @@ export const BROWSER_GLOBAL_NAMES = [
   "sessionStorage",
   "navigator",
   "location",
+  "Math",
+  "JSON",
   "HTMLElement",
   "Event",
   "KeyboardEvent",
@@ -99,6 +123,16 @@ export const BROWSER_GLOBAL_NAMES = [
 function browserEventFields(): Map<string, Type> {
   return new Map<string, Type>([
     ["type", STRING],
+    ["target", DYNAMIC],
+    ["currentTarget", DYNAMIC],
+    ["ctrlKey", BOOL],
+    ["metaKey", BOOL],
+    ["shiftKey", BOOL],
+    ["altKey", BOOL],
+    ["clientX", DOUBLE],
+    ["clientY", DOUBLE],
+    ["button", INT],
+    ["which", INT],
     ["preventDefault", functionType([], VOID)],
     ["stopPropagation", functionType([], VOID)],
   ]);
@@ -114,13 +148,8 @@ function browserTypeForName(name: string): Type | undefined {
       fields.set("code", STRING);
       return objectType(fields);
     }
-    case "MouseEvent": {
-      const fields = browserEventFields();
-      fields.set("button", INT);
-      fields.set("clientX", INT);
-      fields.set("clientY", INT);
-      return objectType(fields);
-    }
+    case "MouseEvent":
+      return objectType(browserEventFields());
     case "HTMLElement":
       return objectType(
         new Map<string, Type>([
@@ -158,7 +187,7 @@ interface VariableSymbol {
   name: string;
   type: Type;
   mutable: boolean;
-  immutableReason?: "const" | "parameter" | "loop";
+  immutableReason?: "const" | "parameter" | "loop" | "import";
 }
 
 interface CallableSignature {
@@ -184,7 +213,13 @@ interface ClassSymbol {
   info: ClassInfo;
 }
 
-type Symbol = VariableSymbol | FunctionSymbol | ClassSymbol;
+interface NamespaceSymbol {
+  kind: "namespace";
+  name: string;
+  exports: ModuleExports;
+}
+
+type Symbol = VariableSymbol | FunctionSymbol | ClassSymbol | NamespaceSymbol;
 
 class Scope {
   readonly symbols = new Map<string, Symbol>();
@@ -232,8 +267,9 @@ interface ConstructorInfo {
   owner: ClassInfo;
 }
 
-interface ClassInfo {
+export interface ClassInfo {
   name: string;
+  id: string;
   declaration: ClassDeclaration;
   base?: ClassInfo;
   instanceType: InstanceType;
@@ -379,22 +415,33 @@ export class TypeChecker {
   private readonly thisStack: Array<ThisContext | undefined> = [];
   private loopDepth = 0;
   private globalScope!: Scope;
+  /** Local class declarations and imported classes keyed by module-qualified id. */
   private readonly classes = new Map<string, ClassInfo>();
+  /** Classes visible by unqualified type name within this module. */
+  private readonly classByBindingName = new Map<string, ClassInfo>();
   private readonly classInfoByDeclaration = new Map<ClassDeclaration, ClassInfo>();
   private readonly handledTopLevelAmbients = new Set<Statement>();
+  private programBody: Statement[] = [];
 
   constructor(file = "<input>") {
     this.file = file;
   }
 
-  check(program: { body: Statement[] }): SemanticInfo {
+  check(
+    program: { body: Statement[] },
+    imports: ResolvedModuleImports = new Map(),
+  ): SemanticInfo {
+    this.programBody = program.body;
     this.globalScope = new Scope(createBuiltinScope());
+    this.prepareImports(program.body, imports, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
 
     for (const statement of program.body) {
       if (statement.kind === "ClassDeclaration") {
         this.checkTopLevelClassStatement(statement, this.globalScope);
+      } else if (statement.kind === "ImportDeclaration") {
+        continue;
       } else if (
         statement.kind === "AmbientDeclaration" &&
         this.handledTopLevelAmbients.has(statement)
@@ -410,6 +457,133 @@ export class TypeChecker {
     }
 
     return this.info;
+  }
+
+  classRegistry(): ReadonlyMap<string, ClassInfo> {
+    return this.classes;
+  }
+
+  collectExports(): ModuleExports {
+    const exports: ModuleExports = new Map();
+    for (const statement of this.programBody) {
+      if (
+        statement.kind !== "VarDecl" &&
+        statement.kind !== "FunctionDeclaration" &&
+        statement.kind !== "ClassDeclaration"
+      ) {
+        continue;
+      }
+      if (!statement.exported) continue;
+
+      if (statement.kind === "VarDecl") {
+        for (const binding of statement.bindings) {
+          const symbol = this.globalScope.lookup(binding.name);
+          if (symbol?.kind === "variable") {
+            exports.set(binding.name, {
+              kind: "variable",
+              name: binding.name,
+              type: symbol.type,
+            });
+          }
+        }
+      } else if (statement.kind === "FunctionDeclaration") {
+        const symbol = this.globalScope.lookup(statement.name);
+        if (symbol?.kind === "function" && symbol.returnType !== undefined) {
+          exports.set(statement.name, {
+            kind: "function",
+            name: statement.name,
+            params: symbol.params,
+            minArgs: symbol.minArgs,
+            returnType: symbol.returnType,
+          });
+        }
+      } else if (statement.kind === "ClassDeclaration") {
+        const info = this.classInfoByDeclaration.get(statement);
+        if (info) {
+          exports.set(statement.name, { kind: "class", name: statement.name, info });
+        }
+      }
+    }
+    return exports;
+  }
+
+  private prepareImports(
+    body: Statement[],
+    imports: ResolvedModuleImports,
+    scope: Scope,
+  ): void {
+    for (const statement of body) {
+      if (statement.kind !== "ImportDeclaration") continue;
+      const moduleInterface = imports.get(statement);
+      if (!moduleInterface) {
+        this.addError(statement.specifierSpan.start, `Module '${statement.specifier}' was not resolved`);
+        continue;
+      }
+      const moduleExports = moduleInterface.exports;
+
+      // Make metadata for every class in the dependency available by id so
+      // methods returning non-imported helper classes still type-check.
+      for (const [id, info] of moduleInterface.classes) {
+        if (!this.classes.has(id)) this.classes.set(id, info);
+      }
+
+      for (const binding of statement.bindings) {
+        if (scope.hasCurrent(binding.local)) {
+          this.addError(binding.span.start, `Cannot redeclare '${binding.local}' in the same scope`);
+          continue;
+        }
+
+        if (binding.kind === "namespace") {
+          scope.define({
+            kind: "namespace",
+            name: binding.local,
+            exports: moduleExports,
+          });
+          continue;
+        }
+
+        const exported = moduleExports.get(binding.imported);
+        if (!exported) {
+          this.addError(
+            binding.span.start,
+            `Module '${statement.specifier}' does not export '${binding.imported}'`,
+          );
+          continue;
+        }
+
+        if (exported.kind === "variable") {
+          scope.define({
+            kind: "variable",
+            name: binding.local,
+            type: exported.type,
+            mutable: false,
+            immutableReason: "import",
+          });
+        } else if (exported.kind === "function") {
+          scope.define({
+            kind: "function",
+            name: binding.local,
+            params: exported.params,
+            minArgs: exported.minArgs,
+            returnType: exported.returnType,
+          });
+        } else {
+          this.registerImportedClass(binding.local, exported.info);
+          scope.define({
+            kind: "class",
+            name: binding.local,
+            info: exported.info,
+          });
+        }
+      }
+    }
+  }
+
+  private registerImportedClass(localName: string, info: ClassInfo): void {
+    if (!this.classes.has(info.id)) {
+      this.classes.set(info.id, info);
+    }
+    this.classByBindingName.set(localName, info);
   }
 
   // -------------------------------------------------------------------------
@@ -473,27 +647,32 @@ export class TypeChecker {
         this.addError(statement.span.start, `Cannot redeclare '${name}' in the same scope`);
         continue;
       }
+      const id = `${this.file}#${name}`;
       const info: ClassInfo = {
         name,
+        id,
         declaration: statement,
-        instanceType: instanceType(name),
+        instanceType: instanceType(name, undefined, id),
         fields: new Map(),
         methods: new Map(),
         analyzed: false,
         analyzing: false,
       };
-      this.classes.set(name, info);
+      this.classes.set(id, info);
+      this.classByBindingName.set(name, info);
       this.classInfoByDeclaration.set(statement, info);
       globalScope.define({ kind: "class", name, info });
     }
 
+    const localClasses = [...this.classInfoByDeclaration.values()];
+
     // Resolve direct superclass names.
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       const superName = info.declaration.superClass;
       if (!superName) continue;
       const location =
         info.declaration.superClassSpan?.start ?? info.declaration.span.start;
-      const base = this.classes.get(superName);
+      const base = this.classByBindingName.get(superName);
       if (!base) {
         this.addError(location, `Unknown superclass '${superName}'`);
         continue;
@@ -506,7 +685,7 @@ export class TypeChecker {
     }
 
     // Clear cyclic base links.
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       let current = info.base;
       let cyclic = false;
       while (current) {
@@ -525,17 +704,17 @@ export class TypeChecker {
     }
 
     // Materialize instance types with resolved ancestor chains.
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       info.instanceType = this.buildInstanceType(info);
     }
 
     // Build field/method/constructor metadata and parameter signatures.
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       this.prepareClassMembers(info);
     }
 
     // Detect fields that conflict with inherited fields.
-    for (const info of this.classes.values()) {
+    for (const info of localClasses) {
       for (const fieldName of info.fields.keys()) {
         let base = info.base;
         while (base) {
@@ -554,7 +733,7 @@ export class TypeChecker {
 
   private buildInstanceType(info: ClassInfo): InstanceType {
     const base = info.base ? this.buildInstanceType(info.base) : undefined;
-    return instanceType(info.name, base);
+    return instanceType(info.name, base, info.id);
   }
 
   private simpleDefaultType(expr: Expression): Type {
@@ -1042,7 +1221,7 @@ export class TypeChecker {
         const named = NAMED_TYPES[node.name];
         if (named) return named;
 
-        const classInfo = this.classes.get(node.name);
+        const classInfo = this.classByBindingName.get(node.name);
         if (classInfo) return classInfo.instanceType;
 
         const browserType = browserTypeForName(node.name);
@@ -1065,6 +1244,9 @@ export class TypeChecker {
         break;
       case "AmbientDeclaration":
         this.checkAmbientDeclaration(statement, scope);
+        break;
+      case "ImportDeclaration":
+        this.addError(statement.span.start, "Import declarations can only appear at the top level");
         break;
       case "FunctionDeclaration":
         this.checkFunctionDeclaration(statement, scope);
@@ -1813,6 +1995,13 @@ export class TypeChecker {
       return this.checkSuperMethodCall(callee, expr, scope);
     }
 
+    if (callee.object.kind === "Identifier") {
+      const objectSymbol = scope.lookup(callee.object.name);
+      if (objectSymbol?.kind === "namespace") {
+        return this.checkNamespaceMemberCall(objectSymbol, callee, expr, scope);
+      }
+    }
+
     const receiverType = this.checkValueExpression(callee.object, scope);
     if (receiverType.kind === "error") {
       this.checkUntypedArguments(expr.args, scope);
@@ -1844,7 +2033,7 @@ export class TypeChecker {
     }
 
     if (receiverType.kind === "instance") {
-      const info = this.classes.get(receiverType.name);
+      const info = this.classes.get(receiverType.id);
       if (!info) {
         this.checkUntypedArguments(expr.args, scope);
         return ERROR_TYPE;
@@ -1917,6 +2106,27 @@ export class TypeChecker {
     }
 
     if (receiverType.kind === "dynamic") {
+      if (isStringAliasName(callee.property)) {
+        const name = callee.property;
+        this.info.callTargets.set(expr, { kind: "stringAlias", name });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (name === "include?") {
+          if (argTypes.length !== 1) {
+            this.addError(
+              expr.span.start,
+              `Ruby helper '.include?' expects 1 argument, but got ${argTypes.length}`,
+            );
+          }
+          return BOOL;
+        }
+        if (argTypes.length !== 0) {
+          this.addError(
+            expr.span.start,
+            `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`,
+          );
+        }
+        return name === "empty?" ? BOOL : STRING;
+      }
       this.checkUntypedArguments(expr.args, scope);
       if (callee.property === "each") return VOID;
       return DYNAMIC;
@@ -1928,6 +2138,65 @@ export class TypeChecker {
       `Type '${typeToString(receiverType)}' has no method '${callee.property}'`,
     );
     return ERROR_TYPE;
+  }
+
+  private checkNamespaceMemberCall(
+    namespace: NamespaceSymbol,
+    callee: MemberExpression,
+    expr: CallExpression,
+    scope: Scope,
+  ): Type {
+    const exported = namespace.exports.get(callee.property);
+    if (!exported) {
+      this.checkUntypedArguments(expr.args, scope);
+      this.addError(
+        callee.propertySpan.start,
+        `Module namespace '${namespace.name}' does not export '${callee.property}'`,
+      );
+      return ERROR_TYPE;
+    }
+
+    if (exported.kind === "class") {
+      const result = this.checkClassInstantiation(
+        exported.info,
+        expr.args,
+        scope,
+        expr.span,
+        expr,
+      );
+      this.info.callTargets.set(expr, {
+        kind: "classConstructor",
+        name: `${namespace.name}.${callee.property}`,
+      });
+      return result;
+    }
+
+    if (exported.kind === "function") {
+      this.info.expressionTypes.set(
+        callee,
+        functionType(exported.params, exported.returnType, exported.minArgs),
+      );
+      return this.checkCallArguments(
+        {
+          params: exported.params,
+          minArgs: exported.minArgs,
+          returnType: exported.returnType,
+        },
+        expr.args,
+        scope,
+        `Function '${namespace.name}.${callee.property}'`,
+        `'${namespace.name}.${callee.property}'`,
+        expr.span,
+      );
+    }
+
+    this.info.expressionTypes.set(callee, exported.type);
+    return this.checkValueCallable(
+      exported.type,
+      expr,
+      scope,
+      `'${namespace.name}.${callee.property}'`,
+    );
   }
 
   private checkMemberValueCall(
@@ -2161,6 +2430,12 @@ export class TypeChecker {
         );
       }
 
+      if (symbol.kind === "namespace") {
+        this.checkUntypedArguments(expr.args, scope);
+        this.addError(callee.span.start, `Module namespace '${name}' is not callable`);
+        return ERROR_TYPE;
+      }
+
       if (symbol.kind === "function") {
         if (symbol.builtin) {
           this.checkUntypedArguments(expr.args, scope);
@@ -2287,6 +2562,13 @@ export class TypeChecker {
           );
           return this.recordExpression(expr, ERROR_TYPE);
         }
+        if (symbol.kind === "namespace") {
+          this.addError(
+            expr.span.start,
+            `Module namespace '${expr.name}' cannot be used as a value`,
+          );
+          return this.recordExpression(expr, ERROR_TYPE);
+        }
         return this.recordExpression(expr, symbol.type);
       }
 
@@ -2388,15 +2670,54 @@ export class TypeChecker {
     }
   }
 
+  private checkNamespaceMemberExpression(
+    namespace: NamespaceSymbol,
+    expr: MemberExpression,
+  ): Type {
+    const exported = namespace.exports.get(expr.property);
+    if (!exported) {
+      this.addError(
+        expr.propertySpan.start,
+        `Module namespace '${namespace.name}' does not export '${expr.property}'`,
+      );
+      return ERROR_TYPE;
+    }
+    if (exported.kind === "variable") return exported.type;
+    if (exported.kind === "function") {
+      return functionType(exported.params, exported.returnType, exported.minArgs);
+    }
+    return DYNAMIC;
+  }
+
   private checkMemberExpression(expr: MemberExpression, scope: Scope): Type {
     if (expr.object.kind === "SuperExpression") {
       this.checkExpression(expr.object, scope);
       return ERROR_TYPE;
     }
 
+    if (expr.object.kind === "Identifier") {
+      const objectSymbol = scope.lookup(expr.object.name);
+      if (objectSymbol?.kind === "namespace") {
+        return this.checkNamespaceMemberExpression(objectSymbol, expr);
+      }
+    }
+
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error") return ERROR_TYPE;
-    if (objectTypeValue.kind === "dynamic") return DYNAMIC;
+    if (objectTypeValue.kind === "dynamic") {
+      if (
+        expr.property === "downcase" ||
+        expr.property === "upcase" ||
+        expr.property === "empty?"
+      ) {
+        this.info.memberTargets.set(expr, {
+          kind: "stringAlias",
+          name: expr.property,
+        });
+        return expr.property === "empty?" ? BOOL : STRING;
+      }
+      return DYNAMIC;
+    }
 
     if (objectTypeValue.kind === "object") {
       const fieldType = objectTypeValue.fields.get(expr.property);
@@ -2409,7 +2730,7 @@ export class TypeChecker {
     }
 
     if (objectTypeValue.kind === "instance") {
-      const info = this.classes.get(objectTypeValue.name);
+      const info = this.classes.get(objectTypeValue.id);
       if (!info) return ERROR_TYPE;
       const field = this.findField(info, expr.property);
       if (field) return field.type;
@@ -2637,6 +2958,10 @@ export class TypeChecker {
         this.addError(target.span.start, `Cannot assign to class '${target.name}'`);
         return { type: ERROR_TYPE, mutable: true, label: target.name };
       }
+      if (symbol.kind === "namespace") {
+        this.addError(target.span.start, `Cannot assign to module namespace '${target.name}'`);
+        return { type: ERROR_TYPE, mutable: true, label: target.name };
+      }
       if (symbol.mutable) {
         return { type: symbol.type, mutable: true, label: target.name };
       }
@@ -2645,6 +2970,8 @@ export class TypeChecker {
         immutableMessage = `Cannot assign to parameter '${target.name}'; parameters are immutable`;
       } else if (symbol.immutableReason === "loop") {
         immutableMessage = `Cannot assign to loop variable '${target.name}'; loop variables are immutable`;
+      } else if (symbol.immutableReason === "import") {
+        immutableMessage = `Cannot assign to imported binding '${target.name}'`;
       } else {
         immutableMessage = `Cannot assign to immutable binding '${target.name}'`;
       }
@@ -2683,7 +3010,7 @@ export class TypeChecker {
       }
 
       if (objectTypeValue.kind === "instance") {
-        const info = this.classes.get(objectTypeValue.name);
+        const info = this.classes.get(objectTypeValue.id);
         if (!info) return { type: ERROR_TYPE, mutable: true, label };
         const field = this.findField(info, target.property);
         if (!field) {
@@ -3108,4 +3435,22 @@ export class TypeChecker {
 
 export function check(program: { body: Statement[] }, file = "<input>"): SemanticInfo {
   return new TypeChecker(file).check(program);
+}
+
+export function checkModule(
+  program: { body: Statement[] },
+  file: string,
+  imports: ResolvedModuleImports,
+): {
+  info: SemanticInfo;
+  exports: ModuleExports;
+  classes: ReadonlyMap<string, ClassInfo>;
+} {
+  const checker = new TypeChecker(file);
+  const info = checker.check(program, imports);
+  return {
+    info,
+    exports: checker.collectExports(),
+    classes: checker.classRegistry(),
+  };
 }

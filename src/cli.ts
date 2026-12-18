@@ -11,10 +11,11 @@ import { fileURLToPath } from "node:url";
 import { buildProject, BuildError } from "./build.ts";
 import { compile } from "./compiler.ts";
 import { CompileError } from "./diagnostics.ts";
+import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
-const USAGE = `Usage: tragc <input.trag> [options]
+const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir] [--watch]
 
 Options:
@@ -26,7 +27,7 @@ Options:
 
 Build options:
   [dir]                Input directory (default: ./assets/trag if present, otherwise .)
-  -w, --watch          Rebuild .trag files when sources change
+  -w, --watch          Rebuild .trag and .tragscript files when sources change
   trag.config.json     Optional inputDir, outputDir, and exclude settings
 `;
 
@@ -37,7 +38,8 @@ export interface CliIo {
 }
 
 function defaultOutputPath(input: string): string {
-  return input.endsWith(".trag") ? `${input.slice(0, -".trag".length)}.js` : `${input}.js`;
+  const stripped = stripModuleExtension(input);
+  return stripped !== undefined ? `${stripped}.js` : `${input}.js`;
 }
 
 function writeDiagnostics(diagnostics: string[], stderr: (text: string) => void): void {
@@ -119,7 +121,7 @@ function runBuildCommand(
 
   const watchCallback = (_event: string, filename: string | Buffer | null) => {
     const name = filename === null ? "" : String(filename);
-    if (name !== "" && !name.endsWith(".trag")) return;
+    if (name !== "" && !hasModuleExtension(name)) return;
     scheduleRebuild();
   };
 

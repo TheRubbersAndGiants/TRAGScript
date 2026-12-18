@@ -9,6 +9,7 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { compile } from "./compiler.ts";
 import { CompileError } from "./diagnostics.ts";
+import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
 export interface TragConfig {
   inputDir?: string;
@@ -220,7 +221,7 @@ function collectTragFiles(
       }
 
       if (!entry.isFile()) continue;
-      if (!entry.name.endsWith(".trag")) continue;
+      if (!hasModuleExtension(entry.name)) continue;
       if (isExcluded(relPath, exclude)) continue;
       files.push(fullPath);
     }
@@ -236,9 +237,10 @@ function outputPathFor(
   outputDir?: string,
 ): string {
   if (outputDir === undefined) {
-    return `${filePath.slice(0, -".trag".length)}.js`;
+    return `${stripModuleExtension(filePath) ?? filePath}.js`;
   }
-  const relJs = `${relative(inputDir, filePath).slice(0, -".trag".length)}.js`;
+  const relativePath = relative(inputDir, filePath);
+  const relJs = `${stripModuleExtension(relativePath) ?? relativePath}.js`;
   return join(outputDir, relJs);
 }
 
@@ -281,6 +283,12 @@ export function buildProject(options: {
   const compiled: string[] = [];
   const failed: string[] = [];
   const diagnostics: string[] = [];
+  const seenDiagnostics = new Set<string>();
+  const addDiagnostic = (message: string): void => {
+    if (seenDiagnostics.has(message)) return;
+    seenDiagnostics.add(message);
+    diagnostics.push(message);
+  };
 
   for (const filePath of files) {
     let code: string;
@@ -289,9 +297,9 @@ export function buildProject(options: {
     } catch (error) {
       failed.push(filePath);
       if (error instanceof CompileError) {
-        diagnostics.push(error.message);
+        addDiagnostic(error.message);
       } else {
-        diagnostics.push(
+        addDiagnostic(
           `tragc: cannot compile '${filePath}': ${messageOf(error)}`,
         );
       }
@@ -304,7 +312,7 @@ export function buildProject(options: {
       writeFileSync(outputPath, code, "utf8");
     } catch (error) {
       failed.push(filePath);
-      diagnostics.push(`tragc: cannot write '${outputPath}': ${messageOf(error)}`);
+      addDiagnostic(`tragc: cannot write '${outputPath}': ${messageOf(error)}`);
       continue;
     }
     compiled.push(outputPath);
