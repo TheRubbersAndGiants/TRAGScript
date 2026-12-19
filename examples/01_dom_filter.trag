@@ -1,0 +1,86 @@
+// 01_dom_filter.trag
+// Real-world-ish roster filtering/sorting: destructuring, string helpers,
+// aliases, optional chaining, and nullish coalescing.
+
+class Character {
+  constructor(var name: String, var role: String, var rank: int = 0) {}
+  fn label(): String { return "#{this.name} (#{this.role})" }
+}
+
+function normalize(raw: String): String {
+  return raw.trim().downcase
+}
+
+function parseRosterLine(line: String): String[] {
+  const parts = line.split(",")
+  const cleaned: String[] = []
+  for (i in parts) {
+    cleaned.push(parts[i].trim())
+  }
+  return cleaned
+}
+
+const rawLines = [
+  "  Alice,   Healer ",
+  "Bob,Scout",
+  "alice,healer",      // duplicate after normalization
+  "  Cara, Tank  ",
+  "Dax,scout",
+  "Eve,Healer",
+  " , ",               // junk row
+  "Fae,Mage"
+]
+
+var roster: Character[] = []
+var seen: String[] = []
+
+for (i in rawLines) {
+  const parsed = parseRosterLine(rawLines[i])
+  const [name = "", role = "", rankText = "0"] = parsed
+  const key = normalize(name)
+  const roleKey = normalize(role)
+
+  // Skip junk/duplicate rows.
+  continue if key == "" or roleKey == ""
+  continue if seen.include?(key)
+
+  seen.push(key)
+  const rank = key.length
+  roster.push(Character(name.trim(), role.trim(), rank))
+}
+
+// Filter healers/scouts using aliases, then sort/display.
+const support = roster.select((c: Character) => {
+  const r = c.role.downcase()
+  return r.include?("healer") or r == "scout"
+})
+
+const names = support.map(c => c.label())
+const uniqueRoles = roster.collect(c => c.role.trim().downcase()).uniq().alphabeticalsort()
+const sortedNames = names.alphabeticalsort()
+
+puts("=== support roster ===")
+for (i in sortedNames) {
+  puts(sortedNames[i])
+}
+
+puts("=== unique roles ===")
+puts(uniqueRoles.join(" | "))
+
+// Optional chaining / nullish coalescing on a maybe-missing lookup.
+function findByName(list: Character[], needle: String): Character {
+  const wanted = normalize(needle)
+  for (i in list) {
+    const c = list[i]
+    return c if c.name.downcase() == wanted
+  }
+  return null
+}
+
+const maybe: Character = findByName(roster, "  alice ")
+const missing: Character = findByName(roster, "nobody")
+puts("found: #{maybe?.label() ?? "none"}")
+puts("missing: #{missing?.label() ?? "none"}")
+puts("missing rank: #{missing?.rank ?? -1}")
+puts("first roster: #{roster.first()?.name ?? "n/a"}")
+puts("last roster: #{roster.last().name}")

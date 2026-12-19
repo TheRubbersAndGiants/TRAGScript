@@ -100,7 +100,9 @@ describe("TRAGScript modules", () => {
     expect(errors('function f(): void { export const x = 1 }')).toContain(
       "Export declarations can only appear at the top level",
     );
-    expect(errors('import { x } from "pkg"')).toContain("Module paths must be relative");
+    // v0.3.1: external package / Node built-in specifiers are allowed.
+    expect(() => compile('import { x } from "pkg"', { fileName: "test.trag" })).not.toThrow();
+    expect(() => compile('import * as fs from "node:fs"', { fileName: "test.trag" })).not.toThrow();
     expect(errors('import { x } from "./x.js"')).toContain(
       "Module paths must end with '.trag' or '.tragscript'",
     );

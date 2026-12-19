@@ -1,0 +1,76 @@
+// 02_combat_sim.trag
+// Combat simulation: classes/inheritance/static, ranges, shuffle, numeric sorts.
+
+class Actor {
+  static var nextId: int = 1
+  static fn makeId(): int {
+    const id = Actor.nextId
+    Actor.nextId += 1
+    return id
+  }
+
+  var id: int = 0
+  constructor(var name: String, var hp: int) {
+    this.id = Actor.makeId()
+  }
+
+  fn isAlive(): bool { return this.hp > 0 }
+  fn tag(): String { return "##{this.id} #{this.name}(#{this.hp}hp)" }
+}
+
+class Fighter extends Actor {
+  constructor(name: String, hp: int, var power: int = 3) {
+    super(name, hp)
+  }
+
+  fn hit(roll: int): int {
+    const dmg = this.power + roll
+    return dmg
+  }
+}
+
+class Mage extends Actor {
+  constructor(name: String, hp: int, var spellPower: int = 4) {
+    super(name, hp)
+  }
+
+  fn hit(roll: int): int {
+    return this.spellPower + (roll * 2)
+  }
+}
+
+fn rollDeck(): int[] {
+  // Build a deck of rolls 1..6, shuffle it, return it.
+  const deck = [1..6]
+  return deck.shuffle()
+}
+
+const hero = Fighter("Rook", 20, 4)
+const foe = Mage("Mire", 18, 3)
+puts("=== bout: #{hero.tag()} vs #{foe.tag()} ===")
+
+var rolls: int[] = []
+const rounds = [1..4]
+for (round in rounds) {
+  const deck = rollDeck()
+  const heroRoll = deck.first() ?? 1
+  const foeRoll = deck.last() ?? 1
+  const heroDmg = hero.hit(heroRoll)
+  const foeDmg = foe.hit(foeRoll)
+  foe.hp -= heroDmg
+  hero.hp -= foeDmg
+  rolls.push(heroDmg)
+  rolls.push(foeDmg)
+  puts("round #{round}: #{hero.name} rolls #{heroRoll} for #{heroDmg}, #{foe.name} rolls #{foeRoll} for #{foeDmg}")
+  break unless hero.isAlive() and foe.isAlive()
+}
+
+puts("=== result ===")
+puts(hero.tag())
+puts(foe.tag())
+puts("rolls (raw): #{rolls.join(",")}")
+puts("rolls (numericalsort): #{rolls.numericalsort().join(",")}")
+puts("rolls (quicksort): #{rolls.quicksort().join(",")}")
+puts("rolls (mergesort): #{rolls.mergesort().join(",")}")
+puts("top roll: #{rolls.numericalsort().last() ?? 0}")
+puts("total actors created: #{Actor.nextId - 1}")

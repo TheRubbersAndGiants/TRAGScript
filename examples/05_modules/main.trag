@@ -1,0 +1,15 @@
+// main.trag
+import { clamp, average, Stats, DEFAULT_LIMIT } from "./math_utils.tragscript"
+import * as MathUtils from "./math_utils.tragscript"
+
+const raw: int[] = [1, 5, 9, 13, 21]
+const clamped = raw.map((n: int) => clamp(n, 0, DEFAULT_LIMIT))
+
+puts("raw: #{raw.join(",")}")
+puts("clamped: #{clamped.join(",")}")
+puts("avg raw: #{average(raw)}")
+puts("avg clamped: #{average(clamped)}")
+puts(Stats.summarize(clamped))
+puts("default limit: #{DEFAULT_LIMIT}")
+puts("ns avg: #{MathUtils.average([2, 4, 6])}")
+puts("ns clamp: #{MathUtils.clamp(99, 0, DEFAULT_LIMIT)}")

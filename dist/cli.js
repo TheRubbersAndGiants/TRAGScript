@@ -448,7 +448,29 @@ var BROWSER_GLOBAL_NAMES = [
   "setTimeout",
   "clearTimeout",
   "setInterval",
-  "clearInterval"
+  "clearInterval",
+  "performance",
+  "globalThis",
+  "crypto",
+  "Map",
+  "Set",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "Number",
+  "String",
+  "Boolean",
+  "Object",
+  "THREE",
+  "process",
+  "Buffer",
+  "__dirname",
+  "__filename",
+  "require",
+  "module",
+  "exports",
+  "Bun",
+  "Deno"
 ];
 function browserEventFields() {
   return new Map([
@@ -665,12 +687,22 @@ function numericLiteralOf(expr) {
   return;
 }
 function statementDefinitelyReturns(statement) {
-  if (statement.kind === "Return")
+  if (statement.kind === "Return" || statement.kind === "Throw")
     return true;
   if (statement.kind === "Block")
     return blockDefinitelyReturns(statement);
   if (statement.kind === "If") {
     return statement.alternate !== undefined && blockDefinitelyReturns(statement.consequent) && blockDefinitelyReturns(statement.alternate);
+  }
+  if (statement.kind === "Try") {
+    const tryReturns = blockDefinitelyReturns(statement.block);
+    const catchReturns = statement.catchClause ? blockDefinitelyReturns(statement.catchClause.body) : false;
+    const finallyReturns = statement.finallyBlock ? blockDefinitelyReturns(statement.finallyBlock) : false;
+    if (finallyReturns)
+      return true;
+    if (statement.catchClause)
+      return tryReturns && catchReturns;
+    return tryReturns;
   }
   return false;
 }
@@ -689,6 +721,9 @@ function isArrayHelperName(name) {
 }
 function paramNamesOf(params) {
   return params.map((param) => param.name);
+}
+function normalizeVisibility(v) {
+  return v ?? "public";
 }
 function expressionLabel(expr) {
   switch (expr.kind) {
@@ -813,6 +848,16 @@ class TypeChecker {
           this.addError(binding.span.start, `Cannot redeclare '${binding.local}' in the same scope`);
           continue;
         }
+        if (moduleInterface.external) {
+          scope.define({
+            kind: "variable",
+            name: binding.local,
+            type: DYNAMIC,
+            mutable: false,
+            immutableReason: "import"
+          });
+          continue;
+        }
         if (binding.kind === "namespace") {
           scope.define({
             kind: "namespace",
@@ -887,6 +932,10 @@ class TypeChecker {
     for (const binding of statement.bindings) {
       const type = binding.typeAnnotation ? this.resolveTypeNode(binding.typeAnnotation, "value") : DYNAMIC;
       if (scope.hasCurrent(binding.name)) {
+        const existing = scope.lookup(binding.name);
+        if (existing?.kind === "variable" && BROWSER_GLOBAL_NAMES.includes(binding.name)) {
+          continue;
+        }
         this.addError(binding.span.start, `Cannot redeclare '${binding.name}' in the same scope`);
         continue;
       }
@@ -1061,7 +1110,8 @@ class TypeChecker {
             type,
             mutable: member.declarationKind === "var",
             declaration: member,
-            owner: info
+            owner: info,
+            visibility: normalizeVisibility(member.visibility)
           });
           break;
         }
@@ -1089,7 +1139,8 @@ class TypeChecker {
               paramNames: paramNamesOf(member.params)
             },
             declaration: member,
-            owner: info
+            owner: info,
+            visibility: normalizeVisibility(member.visibility)
           });
           break;
         }
@@ -1113,7 +1164,8 @@ class TypeChecker {
               paramNames: paramNamesOf(member.params)
             },
             declaration: member,
-            owner: info
+            owner: info,
+            visibility: normalizeVisibility(member.visibility)
           };
           for (let i = 0;i < member.params.length; i++) {
             const param = member.params[i];
@@ -1128,7 +1180,8 @@ class TypeChecker {
               type: params[i] ?? DYNAMIC,
               mutable: param.propertyKind === "var",
               parameter: param,
-              owner: info
+              owner: info,
+              visibility: "public"
             });
           }
           break;
@@ -1369,6 +1422,30 @@ class TypeChecker {
     }
     return names;
   }
+  isSubclassOf(info, possibleBase) {
+    let current = info;
+    while (current) {
+      if (current.id === possibleBase.id)
+        return true;
+      current = current.base;
+    }
+    return false;
+  }
+  checkMemberVisibility(owner, visibility, name, span) {
+    if (visibility === "public" || visibility === "internal")
+      return true;
+    const from = this.currentThisContext()?.classInfo;
+    if (visibility === "private") {
+      if (from && from.id === owner.id)
+        return true;
+      this.addError(span.start, `Property '${name}' is private and only accessible within class '${owner.name}'`);
+      return false;
+    }
+    if (from && this.isSubclassOf(from, owner))
+      return true;
+    this.addError(span.start, `Property '${name}' is protected and only accessible within class '${owner.name}' or its subclasses`);
+    return false;
+  }
   typeCandidateNames() {
     return [
       ...Object.keys(NAMED_TYPES),
@@ -1498,6 +1575,9 @@ class TypeChecker {
       case "ForIn":
         this.checkForInStatement(statement, scope);
         break;
+      case "ForOf":
+        this.checkForOfStatement(statement, scope);
+        break;
       case "Break":
         if (this.loopDepth === 0) {
           this.addError(statement.span.start, "'break' can only be used inside a loop");
@@ -1510,6 +1590,12 @@ class TypeChecker {
         break;
       case "Return":
         this.checkReturnStatement(statement, scope);
+        break;
+      case "Try":
+        this.checkTryStatement(statement, scope);
+        break;
+      case "Throw":
+        this.checkThrowStatement(statement, scope);
         break;
       case "Assignment":
         this.checkAssignmentStatement(statement, scope);
@@ -1566,6 +1652,60 @@ class TypeChecker {
     this.loopDepth++;
     this.checkBlockContents(statement.body, bodyScope);
     this.loopDepth--;
+  }
+  checkForOfStatement(statement, scope) {
+    const iterableType = this.checkValueExpression(statement.iterable, scope);
+    let elementType = DYNAMIC;
+    if (iterableType.kind === "array") {
+      elementType = iterableType.element;
+    } else if (iterableType.kind === "string") {
+      elementType = STRING;
+    } else if (iterableType.kind === "dynamic" || iterableType.kind === "error") {
+      elementType = DYNAMIC;
+    } else {
+      this.addError(statement.iterable.span.start, `Cannot iterate over value of type '${typeToString(iterableType)}' with for..of`);
+      elementType = ERROR_TYPE;
+    }
+    let variableType = elementType;
+    if (statement.variableTypeAnnotation) {
+      variableType = this.resolveTypeNode(statement.variableTypeAnnotation, "value");
+      if (variableType.kind !== "error" && elementType.kind !== "error" && !isAssignable(elementType, variableType)) {
+        this.addError(statement.variableTypeAnnotation.span.start, `for..of variable type '${typeToString(variableType)}' is not compatible with element type '${typeToString(elementType)}'`);
+      }
+    }
+    const bodyScope = new Scope(scope);
+    bodyScope.define({
+      kind: "variable",
+      name: statement.variable,
+      type: variableType,
+      mutable: false,
+      immutableReason: "loop"
+    });
+    this.loopDepth++;
+    this.checkBlockContents(statement.body, bodyScope);
+    this.loopDepth--;
+  }
+  checkTryStatement(statement, scope) {
+    this.checkStatement(statement.block, new Scope(scope));
+    if (statement.catchClause) {
+      const catchScope = new Scope(scope);
+      if (statement.catchClause.name) {
+        catchScope.define({
+          kind: "variable",
+          name: statement.catchClause.name,
+          type: DYNAMIC,
+          mutable: false,
+          immutableReason: "const"
+        });
+      }
+      this.checkBlockContents(statement.catchClause.body, catchScope);
+    }
+    if (statement.finallyBlock) {
+      this.checkStatement(statement.finallyBlock, new Scope(scope));
+    }
+  }
+  checkThrowStatement(statement, scope) {
+    this.checkValueExpression(statement.value, scope);
   }
   checkVarDecl(statement, scope) {
     for (const binding of statement.bindings) {
@@ -2076,11 +2216,13 @@ class TypeChecker {
   checkStaticClassMemberCall(info, callee, expr, scope) {
     const staticMethod = this.findStaticMethod(info, callee.property);
     if (staticMethod) {
+      this.checkMemberVisibility(staticMethod.owner, staticMethod.visibility, callee.property, callee.propertySpan);
       this.info.expressionTypes.set(callee, functionType(staticMethod.signature.params, staticMethod.signature.returnType, staticMethod.signature.minArgs));
       return this.checkCallArguments(staticMethod.signature, expr.args, scope, `Method '${info.name}.${callee.property}'`, `'${info.name}.${callee.property}'`, expr.span);
     }
     const staticField = this.findStaticField(info, callee.property);
     if (staticField) {
+      this.checkMemberVisibility(staticField.owner, staticField.visibility, callee.property, callee.propertySpan);
       this.info.expressionTypes.set(callee, functionType([], staticField.type, 0));
       return this.checkMemberValueCall(staticField.type, expr, scope, `${info.name}.${callee.property}`, callee.propertySpan);
     }
@@ -2140,11 +2282,13 @@ class TypeChecker {
       }
       const field = this.findField(info, callee.property);
       if (field) {
+        this.checkMemberVisibility(field.owner, field.visibility, callee.property, callee.propertySpan);
         this.info.expressionTypes.set(callee, functionType([], field.type, 0));
         return this.checkMemberValueCall(field.type, expr, scope, `${receiverType.name}.${callee.property}`, callee.propertySpan);
       }
       const method = this.findMethod(info, callee.property);
       if (method) {
+        this.checkMemberVisibility(method.owner, method.visibility, callee.property, callee.propertySpan);
         this.info.expressionTypes.set(callee, functionType(method.signature.params, method.signature.returnType, method.signature.minArgs));
         return this.checkCallArguments(method.signature, expr.args, scope, `Method '${receiverType.name}.${callee.property}'`, `'${receiverType.name}.${callee.property}'`, expr.span);
       }
@@ -2511,6 +2655,15 @@ class TypeChecker {
       const name = callee.name;
       const symbol = scope.lookup(name);
       if (!symbol) {
+        if (name === "js") {
+          if (expr.args.length !== 1 || expr.args[0].kind !== "StringLiteral") {
+            this.checkUntypedArguments(expr.args, scope);
+            this.addError(expr.span.start, "Built-in 'js(...)' expects 1 plain string literal argument (no interpolation)");
+            return ERROR_TYPE;
+          }
+          this.info.callTargets.set(expr, { kind: "jsIntrinsic" });
+          return DYNAMIC;
+        }
         this.checkUntypedArguments(expr.args, scope);
         this.addError(callee.span.start, `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print"])}`);
         return ERROR_TYPE;
@@ -2641,6 +2794,18 @@ class TypeChecker {
         const operandType = this.checkValueExpression(expr.operand, scope);
         return this.recordExpression(expr, this.checkUnaryOperation(expr.operator, operandType, expr.span));
       }
+      case "TypeofExpression": {
+        this.checkValueExpression(expr.argument, scope);
+        return this.recordExpression(expr, STRING);
+      }
+      case "InstanceofExpression": {
+        this.checkValueExpression(expr.left, scope);
+        const classInfo = this.classByBindingName.get(expr.right);
+        if (!classInfo) {
+          this.addError(expr.rightSpan.start, `Cannot find class '${expr.right}'${suggestionSuffix(expr.right, this.classByBindingName.keys())}`);
+        }
+        return this.recordExpression(expr, BOOL);
+      }
       case "BinaryExpression": {
         const leftType = this.checkValueExpression(expr.left, scope);
         const rightType = this.checkValueExpression(expr.right, scope);
@@ -2667,9 +2832,9 @@ class TypeChecker {
       case "RangeExpression": {
         const startType = this.checkValueExpression(expr.start, scope);
         const endType = this.checkValueExpression(expr.end, scope);
-        const boundOk = (type) => type.kind === "error" || type.kind === "dynamic" || type.kind === "primitive" && isNumeric(type);
-        if (!boundOk(startType) || !boundOk(endType)) {
-          this.addError(expr.span.start, `Range bounds must have numeric types, but got '${typeToString(startType)}' and '${typeToString(endType)}'`);
+        const intBoundOk = (type) => type.kind === "error" || type.kind === "dynamic" || type.kind === "primitive" && isIntegral(type);
+        if (!intBoundOk(startType) || !intBoundOk(endType)) {
+          this.addError(expr.span.start, `Range bounds must have integer types ('byte', 'int', 'uint', 'long', 'ulong', or 'dynamic'), but got '${typeToString(startType)}' and '${typeToString(endType)}'`);
           return this.recordExpression(expr, ERROR_TYPE);
         }
         let element = INT;
@@ -2734,10 +2899,13 @@ class TypeChecker {
       if (objectSymbol?.kind === "class") {
         const info = objectSymbol.info;
         const staticField = this.findStaticField(info, expr.property);
-        if (staticField)
+        if (staticField) {
+          this.checkMemberVisibility(staticField.owner, staticField.visibility, expr.property, expr.propertySpan);
           return staticField.type;
+        }
         const staticMethod = this.findStaticMethod(info, expr.property);
         if (staticMethod) {
+          this.checkMemberVisibility(staticMethod.owner, staticMethod.visibility, expr.property, expr.propertySpan);
           this.addError(expr.propertySpan.start, `Method '${info.name}.${expr.property}' must be called`);
           return ERROR_TYPE;
         }
@@ -2794,10 +2962,13 @@ class TypeChecker {
       if (!info)
         return ERROR_TYPE;
       const field = this.findField(info, expr.property);
-      if (field)
+      if (field) {
+        this.checkMemberVisibility(field.owner, field.visibility, expr.property, expr.propertySpan);
         return field.type;
+      }
       const method = this.findMethod(info, expr.property);
       if (method) {
+        this.checkMemberVisibility(method.owner, method.visibility, expr.property, expr.propertySpan);
         this.addError(expr.propertySpan.start, `Method '${objectTypeValue.name}.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
@@ -3481,6 +3652,9 @@ var IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 function propertyKey(name) {
   return IDENTIFIER_PATTERN.test(name) ? name : JSON.stringify(name);
 }
+function isExternalModuleSpecifier(specifier) {
+  return !specifier.startsWith(".") && !specifier.startsWith("/");
+}
 function propertyAccess(object, property) {
   return IDENTIFIER_PATTERN.test(property) ? `${object}.${property}` : `${object}[${JSON.stringify(property)}]`;
 }
@@ -3960,6 +4134,27 @@ class CodeGenerator {
       }
     }
   }
+  emitForOfStatement(statement, level) {
+    const iterable = this.emitExpression(statement.iterable, 0, level);
+    const kw = statement.declarationKind === "var" ? "let" : "const";
+    const header = `${this.indent(level)}for (${kw} ${statement.variable} of ${iterable})`;
+    return `${header}${this.emitBodyAfterHeader(statement.body, level)}`;
+  }
+  emitTryStatement(statement, level) {
+    let out = `${this.indent(level)}try${this.emitBodyAfterHeader(statement.block, level)}`;
+    if (statement.catchClause) {
+      const name = statement.catchClause.name ?? "__trag_err";
+      out += ` catch (${name})${this.emitBodyAfterHeader(statement.catchClause.body, level)}`;
+    }
+    if (statement.finallyBlock) {
+      out += ` finally${this.emitBodyAfterHeader(statement.finallyBlock, level)}`;
+    }
+    return out;
+  }
+  emitThrowStatement(statement, level) {
+    const value = this.emitExpression(statement.value, 0, level);
+    return `${this.indent(level)}throw ${value};`;
+  }
   freshForInTemps() {
     while (true) {
       this.loopTempCounter++;
@@ -4011,12 +4206,18 @@ class CodeGenerator {
         return this.emitWhileStatement(statement, level);
       case "ForIn":
         return this.emitForInStatement(statement, level);
+      case "ForOf":
+        return this.emitForOfStatement(statement, level);
       case "Break":
         return `${this.indent(level)}break;`;
       case "Continue":
         return `${this.indent(level)}continue;`;
       case "Return":
         return this.emitReturn(statement, level);
+      case "Try":
+        return this.emitTryStatement(statement, level);
+      case "Throw":
+        return this.emitThrowStatement(statement, level);
       case "Assignment":
         return this.emitAssignment(statement, level);
       case "ExpressionStatement": {
@@ -4038,7 +4239,8 @@ class CodeGenerator {
       });
       clause = `{ ${names.join(", ")} }`;
     }
-    return `${this.indent(level)}import ${clause} from ${JSON.stringify(rewriteModuleSpecifier(statement.specifier))};`;
+    const spec = isExternalModuleSpecifier(statement.specifier) ? statement.specifier : rewriteModuleSpecifier(statement.specifier);
+    return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
   emitVarDecl(statement, level) {
     const keyword = statement.declarationKind === "var" ? "let" : "const";
@@ -4332,6 +4534,17 @@ ${this.indent(level)}}`;
           precedence: PRECEDENCE.UNARY
         };
       }
+      case "TypeofExpression": {
+        const argument = this.emitExpression(expr.argument, PRECEDENCE.UNARY, level);
+        return { code: `typeof ${argument}`, precedence: PRECEDENCE.UNARY };
+      }
+      case "InstanceofExpression": {
+        const left = this.emitExpression(expr.left, PRECEDENCE.RELATIONAL, level);
+        return {
+          code: `${left} instanceof ${expr.right}`,
+          precedence: PRECEDENCE.RELATIONAL
+        };
+      }
       case "BinaryExpression": {
         if (expr.operator === "*" && (this.info.expressionTypes.get(expr.left)?.kind === "string" || expr.left.kind === "StringLiteral" || expr.left.kind === "InterpolatedString")) {
           const left = this.emitExpression(expr.left, PRECEDENCE.POSTFIX, level);
@@ -4397,6 +4610,11 @@ ${this.indent(level)}}`,
   emitCallExpression(expr, level) {
     const target = this.info.callTargets.get(expr);
     const args = expr.args.map((arg) => this.emitExpression(arg, 0, level)).join(", ");
+    if (target?.kind === "jsIntrinsic") {
+      const arg = expr.args[0];
+      const raw = arg && arg.kind === "StringLiteral" ? arg.value : "";
+      return { code: `(${raw})`, precedence: PRECEDENCE.PRIMARY };
+    }
     if (target?.kind === "builtin") {
       return {
         code: `console.log(${args})`,
@@ -4497,6 +4715,8 @@ var KEYWORDS = [
   "if",
   "implements",
   "import",
+  "in",
+  "instanceof",
   "interface",
   "internal",
   "is",
@@ -4505,6 +4725,7 @@ var KEYWORDS = [
   "native",
   "new",
   "null",
+  "of",
   "override",
   "package",
   "private",
@@ -4518,6 +4739,7 @@ var KEYWORDS = [
   "throw",
   "true",
   "try",
+  "typeof",
   "unless",
   "var",
   "void",
@@ -5177,10 +5399,6 @@ var UNSUPPORTED_CONTROL_KEYWORDS = new Set([
   "switch",
   "case",
   "default",
-  "try",
-  "catch",
-  "finally",
-  "throw",
   "defer"
 ]);
 var UNSUPPORTED_DECLARATION_KEYWORDS = new Set([
@@ -5242,7 +5460,13 @@ class Parser {
     return token.kind === "function" || token.kind === "fn" || token.kind === "def";
   }
   isNameToken(token) {
-    return token.kind === "identifier" || this.isFunctionKeyword(token) || token.kind === "elsif" || token.kind === "jscode";
+    if (token.kind === "identifier")
+      return true;
+    if (token.kind === "number" || token.kind === "string" || token.kind === "eof")
+      return false;
+    if (token.kind === "jscode")
+      return true;
+    return /^[A-Za-z_$]/.test(token.lexeme);
   }
   isContextualExport() {
     if (!this.isContextualWord("export"))
@@ -5281,7 +5505,7 @@ class Parser {
   }
   expectWord(word, message) {
     const token = this.current();
-    if (token.kind === "identifier" && token.lexeme === word)
+    if ((token.kind === "identifier" || /^[A-Za-z_$]/.test(token.lexeme)) && token.lexeme === word)
       return this.advance();
     this.fail(token, message ?? `Expected '${word}', but found ${describeToken(token)}`);
   }
@@ -5324,7 +5548,11 @@ class Parser {
       case "while":
         return this.parseWhileStatement();
       case "for":
-        return this.parseForInStatement();
+        return this.parseForStatement();
+      case "try":
+        return this.parseTryStatement();
+      case "throw":
+        return this.parseThrowStatement();
       default:
         break;
     }
@@ -5436,11 +5664,13 @@ class Parser {
       this.fail(token, "Module paths cannot contain interpolation");
     }
     const value = parts.map((part) => part.kind === "text" ? part.value : "").join("");
-    if (!value.startsWith("./") && !value.startsWith("../")) {
-      this.fail(token, "Module paths must be relative (start with './' or '../')");
-    }
-    if (!value.endsWith(".trag") && !value.endsWith(".tragscript")) {
-      this.fail(token, "Module paths must end with '.trag' or '.tragscript'");
+    const isRelative = value.startsWith("./") || value.startsWith("../");
+    if (isRelative) {
+      if (!value.endsWith(".trag") && !value.endsWith(".tragscript")) {
+        this.fail(token, "Module paths must end with '.trag' or '.tragscript'");
+      }
+    } else if (value.length === 0) {
+      this.fail(token, "Module path cannot be empty");
     }
     return value;
   }
@@ -5662,6 +5892,64 @@ class Parser {
       kind: "JsCode",
       code: token.jscode ?? "",
       span: token.span
+    };
+  }
+  parseThrowStatement() {
+    const start = this.expect("throw");
+    if (this.check(";") || this.check("}") || this.check("eof") || this.current().leadingNewline) {
+      this.fail(start, "Expected an expression after 'throw'");
+    }
+    const value = this.parseExpression();
+    this.consumeStatementTerminator();
+    return {
+      kind: "Throw",
+      value,
+      span: { start: start.span.start, end: this.previous().span.end }
+    };
+  }
+  parseTryStatement() {
+    const start = this.expect("try");
+    const block = this.parseBlockStatement();
+    let catchClause;
+    let finallyBlock;
+    if (this.check("catch")) {
+      const catchToken = this.advance();
+      let name;
+      let nameSpan;
+      if (this.match("(")) {
+        if (!this.check(")")) {
+          const nameToken = this.expect("identifier", "Expected catch parameter name");
+          name = nameToken.lexeme;
+          nameSpan = nameToken.span;
+          if (this.match(":")) {
+            this.parseType();
+          }
+        }
+        this.expect(")", "Expected ')' after catch parameter");
+      }
+      const catchBody = this.parseBlockStatement();
+      catchClause = {
+        kind: "CatchClause",
+        name,
+        nameSpan,
+        body: catchBody,
+        span: { start: catchToken.span.start, end: catchBody.span.end }
+      };
+    }
+    if (this.check("finally")) {
+      this.advance();
+      finallyBlock = this.parseBlockStatement();
+    }
+    if (!catchClause && !finallyBlock) {
+      this.fail(start, "A 'try' statement requires a 'catch' or 'finally' clause");
+    }
+    const end = (finallyBlock ?? catchClause.body).span.end;
+    return {
+      kind: "Try",
+      block,
+      catchClause,
+      finallyBlock,
+      span: { start: start.span.start, end }
     };
   }
   parseAmbientDeclaration() {
@@ -5987,21 +6275,39 @@ class Parser {
       span: { start: start.span.start, end: close.span.end }
     };
   }
+  isVisibilityKeyword(kind) {
+    return kind === "public" || kind === "private" || kind === "protected" || kind === "internal";
+  }
   parseClassMember(className) {
     let token = this.current();
+    let visibility;
+    let visibilityToken;
     let isStatic = false;
     let staticToken;
-    if (token.kind === "static") {
-      staticToken = this.advance();
-      isStatic = true;
-      token = this.current();
+    for (let i = 0;i < 2; i++) {
+      if (!visibility && this.isVisibilityKeyword(this.current().kind)) {
+        visibilityToken = this.advance();
+        visibility = visibilityToken.kind;
+        token = this.current();
+        continue;
+      }
+      if (!isStatic && this.current().kind === "static") {
+        staticToken = this.advance();
+        isStatic = true;
+        token = this.current();
+        continue;
+      }
+      break;
     }
+    const startToken = visibilityToken ?? staticToken;
     if (token.kind === "var" || token.kind === "let" || token.kind === "const") {
       const field = this.parseFieldDeclaration();
-      if (isStatic) {
+      if (isStatic)
         field.static = true;
-        field.span = { start: staticToken.span.start, end: field.span.end };
-      }
+      if (visibility)
+        field.visibility = visibility;
+      if (startToken)
+        field.span = { start: startToken.span.start, end: field.span.end };
       return field;
     }
     if (this.isFunctionKeyword(token)) {
@@ -6011,7 +6317,12 @@ class Parser {
         if (isStatic) {
           this.fail(staticToken, "A constructor cannot be 'static'");
         }
-        return this.parseConstructorRest(start.span.start, start.span);
+        const ctor = this.parseConstructorRest(start.span.start, start.span);
+        if (visibility)
+          ctor.visibility = visibility;
+        if (startToken)
+          ctor.span = { start: startToken.span.start, end: ctor.span.end };
+        return ctor;
       }
       const params = this.parseParameterList(false);
       let returnType;
@@ -6025,20 +6336,32 @@ class Parser {
         returnType,
         body,
         span: {
-          start: staticToken?.span.start ?? start.span.start,
+          start: startToken?.span.start ?? start.span.start,
           end: body.span.end
         }
       };
       if (isStatic)
         method.static = true;
+      if (visibility)
+        method.visibility = visibility;
       return method;
     }
-    if (!isStatic && token.kind === "identifier" && token.lexeme === "constructor") {
+    if (token.kind === "identifier" && token.lexeme === "constructor") {
+      if (isStatic)
+        this.fail(staticToken, "A constructor cannot be 'static'");
       const start = this.advance();
-      return this.parseConstructorRest(start.span.start, start.span);
+      const ctor = this.parseConstructorRest(start.span.start, start.span);
+      if (visibility)
+        ctor.visibility = visibility;
+      if (startToken)
+        ctor.span = { start: startToken.span.start, end: ctor.span.end };
+      return ctor;
     }
     if (isStatic) {
       this.fail(token, `Expected a field or method after 'static', but found ${describeToken(token)}`);
+    }
+    if (visibility) {
+      this.fail(token, `Expected a field, method, or constructor after '${visibility}', but found ${describeToken(token)}`);
     }
     if (UNSUPPORTED_DECLARATION_KEYWORDS.has(token.kind)) {
       this.fail(token, `'${token.lexeme}' class members are not supported in Phase 2`);
@@ -6145,13 +6468,35 @@ class Parser {
       span: { start: start.span.start, end: body.span.end }
     };
   }
-  parseForInStatement() {
+  parseForStatement() {
     const start = this.expect("for");
     this.expect("(", "Expected '(' after 'for'");
+    let declarationKind;
+    if (this.check("const") || this.check("let") || this.check("var")) {
+      const kw = this.advance();
+      declarationKind = kw.kind === "var" ? "var" : "const";
+    }
     const variableToken = this.expect("identifier", "Expected loop variable name");
     let variableTypeAnnotation;
     if (this.match(":"))
       variableTypeAnnotation = this.parseType();
+    const isOf = this.check("of") || this.current().kind === "identifier" && this.current().lexeme === "of";
+    if (isOf) {
+      this.advance();
+      const iterable = this.parseExpression();
+      this.expect(")", "Expected ')' after for..of header");
+      const body = this.parseStatementBody();
+      return {
+        kind: "ForOf",
+        variable: variableToken.lexeme,
+        declarationKind,
+        variableTypeAnnotation,
+        variableSpan: variableToken.span,
+        iterable,
+        body,
+        span: { start: start.span.start, end: body.span.end }
+      };
+    }
     this.expectWord("in", "Expected 'in' in for..in loop");
     const iterable = this.parseExpression();
     this.expect(")", "Expected ')' after for..in header");
@@ -6323,7 +6668,30 @@ class Parser {
     return this.parseBinaryLevel(new Set(["==", "!=", "===", "!=="]), () => this.parseRelational());
   }
   parseRelational() {
-    return this.parseBinaryLevel(new Set(["<", "<=", ">", ">="]), () => this.parseShift());
+    let left = this.parseShift();
+    while (this.check("<") || this.check("<=") || this.check(">") || this.check(">=") || this.check("instanceof")) {
+      const op = this.advance();
+      if (op.kind === "instanceof") {
+        const right = this.expect("identifier", "Expected class name after 'instanceof'");
+        left = {
+          kind: "InstanceofExpression",
+          left,
+          right: right.lexeme,
+          rightSpan: right.span,
+          span: { start: left.span.start, end: right.span.end }
+        };
+        continue;
+      }
+      const right = this.parseShift();
+      left = {
+        kind: "BinaryExpression",
+        operator: op.kind,
+        left,
+        right,
+        span: { start: left.span.start, end: right.span.end }
+      };
+    }
+    return left;
   }
   parseShift() {
     return this.parseBinaryLevel(new Set(["<<", ">>"]), () => this.parseAdditive());
@@ -6346,6 +6714,15 @@ class Parser {
         span: { start: token.span.start, end: operand.span.end }
       };
       return node;
+    }
+    if (token.kind === "typeof") {
+      const start = this.advance();
+      const argument = this.parseUnary();
+      return {
+        kind: "TypeofExpression",
+        argument,
+        span: { start: start.span.start, end: argument.span.end }
+      };
     }
     return this.parsePostfix();
   }
@@ -6774,6 +7151,11 @@ function compileModuleGraph(source, fileName, options = {}) {
       if (statement.kind !== "ImportDeclaration")
         continue;
       const location = statement.specifierSpan.start;
+      const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
+      if (isExternal) {
+        imports.set(statement, { exports: new Map, classes: new Map, external: true });
+        continue;
+      }
       if (placeholder) {
         failHere({
           line: location.line,
@@ -7071,7 +7453,7 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "0.3.0";
+var VERSION = "0.4.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir] [--watch]
 

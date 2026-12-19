@@ -1,0 +1,64 @@
+// 03_data_pipeline.trag
+// Data pipeline: compact/select/filter/map/collect/first/last, string repetition,
+// elsif, postfix unless, JSON.stringify.
+
+function slugify(name: String): String {
+  return name.trim().downcase().replaceAll(" ", "-")
+}
+
+function grade(score: int): String {
+  var label = ""
+  if (score >= 90) {
+    label = "A"
+  } elsif (score >= 75) {
+    label = "B"
+  } elsif (score >= 60) {
+    label = "C"
+  } else {
+    label = "D"
+  }
+  return label
+}
+
+const rawScores: dynamic[] = [88, null, 92, 0, null, 61, 77, 100, 45]
+const scores = rawScores.compact().select((n: int) => n > 0)
+const passing = scores.filter((n: int) => n >= 60)
+const failing = scores.filter((n: int) => n < 60)
+const curved = passing.map((n: int) => n + 5)
+const labels = curved.collect((n: int) => grade(n))
+
+const report = {
+  total: scores.length,
+  passing: passing.length,
+  failing: failing.length,
+  top: scores.numericalsort().last() ?? 0,
+  bottom: scores.numericalsort().first() ?? 0,
+  curved: curved,
+  labels: labels.uniq().alphabeticalsort()
+}
+
+const divider = "-" * 24
+puts(divider)
+puts("SCORE REPORT")
+puts(divider)
+puts("total: #{report.total}")
+puts("passing: #{report.passing}")
+puts("failing: #{report.failing}")
+puts("top: #{report.top}")
+puts("bottom: #{report.bottom}")
+puts("curved: #{report.curved.join(",")}")
+puts("labels: #{report.labels.join(",")}")
+puts(divider)
+puts("json: " + JSON.stringify(report))
+
+// Postfix unless for a small guard/log.
+var warning = "none"
+warning = "has failing scores" unless failing.empty?()
+puts("warning: #{warning}")
+
+// A tiny formatting pipeline using aliases and first/last.
+const names = ["  Ada  ", "  Lin  ", "  Moe  "]
+const cleaned = names.map((n: String) => n.trim()).filter((n: String) => !n.empty?())
+puts("first cleaned: #{cleaned.first() ?? "n/a"}")
+puts("last cleaned: #{cleaned.last() ?? "n/a"}")
+puts("count/size/length: #{cleaned.count()}/#{cleaned.size()}/#{cleaned.length}")

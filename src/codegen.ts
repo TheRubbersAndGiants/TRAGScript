@@ -10,6 +10,7 @@ import type {
   Expression,
   FieldDeclaration,
   ForInStatement,
+  ForOfStatement,
   FunctionDeclaration,
   FunctionExpression,
   IfStatement,
@@ -19,6 +20,8 @@ import type {
   Program,
   ReturnStatement,
   Statement,
+  TryStatement,
+  ThrowStatement,
   VarBinding,
   VarDeclStatement,
   WhileStatement,
@@ -73,6 +76,10 @@ const IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 function propertyKey(name: string): string {
   return IDENTIFIER_PATTERN.test(name) ? name : JSON.stringify(name);
+}
+
+function isExternalModuleSpecifier(specifier: string): boolean {
+  return !specifier.startsWith(".") && !specifier.startsWith("/");
 }
 
 function propertyAccess(object: string, property: string): string {
@@ -595,6 +602,30 @@ export class CodeGenerator {
     }
   }
 
+  private emitForOfStatement(statement: ForOfStatement, level: number): string {
+    const iterable = this.emitExpression(statement.iterable, 0, level);
+    const kw = statement.declarationKind === "var" ? "let" : "const";
+    const header = `${this.indent(level)}for (${kw} ${statement.variable} of ${iterable})`;
+    return `${header}${this.emitBodyAfterHeader(statement.body, level)}`;
+  }
+
+  private emitTryStatement(statement: TryStatement, level: number): string {
+    let out = `${this.indent(level)}try${this.emitBodyAfterHeader(statement.block, level)}`;
+    if (statement.catchClause) {
+      const name = statement.catchClause.name ?? "__trag_err";
+      out += ` catch (${name})${this.emitBodyAfterHeader(statement.catchClause.body, level)}`;
+    }
+    if (statement.finallyBlock) {
+      out += ` finally${this.emitBodyAfterHeader(statement.finallyBlock, level)}`;
+    }
+    return out;
+  }
+
+  private emitThrowStatement(statement: ThrowStatement, level: number): string {
+    const value = this.emitExpression(statement.value, 0, level);
+    return `${this.indent(level)}throw ${value};`;
+  }
+
   private freshForInTemps(): { arr: string; len: string; i: string } {
     while (true) {
       this.loopTempCounter++;
@@ -658,12 +689,18 @@ export class CodeGenerator {
         return this.emitWhileStatement(statement, level);
       case "ForIn":
         return this.emitForInStatement(statement, level);
+      case "ForOf":
+        return this.emitForOfStatement(statement, level);
       case "Break":
         return `${this.indent(level)}break;`;
       case "Continue":
         return `${this.indent(level)}continue;`;
       case "Return":
         return this.emitReturn(statement, level);
+      case "Try":
+        return this.emitTryStatement(statement as any, level);
+      case "Throw":
+        return this.emitThrowStatement(statement as any, level);
       case "Assignment":
         return this.emitAssignment(statement, level);
       case "ExpressionStatement": {
@@ -687,9 +724,10 @@ export class CodeGenerator {
       });
       clause = `{ ${names.join(", ")} }`;
     }
-    return `${this.indent(level)}import ${clause} from ${JSON.stringify(
-      rewriteModuleSpecifier(statement.specifier),
-    )};`;
+    const spec = isExternalModuleSpecifier(statement.specifier)
+      ? statement.specifier
+      : rewriteModuleSpecifier(statement.specifier);
+    return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
 
   private emitVarDecl(statement: VarDeclStatement, level: number): string {
@@ -1078,6 +1116,19 @@ export class CodeGenerator {
         };
       }
 
+      case "TypeofExpression": {
+        const argument = this.emitExpression(expr.argument, PRECEDENCE.UNARY, level);
+        return { code: `typeof ${argument}`, precedence: PRECEDENCE.UNARY };
+      }
+
+      case "InstanceofExpression": {
+        const left = this.emitExpression(expr.left, PRECEDENCE.RELATIONAL, level);
+        return {
+          code: `${left} instanceof ${expr.right}`,
+          precedence: PRECEDENCE.RELATIONAL,
+        };
+      }
+
       case "BinaryExpression": {
         if (
           expr.operator === "*" &&
@@ -1169,6 +1220,12 @@ export class CodeGenerator {
     const args = expr.args
       .map((arg) => this.emitExpression(arg, 0, level))
       .join(", ");
+
+    if (target?.kind === "jsIntrinsic") {
+      const arg = expr.args[0];
+      const raw = arg && arg.kind === "StringLiteral" ? arg.value : "";
+      return { code: `(${raw})`, precedence: PRECEDENCE.PRIMARY };
+    }
 
     if (target?.kind === "builtin") {
       return {

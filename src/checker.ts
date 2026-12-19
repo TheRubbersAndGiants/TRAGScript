@@ -8,6 +8,7 @@ import type {
   ConstructorDeclaration,
   Expression,
   FieldDeclaration,
+  ForOfStatement,
   FunctionDeclaration,
   FunctionExpression,
   Identifier,
@@ -21,6 +22,8 @@ import type {
   ReturnStatement,
   Statement,
   SuperExpression,
+  ThrowStatement,
+  TryStatement,
   TypeNode,
   VarBinding,
   VarDeclStatement,
@@ -181,7 +184,8 @@ export type CallTarget =
   | { kind: "classConstructor"; name: string }
   | { kind: "arrayHelper"; name: CollectionHelperName }
   | { kind: "stringAlias"; name: StringAliasName }
-  | { kind: "arrayAlias"; name: ArrayAliasName };
+  | { kind: "arrayAlias"; name: ArrayAliasName }
+  | { kind: "jsIntrinsic" };
 
 export interface SemanticInfo {
   expressionTypes: Map<Expression, Type>;
@@ -211,6 +215,8 @@ export interface ModuleInterface {
   exports: ModuleExports;
   /** All class metadata declared by the module, including non-exported helper classes. */
   classes: ReadonlyMap<string, ClassInfo>;
+  /** External package/builtin module (e.g. "three", "node:fs"); exports treated as dynamic. */
+  external?: boolean;
 }
 
 export type ResolvedModuleImports = ReadonlyMap<ImportDeclaration, ModuleInterface>;
@@ -240,6 +246,29 @@ export const BROWSER_GLOBAL_NAMES = [
   "clearTimeout",
   "setInterval",
   "clearInterval",
+  // v0.3.1 runtime / Node / Three.js / standard globals
+  "performance",
+  "globalThis",
+  "crypto",
+  "Map",
+  "Set",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "Number",
+  "String",
+  "Boolean",
+  "Object",
+  "THREE",
+  "process",
+  "Buffer",
+  "__dirname",
+  "__filename",
+  "require",
+  "module",
+  "exports",
+  "Bun",
+  "Deno",
 ] as const;
 
 function browserEventFields(): Map<string, Type> {
@@ -478,6 +507,7 @@ interface FieldInfo {
   declaration?: FieldDeclaration;
   parameter?: Parameter;
   owner: ClassInfo;
+  visibility: "public" | "private" | "protected" | "internal";
 }
 
 interface MethodInfo {
@@ -485,12 +515,14 @@ interface MethodInfo {
   signature: CallableSignature;
   declaration: MethodDeclaration;
   owner: ClassInfo;
+  visibility: "public" | "private" | "protected" | "internal";
 }
 
 interface ConstructorInfo {
   signature: CallableSignature;
   declaration: ConstructorDeclaration;
   owner: ClassInfo;
+  visibility: "public" | "private" | "protected" | "internal";
 }
 
 export interface ClassInfo {
@@ -584,7 +616,7 @@ function numericLiteralOf(expr: Expression | undefined): NumericLiteralValue | u
 }
 
 function statementDefinitelyReturns(statement: Statement): boolean {
-  if (statement.kind === "Return") return true;
+  if (statement.kind === "Return" || statement.kind === "Throw") return true;
   if (statement.kind === "Block") return blockDefinitelyReturns(statement);
   if (statement.kind === "If") {
     return (
@@ -592,6 +624,18 @@ function statementDefinitelyReturns(statement: Statement): boolean {
       blockDefinitelyReturns(statement.consequent) &&
       blockDefinitelyReturns(statement.alternate)
     );
+  }
+  if (statement.kind === "Try") {
+    const tryReturns = blockDefinitelyReturns(statement.block);
+    const catchReturns = statement.catchClause
+      ? blockDefinitelyReturns(statement.catchClause.body)
+      : false;
+    const finallyReturns = statement.finallyBlock
+      ? blockDefinitelyReturns(statement.finallyBlock)
+      : false;
+    if (finallyReturns) return true;
+    if (statement.catchClause) return tryReturns && catchReturns;
+    return tryReturns;
   }
   return false;
 }
@@ -622,6 +666,10 @@ function isArrayHelperName(name: string): name is CollectionHelperName {
 
 function paramNamesOf(params: Parameter[]): string[] {
   return params.map((param) => param.name);
+}
+
+function normalizeVisibility(v: "public" | "private" | "protected" | "internal" | undefined): "public" | "private" | "protected" | "internal" {
+  return v ?? "public";
 }
 
 function expressionLabel(expr: Expression): string {
@@ -774,6 +822,18 @@ export class TypeChecker {
           continue;
         }
 
+        if (moduleInterface.external) {
+          // External packages / Node built-ins: bind as dynamic.
+          scope.define({
+            kind: "variable",
+            name: binding.local,
+            type: DYNAMIC,
+            mutable: false,
+            immutableReason: "import",
+          });
+          continue;
+        }
+
         if (binding.kind === "namespace") {
           scope.define({
             kind: "namespace",
@@ -864,6 +924,15 @@ export class TypeChecker {
         ? this.resolveTypeNode(binding.typeAnnotation, "value")
         : DYNAMIC;
       if (scope.hasCurrent(binding.name)) {
+        const existing = scope.lookup(binding.name);
+        // Idempotent for already-registered ambient globals/built-ins.
+        if (
+          existing?.kind === "variable" &&
+          (BROWSER_GLOBAL_NAMES as readonly string[]).includes(binding.name)
+        ) {
+          // Keep existing binding (pre-registered global may have richer type).
+          continue;
+        }
         this.addError(binding.span.start, `Cannot redeclare '${binding.name}' in the same scope`);
         continue;
       }
@@ -1075,6 +1144,7 @@ export class TypeChecker {
             mutable: member.declarationKind === "var",
             declaration: member,
             owner: info,
+            visibility: normalizeVisibility(member.visibility),
           });
           break;
         }
@@ -1110,6 +1180,7 @@ export class TypeChecker {
             },
             declaration: member,
             owner: info,
+            visibility: normalizeVisibility(member.visibility),
           });
           break;
         }
@@ -1141,6 +1212,7 @@ export class TypeChecker {
             },
             declaration: member,
             owner: info,
+            visibility: normalizeVisibility(member.visibility),
           };
 
           for (let i = 0; i < member.params.length; i++) {
@@ -1159,6 +1231,7 @@ export class TypeChecker {
               mutable: param.propertyKind === "var",
               parameter: param,
               owner: info,
+              visibility: "public",
             });
           }
           break;
@@ -1467,6 +1540,34 @@ export class TypeChecker {
     return names;
   }
 
+  private isSubclassOf(info: ClassInfo, possibleBase: ClassInfo): boolean {
+    let current: ClassInfo | undefined = info;
+    while (current) {
+      if (current.id === possibleBase.id) return true;
+      current = current.base;
+    }
+    return false;
+  }
+
+  private checkMemberVisibility(
+    owner: ClassInfo,
+    visibility: "public" | "private" | "protected" | "internal",
+    name: string,
+    span: SourceSpan,
+  ): boolean {
+    if (visibility === "public" || visibility === "internal") return true;
+    const from = this.currentThisContext()?.classInfo;
+    if (visibility === "private") {
+      if (from && from.id === owner.id) return true;
+      this.addError(span.start, `Property '${name}' is private and only accessible within class '${owner.name}'`);
+      return false;
+    }
+    // protected
+    if (from && this.isSubclassOf(from, owner)) return true;
+    this.addError(span.start, `Property '${name}' is protected and only accessible within class '${owner.name}' or its subclasses`);
+    return false;
+  }
+
   private typeCandidateNames(): string[] {
     return [
       ...Object.keys(NAMED_TYPES),
@@ -1633,6 +1734,9 @@ export class TypeChecker {
       case "ForIn":
         this.checkForInStatement(statement, scope);
         break;
+      case "ForOf":
+        this.checkForOfStatement(statement, scope);
+        break;
       case "Break":
         if (this.loopDepth === 0) {
           this.addError(statement.span.start, "'break' can only be used inside a loop");
@@ -1645,6 +1749,12 @@ export class TypeChecker {
         break;
       case "Return":
         this.checkReturnStatement(statement, scope);
+        break;
+      case "Try":
+        this.checkTryStatement(statement, scope);
+        break;
+      case "Throw":
+        this.checkThrowStatement(statement, scope);
         break;
       case "Assignment":
         this.checkAssignmentStatement(statement, scope);
@@ -1729,6 +1839,77 @@ export class TypeChecker {
     this.loopDepth++;
     this.checkBlockContents(statement.body, bodyScope);
     this.loopDepth--;
+  }
+
+  private checkForOfStatement(statement: ForOfStatement, scope: Scope): void {
+    const iterableType = this.checkValueExpression(statement.iterable, scope);
+
+    let elementType: Type = DYNAMIC;
+    if (iterableType.kind === "array") {
+      elementType = iterableType.element;
+    } else if (iterableType.kind === "string") {
+      elementType = STRING;
+    } else if (iterableType.kind === "dynamic" || iterableType.kind === "error") {
+      elementType = DYNAMIC;
+    } else {
+      this.addError(
+        statement.iterable.span.start,
+        `Cannot iterate over value of type '${typeToString(iterableType)}' with for..of`,
+      );
+      elementType = ERROR_TYPE;
+    }
+
+    let variableType = elementType;
+    if (statement.variableTypeAnnotation) {
+      variableType = this.resolveTypeNode(statement.variableTypeAnnotation, "value");
+      if (
+        variableType.kind !== "error" &&
+        elementType.kind !== "error" &&
+        !isAssignable(elementType, variableType)
+      ) {
+        this.addError(
+          statement.variableTypeAnnotation.span.start,
+          `for..of variable type '${typeToString(variableType)}' is not compatible with element type '${typeToString(elementType)}'`,
+        );
+      }
+    }
+
+    const bodyScope = new Scope(scope);
+    bodyScope.define({
+      kind: "variable",
+      name: statement.variable,
+      type: variableType,
+      mutable: false,
+      immutableReason: "loop",
+    });
+
+    this.loopDepth++;
+    this.checkBlockContents(statement.body, bodyScope);
+    this.loopDepth--;
+  }
+
+  private checkTryStatement(statement: TryStatement, scope: Scope): void {
+    this.checkStatement(statement.block, new Scope(scope));
+    if (statement.catchClause) {
+      const catchScope = new Scope(scope);
+      if (statement.catchClause.name) {
+        catchScope.define({
+          kind: "variable",
+          name: statement.catchClause.name,
+          type: DYNAMIC,
+          mutable: false,
+          immutableReason: "const",
+        });
+      }
+      this.checkBlockContents(statement.catchClause.body, catchScope);
+    }
+    if (statement.finallyBlock) {
+      this.checkStatement(statement.finallyBlock, new Scope(scope));
+    }
+  }
+
+  private checkThrowStatement(statement: ThrowStatement, scope: Scope): void {
+    this.checkValueExpression(statement.value, scope);
   }
 
   private checkVarDecl(statement: VarDeclStatement, scope: Scope): void {
@@ -2562,6 +2743,7 @@ export class TypeChecker {
   ): Type {
     const staticMethod = this.findStaticMethod(info, callee.property);
     if (staticMethod) {
+      this.checkMemberVisibility(staticMethod.owner, staticMethod.visibility, callee.property, callee.propertySpan);
       this.info.expressionTypes.set(
         callee,
         functionType(
@@ -2581,6 +2763,7 @@ export class TypeChecker {
     }
     const staticField = this.findStaticField(info, callee.property);
     if (staticField) {
+      this.checkMemberVisibility(staticField.owner, staticField.visibility, callee.property, callee.propertySpan);
       this.info.expressionTypes.set(
         callee,
         functionType([], staticField.type, 0),
@@ -2672,6 +2855,7 @@ export class TypeChecker {
 
       const field = this.findField(info, callee.property);
       if (field) {
+        this.checkMemberVisibility(field.owner, field.visibility, callee.property, callee.propertySpan);
         this.info.expressionTypes.set(
           callee,
           functionType([], field.type, 0),
@@ -2687,6 +2871,7 @@ export class TypeChecker {
 
       const method = this.findMethod(info, callee.property);
       if (method) {
+        this.checkMemberVisibility(method.owner, method.visibility, callee.property, callee.propertySpan);
         this.info.expressionTypes.set(
           callee,
           functionType(
@@ -3334,6 +3519,19 @@ export class TypeChecker {
       const symbol = scope.lookup(name);
 
       if (!symbol) {
+        // Built-in js("...") intrinsic: emits raw JS expression.
+        if (name === "js") {
+          if (expr.args.length !== 1 || expr.args[0]!.kind !== "StringLiteral") {
+            this.checkUntypedArguments(expr.args, scope);
+            this.addError(
+              expr.span.start,
+              "Built-in 'js(...)' expects 1 plain string literal argument (no interpolation)",
+            );
+            return ERROR_TYPE;
+          }
+          this.info.callTargets.set(expr, { kind: "jsIntrinsic" });
+          return DYNAMIC;
+        }
         this.checkUntypedArguments(expr.args, scope);
         this.addError(
           callee.span.start,
@@ -3534,6 +3732,24 @@ export class TypeChecker {
         return this.recordExpression(expr, this.checkUnaryOperation(expr.operator, operandType, expr.span));
       }
 
+      case "TypeofExpression": {
+        this.checkValueExpression(expr.argument, scope);
+        return this.recordExpression(expr, STRING);
+      }
+
+      case "InstanceofExpression": {
+        this.checkValueExpression(expr.left, scope);
+        // right is a class name; resolve for diagnostics but result is bool.
+        const classInfo = this.classByBindingName.get(expr.right);
+        if (!classInfo) {
+          this.addError(
+            expr.rightSpan.start,
+            `Cannot find class '${expr.right}'${suggestionSuffix(expr.right, this.classByBindingName.keys())}`,
+          );
+        }
+        return this.recordExpression(expr, BOOL);
+      }
+
       case "BinaryExpression": {
         const leftType = this.checkValueExpression(expr.left, scope);
         const rightType = this.checkValueExpression(expr.right, scope);
@@ -3572,14 +3788,14 @@ export class TypeChecker {
       case "RangeExpression": {
         const startType = this.checkValueExpression(expr.start, scope);
         const endType = this.checkValueExpression(expr.end, scope);
-        const boundOk = (type: Type): boolean =>
+        const intBoundOk = (type: Type): boolean =>
           type.kind === "error" ||
           type.kind === "dynamic" ||
-          (type.kind === "primitive" && isNumeric(type));
-        if (!boundOk(startType) || !boundOk(endType)) {
+          (type.kind === "primitive" && isIntegral(type));
+        if (!intBoundOk(startType) || !intBoundOk(endType)) {
           this.addError(
             expr.span.start,
-            `Range bounds must have numeric types, but got '${typeToString(startType)}' and '${typeToString(endType)}'`,
+            `Range bounds must have integer types ('byte', 'int', 'uint', 'long', 'ulong', or 'dynamic'), but got '${typeToString(startType)}' and '${typeToString(endType)}'`,
           );
           return this.recordExpression(expr, ERROR_TYPE);
         }
@@ -3667,9 +3883,13 @@ export class TypeChecker {
       if (objectSymbol?.kind === "class") {
         const info = objectSymbol.info;
         const staticField = this.findStaticField(info, expr.property);
-        if (staticField) return staticField.type;
+        if (staticField) {
+          this.checkMemberVisibility(staticField.owner, staticField.visibility, expr.property, expr.propertySpan);
+          return staticField.type;
+        }
         const staticMethod = this.findStaticMethod(info, expr.property);
         if (staticMethod) {
+          this.checkMemberVisibility(staticMethod.owner, staticMethod.visibility, expr.property, expr.propertySpan);
           this.addError(
             expr.propertySpan.start,
             `Method '${info.name}.${expr.property}' must be called`,
@@ -3739,9 +3959,13 @@ export class TypeChecker {
       const info = this.classes.get(objectTypeValue.id);
       if (!info) return ERROR_TYPE;
       const field = this.findField(info, expr.property);
-      if (field) return field.type;
+      if (field) {
+        this.checkMemberVisibility(field.owner, field.visibility, expr.property, expr.propertySpan);
+        return field.type;
+      }
       const method = this.findMethod(info, expr.property);
       if (method) {
+        this.checkMemberVisibility(method.owner, method.visibility, expr.property, expr.propertySpan);
         this.addError(
           expr.propertySpan.start,
           `Method '${objectTypeValue.name}.${expr.property}' must be called`,

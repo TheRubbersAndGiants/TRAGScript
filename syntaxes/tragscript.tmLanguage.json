@@ -150,7 +150,7 @@
       "patterns": [
         {
           "name": "keyword.other.tragscript",
-          "match": "\\b(?:var|const|let|declare|function|fn|def|class|extends|super|constructor|new|static|if|else|elsif|unless|while|for|in|return|break|continue|import|export|from|as|and|or|not|jscode)\\b"
+          "match": "\\b(?:var|const|let|declare|function|fn|def|class|extends|super|constructor|new|static|public|private|protected|internal|if|else|elsif|unless|while|for|in|of|return|break|continue|try|catch|finally|throw|instanceof|typeof|import|export|from|as|and|or|not|jscode)\\b"
         }
       ]
     },
@@ -166,7 +166,7 @@
       "patterns": [
         {
           "name": "support.variable.global.tragscript",
-          "match": "\\b(?:document|window|localStorage|sessionStorage|navigator|location|Math|JSON|Array|RegExp|fetch|URL|URLSearchParams|Date|Promise|console|setTimeout|clearTimeout|setInterval|clearInterval|trace|puts|print)\\b"
+          "match": "\\b(?:document|window|localStorage|sessionStorage|navigator|location|Math|JSON|Array|RegExp|fetch|URL|URLSearchParams|Date|Promise|console|setTimeout|clearTimeout|setInterval|clearInterval|performance|globalThis|crypto|Map|Set|Error|TypeError|RangeError|Number|String|Boolean|Object|THREE|process|Buffer|__dirname|__filename|require|module|exports|Bun|Deno|trace|puts|print|js)\\b"
         }
       ]
     },

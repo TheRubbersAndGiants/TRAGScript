@@ -1,0 +1,25 @@
+// math_utils.tragscript
+export function clamp(value: int, min: int, max: int): int {
+  if (value < min) return min
+  if (value > max) return max
+  return value
+}
+
+export fn average(values: int[]): double {
+  var total = 0
+  for (i in values) {
+    total += values[i]
+  }
+  return total / values.length
+}
+
+export class Stats {
+  static fn summarize(values: int[]): String {
+    const sorted = values.numericalsort()
+    const lo = sorted.first() ?? 0
+    const hi = sorted.last() ?? 0
+    return "n=#{values.length} lo=#{lo} hi=#{hi} avg=#{average(values)}"
+  }
+}
+
+export const DEFAULT_LIMIT: int = 10

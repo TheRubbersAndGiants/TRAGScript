@@ -13,7 +13,7 @@ import { compile } from "./compiler.ts";
 import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir] [--watch]

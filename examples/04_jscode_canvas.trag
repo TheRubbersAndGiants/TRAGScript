@@ -1,0 +1,92 @@
+// 04_jscode_canvas.trag
+// jscode { ... } escape hatch: wrap raw JS APIs behind typed TRAGScript.
+
+declare var globalThis: dynamic
+
+class Timer {
+  var label: String = ""
+  var startMs: double = 0.0
+
+  constructor(label: String) {
+    this.label = label
+  }
+
+  fn start(): void {
+    jscode {
+      // Use the host performance timer when available.
+      const p = globalThis.performance;
+      this.startMs = p && typeof p.now === "function" ? p.now() : Date.now();
+    }
+  }
+
+  fn stop(): double {
+    var elapsed: double = 0.0
+    jscode {
+      const p = globalThis.performance;
+      const end = p && typeof p.now === "function" ? p.now() : Date.now();
+      elapsed = end - this.startMs;
+    }
+    return elapsed
+  }
+}
+
+fn measure(label: String, rounds: int): double {
+  const t = new Timer(label)
+  t.start()
+
+  var total = 0
+  for (i in 1..rounds) {
+    total += i
+  }
+  // Prevent the loop from being "meaningless" in output.
+  puts("#{label} checksum: #{total}")
+
+  const ms = t.stop()
+  return ms
+}
+
+fn drawBanner(text: String): void {
+  // Browser-only canvas demo; safe to call in non-browser hosts (no-op).
+  jscode {
+    if (typeof document !== "undefined" && document.getElementById) {
+      const canvas = document.getElementById("demo");
+      if (canvas && canvas.getContext) {
+        const ctx = canvas.getContext("2d");
+        ctx.font = "16px monospace";
+        ctx.fillText(text, 10, 24);
+      }
+    }
+  }
+}
+
+fn benchSorts(): void {
+  const values: int[] = [9, 3, 7, 1, 8, 2, 6, 4, 5, 5, 0]
+  const algorithms: String[] = [
+    "quicksort",
+    "mergesort",
+    "heapsort",
+    "shellsort"
+  ]
+
+  puts("=== sort bench (correctness) ===")
+  for (i in algorithms) {
+    const name = algorithms[i]
+    var sorted: int[] = []
+    if (name == "quicksort") {
+      sorted = values.quicksort()
+    } elsif (name == "mergesort") {
+      sorted = values.mergesort()
+    } elsif (name == "heapsort") {
+      sorted = values.heapsort()
+    } else {
+      sorted = values.shellsort()
+    }
+    puts("#{name}: #{sorted.join(",")}")
+  }
+}
+
+const elapsed = measure("sum 1..1000", 1000)
+puts("elapsed ms: #{elapsed}")
+puts("banner draw attempted (browser-only)")
+drawBanner("TRAGScript v0.3.0")
+benchSorts()

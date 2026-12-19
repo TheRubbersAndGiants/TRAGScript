@@ -152,6 +152,8 @@ export interface AmbientDeclaration extends BaseNode {
   bindings: AmbientBinding[];
 }
 
+export type Visibility = "public" | "private" | "protected" | "internal";
+
 export interface Parameter {
   name: string;
   typeAnnotation?: TypeNode;
@@ -178,6 +180,7 @@ export interface FieldDeclaration extends BaseNode {
   typeAnnotation?: TypeNode;
   initializer?: Expression;
   static?: boolean;
+  visibility?: Visibility;
 }
 
 export interface ConstructorDeclaration extends BaseNode {
@@ -185,6 +188,7 @@ export interface ConstructorDeclaration extends BaseNode {
   params: Parameter[];
   returnType?: TypeNode;
   body: BlockStatement;
+  visibility?: Visibility;
 }
 
 export interface MethodDeclaration extends BaseNode {
@@ -194,6 +198,7 @@ export interface MethodDeclaration extends BaseNode {
   returnType?: TypeNode;
   body: BlockStatement;
   static?: boolean;
+  visibility?: Visibility;
 }
 
 export interface ClassDeclaration extends BaseNode {
@@ -234,6 +239,17 @@ export interface ForInStatement extends BaseNode {
   body: BlockStatement;
 }
 
+/** Value-based iteration: `for (item of collection)` / `for (const item of collection)`. */
+export interface ForOfStatement extends BaseNode {
+  kind: "ForOf";
+  variable: string;
+  declarationKind?: DeclarationKind;
+  variableTypeAnnotation?: TypeNode;
+  variableSpan: SourceSpan;
+  iterable: Expression;
+  body: BlockStatement;
+}
+
 export interface BreakStatement extends BaseNode {
   kind: "Break";
 }
@@ -245,6 +261,25 @@ export interface ContinueStatement extends BaseNode {
 export interface ReturnStatement extends BaseNode {
   kind: "Return";
   value?: Expression;
+}
+
+export interface CatchClause extends BaseNode {
+  kind: "CatchClause";
+  name?: string;
+  nameSpan?: SourceSpan;
+  body: BlockStatement;
+}
+
+export interface TryStatement extends BaseNode {
+  kind: "Try";
+  block: BlockStatement;
+  catchClause?: CatchClause;
+  finallyBlock?: BlockStatement;
+}
+
+export interface ThrowStatement extends BaseNode {
+  kind: "Throw";
+  value: Expression;
 }
 
 export type AssignmentOperator =
@@ -283,9 +318,12 @@ export type Statement =
   | IfStatement
   | WhileStatement
   | ForInStatement
+  | ForOfStatement
   | BreakStatement
   | ContinueStatement
   | ReturnStatement
+  | TryStatement
+  | ThrowStatement
   | AssignmentStatement
   | ExpressionStatement;
 
@@ -398,6 +436,18 @@ export interface UnaryExpression extends BaseNode {
   operand: Expression;
 }
 
+export interface TypeofExpression extends BaseNode {
+  kind: "TypeofExpression";
+  argument: Expression;
+}
+
+export interface InstanceofExpression extends BaseNode {
+  kind: "InstanceofExpression";
+  left: Expression;
+  right: string;
+  rightSpan: SourceSpan;
+}
+
 export type BinaryOperator =
   | "+"
   | "-"
@@ -466,6 +516,8 @@ export type Expression =
   | ObjectLiteral
   | FunctionExpression
   | UnaryExpression
+  | TypeofExpression
+  | InstanceofExpression
   | BinaryExpression
   | ConditionalExpression
   | CallExpression

@@ -148,6 +148,12 @@ export function compileModuleGraph(
       if (statement.kind !== "ImportDeclaration") continue;
       const location = statement.specifierSpan.start;
 
+      const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
+      if (isExternal) {
+        imports.set(statement, { exports: new Map(), classes: new Map(), external: true });
+        continue;
+      }
+
       if (placeholder) {
         failHere({
           line: location.line,
