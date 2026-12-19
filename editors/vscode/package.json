@@ -1,16 +1,24 @@
 {
   "name": "tragscript-language",
+  "version": "0.3.0",
   "displayName": "TRAGScript",
   "description": "TextMate syntax highlighting and language configuration for TRAGScript (.trag, .tragscript).",
   "version": "0.2.0",
-  "publisher": "ontrag",
+  "publisher": "SunlitGold",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheRubbersAndGiants/TRAGScript"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },
   "categories": [
     "Programming Languages"
   ],
+  "scripts": {
+    "vscode:prepublish": "mkdir -p syntaxes && cp ../../syntaxes/tragscript.tmLanguage.json syntaxes/tragscript.tmLanguage.json"
+  },
   "contributes": {
     "languages": [
       {
