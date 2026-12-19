@@ -1,6 +1,7 @@
 import type {
   ArrayLiteral,
   AssignmentStatement,
+  BindingPattern,
   BlockStatement,
   CallExpression,
   ClassDeclaration,
@@ -24,7 +25,7 @@ import type {
   VarBinding,
   VarDeclStatement,
 } from "./ast.ts";
-import { CompileError, type Diagnostic } from "./diagnostics.ts";
+import { CompileError, suggestionSuffix, type Diagnostic } from "./diagnostics.ts";
 import {
   BOOL,
   DOUBLE,
@@ -58,13 +59,121 @@ import {
 import type { SourceLocation, SourceSpan } from "./token.ts";
 
 export type BuiltinName = "trace" | "puts" | "print";
-export type CollectionHelperName = "each" | "map" | "select";
-export type StringAliasName = "downcase" | "upcase" | "include?" | "empty?";
-export type ArrayAliasName = "include?" | "empty?" | "join";
+export type CollectionHelperName =
+  | "each"
+  | "forEach"
+  | "map"
+  | "collect"
+  | "select"
+  | "filter";
+export type SortName =
+  | "alphabeticalsort"
+  | "numericalsort"
+  | "quicksort"
+  | "mergesort"
+  | "heapsort"
+  | "bubblesort"
+  | "insertionsort"
+  | "selectionsort"
+  | "shellsort"
+  | "radixsort"
+  | "countsort";
+export const SORT_NAMES: readonly SortName[] = [
+  "alphabeticalsort",
+  "numericalsort",
+  "quicksort",
+  "mergesort",
+  "heapsort",
+  "bubblesort",
+  "insertionsort",
+  "selectionsort",
+  "shellsort",
+  "radixsort",
+  "countsort",
+];
+export const NUMERIC_SORT_NAMES: readonly SortName[] = SORT_NAMES.filter(
+  (name) => name !== "alphabeticalsort",
+);
+export type StringAliasName =
+  | "downcase"
+  | "upcase"
+  | "include?"
+  | "includes"
+  | "empty?"
+  | "isEmpty"
+  | "trim"
+  | "trimStart"
+  | "trimEnd"
+  | "toLowerCase"
+  | "toUpperCase"
+  | "replace"
+  | "replaceAll"
+  | "split"
+  | "startsWith"
+  | "endsWith"
+  | "substring"
+  | "reverse"
+  | "first"
+  | "last"
+  | "size"
+  | "count"
+  | "length";
+export type ArrayAliasName =
+  | "include?"
+  | "includes"
+  | "empty?"
+  | "isEmpty"
+  | "join"
+  | "push"
+  | "pop"
+  | "shift"
+  | "unshift"
+  | "slice"
+  | "concat"
+  | "first"
+  | "last"
+  | "uniq"
+  | "compact"
+  | "reverse"
+  | "shuffle"
+  | "size"
+  | "count"
+  | "length"
+  | SortName;
+
+export type StringZeroArgName =
+  | "downcase"
+  | "upcase"
+  | "empty?"
+  | "isEmpty"
+  | "trim"
+  | "trimStart"
+  | "trimEnd"
+  | "toLowerCase"
+  | "toUpperCase"
+  | "reverse"
+  | "first"
+  | "last"
+  | "size"
+  | "count";
+
+export type ArrayZeroArgName =
+  | "empty?"
+  | "isEmpty"
+  | "first"
+  | "last"
+  | "uniq"
+  | "compact"
+  | "reverse"
+  | "shuffle"
+  | "size"
+  | "count"
+  | SortName;
 
 export type MemberTarget =
-  | { kind: "stringAlias"; name: "downcase" | "upcase" | "empty?" }
-  | { kind: "arrayAlias"; name: "empty?" | "join" };
+  | { kind: "stringAlias"; name: StringZeroArgName }
+  | { kind: "arrayAlias"; name: ArrayZeroArgName | "join" | "length" }
+  | { kind: "staticThis"; className: string; name: string };
 
 export type CallTarget =
   | { kind: "builtin"; name: BuiltinName }
@@ -92,6 +201,7 @@ export type ExportedBinding =
       params: Type[];
       minArgs: number;
       returnType: Type;
+      paramNames?: string[];
     }
   | { kind: "class"; name: string; info: ClassInfo };
 
@@ -118,6 +228,18 @@ export const BROWSER_GLOBAL_NAMES = [
   "Event",
   "KeyboardEvent",
   "MouseEvent",
+  "Array",
+  "RegExp",
+  "fetch",
+  "URL",
+  "URLSearchParams",
+  "Date",
+  "Promise",
+  "console",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
 ] as const;
 
 function browserEventFields(): Map<string, Type> {
@@ -164,22 +286,114 @@ function browserTypeForName(name: string): Type | undefined {
           ["classList", DYNAMIC],
         ]),
       );
+    case "Array":
+      return arrayType(DYNAMIC);
+    case "RegExp":
+    case "URL":
+    case "URLSearchParams":
+    case "Date":
+    case "Promise":
+      return DYNAMIC;
     default:
       return undefined;
   }
 }
 
+const STRING_METHOD_NAMES: readonly string[] = [
+  "downcase",
+  "upcase",
+  "include?",
+  "includes",
+  "empty?",
+  "isEmpty",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "replace",
+  "replaceAll",
+  "split",
+  "startsWith",
+  "endsWith",
+  "substring",
+  "reverse",
+  "first",
+  "last",
+  "size",
+  "count",
+  "length",
+];
+
+const ARRAY_METHOD_NAMES: readonly string[] = [
+  "include?",
+  "includes",
+  "empty?",
+  "isEmpty",
+  "join",
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "slice",
+  "concat",
+  "first",
+  "last",
+  "uniq",
+  "compact",
+  "reverse",
+  "shuffle",
+  "size",
+  "count",
+  "length",
+  ...SORT_NAMES,
+];
+
+const STRING_ZERO_ARG_NAMES = new Set<string>([
+  "downcase",
+  "upcase",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "empty?",
+  "isEmpty",
+  "reverse",
+  "first",
+  "last",
+  "size",
+  "count",
+]);
+
+const ARRAY_ZERO_ARG_NAMES = new Set<string>([
+  "empty?",
+  "isEmpty",
+  "first",
+  "last",
+  "uniq",
+  "compact",
+  "reverse",
+  "shuffle",
+  "size",
+  "count",
+  ...SORT_NAMES,
+]);
+
 function isStringAliasName(name: string): name is StringAliasName {
-  return (
-    name === "downcase" ||
-    name === "upcase" ||
-    name === "include?" ||
-    name === "empty?"
-  );
+  return STRING_METHOD_NAMES.includes(name);
 }
 
 function isArrayAliasName(name: string): name is ArrayAliasName {
-  return name === "include?" || name === "empty?" || name === "join";
+  return ARRAY_METHOD_NAMES.includes(name);
+}
+
+function isSortName(name: string): name is SortName {
+  return (SORT_NAMES as readonly string[]).includes(name);
+}
+
+function isNumericSortName(name: string): name is SortName {
+  return (NUMERIC_SORT_NAMES as readonly string[]).includes(name);
 }
 
 interface VariableSymbol {
@@ -194,6 +408,7 @@ interface CallableSignature {
   params: Type[];
   minArgs: number;
   returnType: Type;
+  paramNames?: string[];
 }
 
 interface FunctionSymbol {
@@ -201,6 +416,7 @@ interface FunctionSymbol {
   name: string;
   params: Type[];
   minArgs: number;
+  paramNames?: string[];
   /** Undefined while the return type of an unannotated function is being inferred. */
   returnType: Type | undefined;
   builtin?: BuiltinName;
@@ -240,6 +456,16 @@ class Scope {
     return this.symbols.has(name);
   }
 
+  allNames(): string[] {
+    const names: string[] = [];
+    let scope: Scope | undefined = this;
+    while (scope) {
+      for (const name of scope.symbols.keys()) names.push(name);
+      scope = scope.parent;
+    }
+    return names;
+  }
+
   define(symbol: Symbol): void {
     this.symbols.set(symbol.name, symbol);
   }
@@ -275,6 +501,8 @@ export interface ClassInfo {
   instanceType: InstanceType;
   fields: Map<string, FieldInfo>;
   methods: Map<string, MethodInfo>;
+  staticFields: Map<string, FieldInfo>;
+  staticMethods: Map<string, MethodInfo>;
   constructorInfo?: ConstructorInfo;
   analyzed: boolean;
   analyzing: boolean;
@@ -297,6 +525,7 @@ interface ThisContext {
   classInfo: ClassInfo;
   kind: ThisContextKind;
   allowedSuperCall?: CallExpression;
+  isStatic?: boolean;
 }
 
 interface AssignmentTargetInfo {
@@ -381,7 +610,18 @@ function isIntegerPrimitiveName(type: Type, names: readonly string[]): boolean {
 }
 
 function isArrayHelperName(name: string): name is CollectionHelperName {
-  return name === "each" || name === "map" || name === "select";
+  return (
+    name === "each" ||
+    name === "forEach" ||
+    name === "map" ||
+    name === "collect" ||
+    name === "select" ||
+    name === "filter"
+  );
+}
+
+function paramNamesOf(params: Parameter[]): string[] {
+  return params.map((param) => param.name);
 }
 
 function expressionLabel(expr: Expression): string {
@@ -495,6 +735,7 @@ export class TypeChecker {
             params: symbol.params,
             minArgs: symbol.minArgs,
             returnType: symbol.returnType,
+            paramNames: paramNamesOf(statement.params),
           });
         }
       } else if (statement.kind === "ClassDeclaration") {
@@ -546,7 +787,7 @@ export class TypeChecker {
         if (!exported) {
           this.addError(
             binding.span.start,
-            `Module '${statement.specifier}' does not export '${binding.imported}'`,
+            `Module '${statement.specifier}' does not export '${binding.imported}'${suggestionSuffix(binding.imported, moduleExports.keys())}`,
           );
           continue;
         }
@@ -565,6 +806,7 @@ export class TypeChecker {
             name: binding.local,
             params: exported.params,
             minArgs: exported.minArgs,
+            paramNames: exported.paramNames,
             returnType: exported.returnType,
           });
         } else {
@@ -655,6 +897,8 @@ export class TypeChecker {
         instanceType: instanceType(name, undefined, id),
         fields: new Map(),
         methods: new Map(),
+        staticFields: new Map(),
+        staticMethods: new Map(),
         analyzed: false,
         analyzing: false,
       };
@@ -674,7 +918,10 @@ export class TypeChecker {
         info.declaration.superClassSpan?.start ?? info.declaration.span.start;
       const base = this.classByBindingName.get(superName);
       if (!base) {
-        this.addError(location, `Unknown superclass '${superName}'`);
+        this.addError(
+          location,
+          `Unknown superclass '${superName}'${suggestionSuffix(superName, this.classByBindingName.keys())}`,
+        );
         continue;
       }
       if (base === info) {
@@ -792,14 +1039,16 @@ export class TypeChecker {
     for (const member of info.declaration.members) {
       switch (member.kind) {
         case "FieldDeclaration": {
-          if (info.fields.has(member.name)) {
+          const fieldMap = member.static ? info.staticFields : info.fields;
+          const methodMap = member.static ? info.staticMethods : info.methods;
+          if (fieldMap.has(member.name)) {
             this.addError(
               member.span.start,
               `Duplicate field '${member.name}' in class '${info.name}'`,
             );
             break;
           }
-          if (info.methods.has(member.name)) {
+          if (methodMap.has(member.name)) {
             this.addError(
               member.span.start,
               `Class '${info.name}' already has a method named '${member.name}'`,
@@ -820,7 +1069,7 @@ export class TypeChecker {
               `Immutable field '${info.name}.${member.name}' requires an initializer or constructor parameter property`,
             );
           }
-          info.fields.set(member.name, {
+          fieldMap.set(member.name, {
             name: member.name,
             type,
             mutable: member.declarationKind === "var",
@@ -831,14 +1080,16 @@ export class TypeChecker {
         }
 
         case "MethodDeclaration": {
-          if (info.methods.has(member.name)) {
+          const methodMap = member.static ? info.staticMethods : info.methods;
+          const fieldMap = member.static ? info.staticFields : info.fields;
+          if (methodMap.has(member.name)) {
             this.addError(
               member.span.start,
               `Duplicate method '${member.name}' in class '${info.name}'`,
             );
             break;
           }
-          if (info.fields.has(member.name)) {
+          if (fieldMap.has(member.name)) {
             this.addError(
               member.span.start,
               `Class '${info.name}' already has a field named '${member.name}'`,
@@ -849,12 +1100,13 @@ export class TypeChecker {
           if (member.returnType) {
             returnType = this.resolveTypeNode(member.returnType, "return");
           }
-          info.methods.set(member.name, {
+          methodMap.set(member.name, {
             name: member.name,
             signature: {
               params,
               minArgs: this.minArgsOf(member.params),
               returnType,
+              paramNames: paramNamesOf(member.params),
             },
             declaration: member,
             owner: info,
@@ -885,6 +1137,7 @@ export class TypeChecker {
               params,
               minArgs: this.minArgsOf(member.params),
               returnType: VOID,
+              paramNames: paramNamesOf(member.params),
             },
             declaration: member,
             owner: info,
@@ -980,13 +1233,14 @@ export class TypeChecker {
   }
 
   private checkFieldMember(info: ClassInfo, member: FieldDeclaration, scope: Scope): void {
-    const field = info.fields.get(member.name);
+    const field =
+      info.fields.get(member.name) ?? info.staticFields.get(member.name);
     if (!field || field.declaration !== member) {
       if (member.initializer) this.checkValueExpression(member.initializer, scope);
       return;
     }
 
-    this.thisStack.push({ classInfo: info, kind: "field" });
+    this.thisStack.push({ classInfo: info, kind: "field", isStatic: member.static });
 
     if (member.initializer) {
       if (member.typeAnnotation) {
@@ -1025,6 +1279,7 @@ export class TypeChecker {
       params: paramResult.types,
       minArgs: paramResult.minArgs,
       returnType: VOID,
+      paramNames: paramNamesOf(member.params),
     };
 
     for (let i = 0; i < member.params.length; i++) {
@@ -1081,7 +1336,8 @@ export class TypeChecker {
   }
 
   private checkMethodMember(info: ClassInfo, member: MethodDeclaration, scope: Scope): void {
-    const method = info.methods.get(member.name);
+    const method =
+      info.methods.get(member.name) ?? info.staticMethods.get(member.name);
     if (!method || method.declaration !== member) return;
 
     const paramResult = this.checkParameters(member.params, scope);
@@ -1105,7 +1361,7 @@ export class TypeChecker {
 
     const savedLoopDepth = this.loopDepth;
     this.loopDepth = 0;
-    this.thisStack.push({ classInfo: info, kind: "method" });
+    this.thisStack.push({ classInfo: info, kind: "method", isStatic: member.static });
     this.functionStack.push(context);
     this.checkBlockContents(member.body, paramResult.scope);
     this.functionStack.pop();
@@ -1122,11 +1378,14 @@ export class TypeChecker {
       params: paramResult.types,
       minArgs: paramResult.minArgs,
       returnType: finalReturnType,
+      paramNames: paramNamesOf(member.params),
     };
 
     // Override compatibility is checked once both signatures are finalized.
     if (info.base) {
-      const baseMethod = this.findMethod(info.base, member.name);
+      const baseMethod = member.static
+        ? this.findStaticMethod(info.base, member.name)
+        : this.findMethod(info.base, member.name);
       if (baseMethod) {
         const subType = functionType(
           method.signature.params,
@@ -1166,6 +1425,104 @@ export class TypeChecker {
       current = current.base;
     }
     return undefined;
+  }
+
+  private findStaticField(info: ClassInfo, name: string): FieldInfo | undefined {
+    let current: ClassInfo | undefined = info;
+    while (current) {
+      const field = current.staticFields.get(name);
+      if (field) return field;
+      current = current.base;
+    }
+    return undefined;
+  }
+
+  private findStaticMethod(info: ClassInfo, name: string): MethodInfo | undefined {
+    let current: ClassInfo | undefined = info;
+    while (current) {
+      const method = current.staticMethods.get(name);
+      if (method) return method;
+      current = current.base;
+    }
+    return undefined;
+  }
+
+  private instanceMemberNames(info: ClassInfo): string[] {
+    const names: string[] = [];
+    let current: ClassInfo | undefined = info;
+    while (current) {
+      names.push(...current.fields.keys(), ...current.methods.keys());
+      current = current.base;
+    }
+    return names;
+  }
+
+  private staticMemberNames(info: ClassInfo): string[] {
+    const names: string[] = [];
+    let current: ClassInfo | undefined = info;
+    while (current) {
+      names.push(...current.staticFields.keys(), ...current.staticMethods.keys());
+      current = current.base;
+    }
+    return names;
+  }
+
+  private typeCandidateNames(): string[] {
+    return [
+      ...Object.keys(NAMED_TYPES),
+      "String",
+      "dynamic",
+      "void",
+      "Array",
+      "RegExp",
+      "Date",
+      "Promise",
+      "URL",
+      "URLSearchParams",
+      "HTMLElement",
+      "Event",
+      "KeyboardEvent",
+      "MouseEvent",
+      ...this.classByBindingName.keys(),
+    ];
+  }
+
+  /** Validates sort element types, emitting a tailored hint on misuse. */
+  private validateSortReceiver(
+    receiver: Extract<Type, { kind: "array" }>,
+    name: SortName,
+    span: SourceSpan,
+  ): boolean {
+    const element = receiver.element;
+    if (name === "alphabeticalsort") {
+      if (element.kind === "string" || element.kind === "dynamic" || element.kind === "error") {
+        return true;
+      }
+      this.addError(
+        span.start,
+        `Sort method '.alphabeticalsort' requires a 'String' array element type, but got '${typeToString(receiver)}'; did you mean '.numericalsort'?`,
+      );
+      return false;
+    }
+    if (element.kind === "string") {
+      this.addError(
+        span.start,
+        `Sort method '.${name}' cannot be used on 'String[]'; use '.alphabeticalsort' for string arrays`,
+      );
+      return false;
+    }
+    if (
+      element.kind === "dynamic" ||
+      element.kind === "error" ||
+      (element.kind === "primitive" && isNumeric(element))
+    ) {
+      return true;
+    }
+    this.addError(
+      span.start,
+      `Sort method '.${name}' requires a numeric array element type, but got '${typeToString(receiver)}'`,
+    );
+    return false;
   }
 
   private constructorSignature(info: ClassInfo): CallableSignature {
@@ -1227,7 +1584,10 @@ export class TypeChecker {
         const browserType = browserTypeForName(node.name);
         if (browserType) return browserType;
 
-        this.addError(node.span.start, `Unknown type '${node.name}'`);
+        this.addError(
+          node.span.start,
+          `Unknown type '${node.name}'${suggestionSuffix(node.name, this.typeCandidateNames())}`,
+        );
         return ERROR_TYPE;
       }
     }
@@ -1241,6 +1601,9 @@ export class TypeChecker {
     switch (statement.kind) {
       case "VarDecl":
         this.checkVarDecl(statement, scope);
+        break;
+      case "JsCode":
+        // Raw JavaScript is emitted verbatim and is not type-checked.
         break;
       case "AmbientDeclaration":
         this.checkAmbientDeclaration(statement, scope);
@@ -1415,6 +1778,11 @@ export class TypeChecker {
 
       this.info.bindingTypes.set(binding, bindingType);
 
+      if (binding.pattern) {
+        this.checkBindingPattern(binding.pattern, bindingType, scope, statement.declarationKind);
+        continue;
+      }
+
       if (scope.hasCurrent(binding.name)) {
         this.addError(binding.span.start, `Cannot redeclare '${binding.name}' in the same scope`);
         continue;
@@ -1428,6 +1796,194 @@ export class TypeChecker {
         immutableReason: statement.declarationKind === "const" ? "const" : undefined,
       });
     }
+  }
+
+  private checkBindingPattern(
+    pattern: BindingPattern,
+    sourceType: Type,
+    scope: Scope,
+    declarationKind: "var" | "const",
+  ): void {
+    const mutable = declarationKind === "var";
+    const define = (name: string, type: Type, span: SourceSpan): void => {
+      if (scope.hasCurrent(name)) {
+        this.addError(span.start, `Cannot redeclare '${name}' in the same scope`);
+        return;
+      }
+      scope.define({
+        kind: "variable",
+        name,
+        type,
+        mutable,
+        immutableReason: mutable ? undefined : "const",
+      });
+    };
+
+    const checkDefault = (patternNode: BindingPattern): void => {
+      if (!("defaultValue" in patternNode) || !patternNode.defaultValue) return;
+      const expected =
+        sourceType.kind === "error" ? undefined : sourceType;
+      const defaultType = this.checkValueExpression(
+        patternNode.defaultValue,
+        scope,
+        expected,
+      );
+      if (
+        defaultType.kind !== "error" &&
+        sourceType.kind !== "error" &&
+        sourceType.kind !== "dynamic" &&
+        !isAssignable(defaultType, sourceType, numericLiteralOf(patternNode.defaultValue))
+      ) {
+        this.addError(
+          patternNode.defaultValue.span.start,
+          `Default value of type '${typeToString(defaultType)}' is not assignable to destructured type '${typeToString(sourceType)}'`,
+        );
+      }
+    };
+
+    const bind = (node: BindingPattern, type: Type): void => {
+      // Defaults on nested nodes were already handled by the caller element
+      // checks below via checkDefault for the node itself when recursing.
+      switch (node.kind) {
+        case "NamePattern": {
+          define(node.name, type, node.span);
+          return;
+        }
+        case "RestPattern": {
+          bind(node.target, type);
+          return;
+        }
+        case "ArrayPattern": {
+          let elementType: Type;
+          if (type.kind === "array") {
+            elementType = type.element;
+          } else if (type.kind === "dynamic") {
+            elementType = DYNAMIC;
+          } else if (type.kind === "error") {
+            elementType = ERROR_TYPE;
+          } else {
+            this.addError(
+              node.span.start,
+              `Cannot destructure value of type '${typeToString(type)}' as an array pattern`,
+            );
+            elementType = ERROR_TYPE;
+          }
+          for (const element of node.elements) {
+            if (!element) continue;
+            if (element.kind === "RestPattern") {
+              if ("defaultValue" in element) {
+                // Rest patterns carry no default of their own.
+              }
+              bind(element.target, arrayType(elementType));
+            } else {
+              if ("defaultValue" in element && element.defaultValue) {
+                const savedType = type;
+                void savedType;
+                const defaultType = this.checkValueExpression(
+                  element.defaultValue,
+                  scope,
+                  elementType.kind === "array" ? elementType : undefined,
+                );
+                if (
+                  defaultType.kind !== "error" &&
+                  elementType.kind !== "error" &&
+                  elementType.kind !== "dynamic" &&
+                  !(element.kind === "ArrayPattern" || element.kind === "ObjectPattern") &&
+                  !isAssignable(defaultType, elementType, numericLiteralOf(element.defaultValue))
+                ) {
+                  this.addError(
+                    element.defaultValue.span.start,
+                    `Default value of type '${typeToString(defaultType)}' is not assignable to destructured type '${typeToString(elementType)}'`,
+                  );
+                }
+              }
+              bind(element, elementType);
+            }
+          }
+          return;
+        }
+        case "ObjectPattern": {
+          for (const property of node.properties) {
+            let propertyType: Type;
+            if (type.kind === "object") {
+              const fieldType = type.fields.get(property.key);
+              const hasDefault =
+                "defaultValue" in property.target && property.target.defaultValue;
+              if (!fieldType && hasDefault) {
+                // `const { z = 99 } = obj` uses the default when `z` is absent.
+                propertyType = DYNAMIC;
+              } else if (!fieldType) {
+                this.addError(
+                  property.span.start,
+                  `Property '${property.key}' does not exist on type '${typeToString(type)}'${suggestionSuffix(property.key, type.fields.keys())}`,
+                );
+                propertyType = ERROR_TYPE;
+              } else {
+                propertyType = fieldType;
+              }
+            } else if (type.kind === "dynamic") {
+              propertyType = DYNAMIC;
+            } else if (type.kind === "error") {
+              propertyType = ERROR_TYPE;
+            } else if (type.kind === "instance") {
+              const info = this.classes.get(type.id);
+              const field = info ? this.findField(info, property.key) : undefined;
+              const hasDefault =
+                "defaultValue" in property.target && property.target.defaultValue;
+              if (!field && hasDefault) {
+                propertyType = DYNAMIC;
+              } else if (!field) {
+                this.addError(
+                  property.span.start,
+                  `Class '${type.name}' has no member '${property.key}'${suggestionSuffix(property.key, info ? this.instanceMemberNames(info) : [])}`,
+                );
+                propertyType = ERROR_TYPE;
+              } else {
+                propertyType = field.type;
+              }
+            } else if (type.kind === "array" || type.kind === "string") {
+              if (property.key === "length") {
+                propertyType = INT;
+              } else {
+                this.addError(
+                  property.span.start,
+                  `Property '${property.key}' does not exist on type '${typeToString(type)}'`,
+                );
+                propertyType = ERROR_TYPE;
+              }
+            } else {
+              this.addError(
+                node.span.start,
+                `Cannot destructure value of type '${typeToString(type)}' as an object pattern`,
+              );
+              bind(property.target, ERROR_TYPE);
+              continue;
+            }
+            const target = property.target;
+            if ("defaultValue" in target && target.defaultValue) {
+              const defaultType = this.checkValueExpression(target.defaultValue, scope);
+              if (
+                defaultType.kind !== "error" &&
+                propertyType.kind !== "error" &&
+                propertyType.kind !== "dynamic" &&
+                target.kind === "NamePattern" &&
+                !isAssignable(defaultType, propertyType, numericLiteralOf(target.defaultValue))
+              ) {
+                this.addError(
+                  target.defaultValue.span.start,
+                  `Default value of type '${typeToString(defaultType)}' is not assignable to destructured type '${typeToString(propertyType)}'`,
+                );
+              }
+            }
+            bind(target, propertyType);
+          }
+          return;
+        }
+      }
+    };
+
+    void checkDefault;
+    bind(pattern, sourceType);
   }
 
   // -------------------------------------------------------------------------
@@ -1522,6 +2078,7 @@ export class TypeChecker {
       name: declaration.name,
       params: paramResult.types,
       minArgs: paramResult.minArgs,
+      paramNames: paramNamesOf(declaration.params),
       returnType: explicitReturnType,
       declaration,
     };
@@ -1822,15 +2379,26 @@ export class TypeChecker {
     const minArgs = signature.minArgs;
     const maxArgs = signature.params.length;
     if (args.length < minArgs || args.length > maxArgs) {
+      const detail =
+        signature.params.length === 0
+          ? " (parameters: none)"
+          : ` (parameters: ${signature.params
+              .map((paramType, i) => {
+                const paramName = signature.paramNames?.[i];
+                const label = paramName ? `${paramName}: ` : "";
+                const optional = i >= minArgs ? "?" : "";
+                return `${label}${typeToString(paramType)}${optional}`;
+              })
+              .join(", ")})`;
       if (minArgs === maxArgs) {
         this.addError(
           span.start,
-          `${display} expects ${maxArgs} argument(s), but got ${args.length}`,
+          `${display} expects ${maxArgs} argument(s), but got ${args.length}${detail}`,
         );
       } else {
         this.addError(
           span.start,
-          `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}`,
+          `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}${detail}`,
         );
       }
     }
@@ -1966,7 +2534,7 @@ export class TypeChecker {
       this.checkUntypedArguments(expr.args, scope);
       this.addError(
         callee.propertySpan.start,
-        `Base class '${base.name}' has no method '${callee.property}'`,
+        `Base class '${base.name}' has no method '${callee.property}'${suggestionSuffix(callee.property, this.instanceMemberNames(base))}`,
       );
       return ERROR_TYPE;
     }
@@ -1986,6 +2554,63 @@ export class TypeChecker {
     );
   }
 
+  private checkStaticClassMemberCall(
+    info: ClassInfo,
+    callee: MemberExpression,
+    expr: CallExpression,
+    scope: Scope,
+  ): Type {
+    const staticMethod = this.findStaticMethod(info, callee.property);
+    if (staticMethod) {
+      this.info.expressionTypes.set(
+        callee,
+        functionType(
+          staticMethod.signature.params,
+          staticMethod.signature.returnType,
+          staticMethod.signature.minArgs,
+        ),
+      );
+      return this.checkCallArguments(
+        staticMethod.signature,
+        expr.args,
+        scope,
+        `Method '${info.name}.${callee.property}'`,
+        `'${info.name}.${callee.property}'`,
+        expr.span,
+      );
+    }
+    const staticField = this.findStaticField(info, callee.property);
+    if (staticField) {
+      this.info.expressionTypes.set(
+        callee,
+        functionType([], staticField.type, 0),
+      );
+      return this.checkMemberValueCall(
+        staticField.type,
+        expr,
+        scope,
+        `${info.name}.${callee.property}`,
+        callee.propertySpan,
+      );
+    }
+    this.checkUntypedArguments(expr.args, scope);
+    if (this.findField(info, callee.property) || this.findMethod(info, callee.property)) {
+      this.addError(
+        callee.propertySpan.start,
+        `Instance member '${callee.property}' of class '${info.name}' cannot be accessed via the class; declare it 'static' or create an instance`,
+      );
+    } else {
+      this.addError(
+        callee.propertySpan.start,
+        `Class '${info.name}' has no static method '${callee.property}'${suggestionSuffix(callee.property, [
+          ...this.staticMemberNames(info),
+          ...this.instanceMemberNames(info),
+        ])}`,
+      );
+    }
+    return ERROR_TYPE;
+  }
+
   private checkMemberCall(
     expr: CallExpression,
     callee: MemberExpression,
@@ -1999,6 +2624,9 @@ export class TypeChecker {
       const objectSymbol = scope.lookup(callee.object.name);
       if (objectSymbol?.kind === "namespace") {
         return this.checkNamespaceMemberCall(objectSymbol, callee, expr, scope);
+      }
+      if (objectSymbol?.kind === "class") {
+        return this.checkStaticClassMemberCall(objectSymbol.info, callee, expr, scope);
       }
     }
 
@@ -2015,7 +2643,7 @@ export class TypeChecker {
       this.checkUntypedArguments(expr.args, scope);
       this.addError(
         callee.propertySpan.start,
-        `Type 'String' has no method '${callee.property}'`,
+        `Type 'String' has no method '${callee.property}'${suggestionSuffix(callee.property, STRING_METHOD_NAMES)}`,
       );
       return ERROR_TYPE;
     }
@@ -2028,7 +2656,10 @@ export class TypeChecker {
         return this.checkArrayAliasCall(receiverType, callee.property, expr, scope);
       }
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(callee.propertySpan.start, `Array has no method '${callee.property}'`);
+      this.addError(
+        callee.propertySpan.start,
+        `Array has no method '${callee.property}'${suggestionSuffix(callee.property, [...ARRAY_METHOD_NAMES, ...Object.values({ each: "each", forEach: "forEach", map: "map", collect: "collect", select: "select", filter: "filter" })])}`,
+      );
       return ERROR_TYPE;
     }
 
@@ -2074,10 +2705,56 @@ export class TypeChecker {
         );
       }
 
+      if (callee.object.kind === "ThisExpression") {
+        const staticMethod = this.findStaticMethod(info, callee.property);
+        if (staticMethod) {
+          this.info.memberTargets.set(callee, {
+            kind: "staticThis",
+            className: receiverType.name,
+            name: callee.property,
+          });
+          this.info.expressionTypes.set(
+            callee,
+            functionType(
+              staticMethod.signature.params,
+              staticMethod.signature.returnType,
+              staticMethod.signature.minArgs,
+            ),
+          );
+          return this.checkCallArguments(
+            staticMethod.signature,
+            expr.args,
+            scope,
+            `Method '${receiverType.name}.${callee.property}'`,
+            `'${receiverType.name}.${callee.property}'`,
+            expr.span,
+          );
+        }
+        const staticField = this.findStaticField(info, callee.property);
+        if (staticField) {
+          this.info.memberTargets.set(callee, {
+            kind: "staticThis",
+            className: receiverType.name,
+            name: callee.property,
+          });
+          this.info.expressionTypes.set(
+            callee,
+            functionType([], staticField.type, 0),
+          );
+          return this.checkMemberValueCall(
+            staticField.type,
+            expr,
+            scope,
+            `${receiverType.name}.${callee.property}`,
+            callee.propertySpan,
+          );
+        }
+      }
+
       this.checkUntypedArguments(expr.args, scope);
       this.addError(
         callee.propertySpan.start,
-        `Class '${receiverType.name}' has no method '${callee.property}'`,
+        `Class '${receiverType.name}' has no method '${callee.property}'${suggestionSuffix(callee.property, this.instanceMemberNames(info))}`,
       );
       return ERROR_TYPE;
     }
@@ -2088,7 +2765,7 @@ export class TypeChecker {
         this.checkUntypedArguments(expr.args, scope);
         this.addError(
           callee.propertySpan.start,
-          `Property '${callee.property}' does not exist on type '${typeToString(receiverType)}'`,
+          `Property '${callee.property}' does not exist on type '${typeToString(receiverType)}'${suggestionSuffix(callee.property, receiverType.fields.keys())}`,
         );
         return ERROR_TYPE;
       }
@@ -2110,22 +2787,120 @@ export class TypeChecker {
         const name = callee.property;
         this.info.callTargets.set(expr, { kind: "stringAlias", name });
         const argTypes = this.checkUntypedArguments(expr.args, scope);
-        if (name === "include?") {
-          if (argTypes.length !== 1) {
-            this.addError(
-              expr.span.start,
-              `Ruby helper '.include?' expects 1 argument, but got ${argTypes.length}`,
-            );
+        const arity = (min: number, max: number): void => {
+          if (argTypes.length < min || argTypes.length > max) {
+            if (min === max) {
+              this.addError(
+                expr.span.start,
+                `Ruby helper '.${name}' expects ${min} argument${min === 1 ? "" : "s"}, but got ${argTypes.length}`,
+              );
+            } else {
+              this.addError(
+                expr.span.start,
+                `Ruby helper '.${name}' expects ${min} to ${max} arguments, but got ${argTypes.length}`,
+              );
+            }
           }
-          return BOOL;
+        };
+        switch (name) {
+          case "include?":
+          case "includes":
+            arity(1, 1);
+            return BOOL;
+          case "empty?":
+          case "isEmpty":
+            arity(0, 0);
+            return BOOL;
+          case "size":
+          case "count":
+          case "length":
+            arity(0, 0);
+            return INT;
+          case "replace":
+          case "replaceAll":
+            arity(2, 2);
+            return STRING;
+          case "startsWith":
+          case "endsWith":
+            arity(1, 2);
+            return BOOL;
+          case "substring":
+            arity(1, 2);
+            return STRING;
+          case "split":
+            arity(0, 1);
+            return arrayType(STRING);
+          case "first":
+          case "last":
+            arity(0, 0);
+            return DYNAMIC;
+          default:
+            arity(0, 0);
+            return STRING;
         }
-        if (argTypes.length !== 0) {
+      }
+      if (isArrayHelperName(callee.property)) {
+        const helper = callee.property;
+        this.info.callTargets.set(expr, { kind: "arrayHelper", name: helper });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (argTypes.length !== 1) {
           this.addError(
             expr.span.start,
-            `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`,
+            `Array helper '.${helper}' expects 1 argument, but got ${argTypes.length}`,
           );
         }
-        return name === "empty?" ? BOOL : STRING;
+        if (helper === "each" || helper === "forEach") return VOID;
+        return DYNAMIC;
+      }
+      if (isArrayAliasName(callee.property)) {
+        const name = callee.property;
+        this.info.callTargets.set(expr, { kind: "arrayAlias", name });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        const count = argTypes.length;
+        const arityError = (expected: string): void => {
+          this.addError(
+            expr.span.start,
+            `Method '.${name}' expects ${expected}, but got ${count}`,
+          );
+        };
+        switch (name) {
+          case "include?":
+          case "includes":
+            if (count !== 1) arityError("1 argument");
+            return BOOL;
+          case "empty?":
+          case "isEmpty":
+            if (count !== 0) arityError("0 arguments");
+            return BOOL;
+          case "size":
+          case "count":
+          case "length":
+            if (count !== 0) arityError("0 arguments");
+            return INT;
+          case "join":
+            if (count > 1) arityError("0 to 1 arguments");
+            return STRING;
+          case "push":
+          case "unshift":
+            return INT;
+          case "pop":
+          case "shift":
+            if (count !== 0) arityError("0 arguments");
+            return DYNAMIC;
+          case "slice":
+            if (count > 2) arityError("0 to 2 arguments");
+            return DYNAMIC;
+          case "concat":
+            return DYNAMIC;
+          case "first":
+          case "last":
+            if (count !== 0) arityError("0 arguments");
+            return DYNAMIC;
+          default:
+            // Zero-argument helpers: uniq, compact, reverse, shuffle, and sorts.
+            if (count !== 0) arityError("0 arguments");
+            return DYNAMIC;
+        }
       }
       this.checkUntypedArguments(expr.args, scope);
       if (callee.property === "each") return VOID;
@@ -2151,7 +2926,7 @@ export class TypeChecker {
       this.checkUntypedArguments(expr.args, scope);
       this.addError(
         callee.propertySpan.start,
-        `Module namespace '${namespace.name}' does not export '${callee.property}'`,
+        `Module namespace '${namespace.name}' does not export '${callee.property}'${suggestionSuffix(callee.property, namespace.exports.keys())}`,
       );
       return ERROR_TYPE;
     }
@@ -2181,6 +2956,7 @@ export class TypeChecker {
           params: exported.params,
           minArgs: exported.minArgs,
           returnType: exported.returnType,
+          paramNames: exported.paramNames,
         },
         expr.args,
         scope,
@@ -2239,11 +3015,33 @@ export class TypeChecker {
     scope: Scope,
   ): Type {
     this.info.callTargets.set(expr, { kind: "stringAlias", name });
+    const zeroString = (): Type =>
+      this.checkCallArguments(
+        { params: [], minArgs: 0, returnType: STRING },
+        expr.args,
+        scope,
+        `String method '.${name}'`,
+        `'.${name}'`,
+        expr.span,
+      );
     switch (name) {
       case "downcase":
       case "upcase":
+      case "trim":
+      case "trimStart":
+      case "trimEnd":
+      case "toLowerCase":
+      case "toUpperCase":
+      case "reverse":
+        return zeroString();
+      case "first":
+      case "last":
+        return zeroString();
+      case "size":
+      case "count":
+      case "length":
         return this.checkCallArguments(
-          { params: [], minArgs: 0, returnType: STRING },
+          { params: [], minArgs: 0, returnType: INT },
           expr.args,
           scope,
           `String method '.${name}'`,
@@ -2251,21 +3049,61 @@ export class TypeChecker {
           expr.span,
         );
       case "empty?":
+      case "isEmpty":
         return this.checkCallArguments(
           { params: [], minArgs: 0, returnType: BOOL },
           expr.args,
           scope,
-          "String method '.empty?'",
-          "'.empty?'",
+          `String method '.${name}'`,
+          `'.${name}'`,
           expr.span,
         );
       case "include?":
+      case "includes":
         return this.checkCallArguments(
           { params: [STRING], minArgs: 1, returnType: BOOL },
           expr.args,
           scope,
-          "String method '.include?'",
-          "'.include?'",
+          `String method '.${name}'`,
+          `'.${name}'`,
+          expr.span,
+        );
+      case "replace":
+      case "replaceAll":
+        return this.checkCallArguments(
+          { params: [STRING, STRING], minArgs: 2, returnType: STRING },
+          expr.args,
+          scope,
+          `String method '.${name}'`,
+          `'.${name}'`,
+          expr.span,
+        );
+      case "split":
+        return this.checkCallArguments(
+          { params: [STRING], minArgs: 0, returnType: arrayType(STRING) },
+          expr.args,
+          scope,
+          "String method '.split'",
+          "'.split'",
+          expr.span,
+        );
+      case "startsWith":
+      case "endsWith":
+        return this.checkCallArguments(
+          { params: [STRING, INT], minArgs: 1, returnType: BOOL },
+          expr.args,
+          scope,
+          `String method '.${name}'`,
+          `'.${name}'`,
+          expr.span,
+        );
+      case "substring":
+        return this.checkCallArguments(
+          { params: [INT, INT], minArgs: 1, returnType: STRING },
+          expr.args,
+          scope,
+          "String method '.substring'",
+          "'.substring'",
           expr.span,
         );
     }
@@ -2278,25 +3116,39 @@ export class TypeChecker {
     scope: Scope,
   ): Type {
     this.info.callTargets.set(expr, { kind: "arrayAlias", name });
+    const zero = (returnType: Type): Type =>
+      this.checkCallArguments(
+        { params: [], minArgs: 0, returnType },
+        expr.args,
+        scope,
+        `Array method '.${name}'`,
+        `'.${name}'`,
+        expr.span,
+      );
+    // Sorting helpers validate element types (with a tailored hint for
+    // numeric sorts used on String[]) before the zero-argument shape check.
+    if (isSortName(name)) {
+      const valid = this.validateSortReceiver(receiver, name, expr.callee.span);
+      void valid;
+    }
     switch (name) {
       case "include?":
+      case "includes":
         return this.checkCallArguments(
           { params: [receiver.element], minArgs: 1, returnType: BOOL },
           expr.args,
           scope,
-          "Array method '.include?'",
-          "'.include?'",
+          `Array method '.${name}'`,
+          `'.${name}'`,
           expr.span,
         );
       case "empty?":
-        return this.checkCallArguments(
-          { params: [], minArgs: 0, returnType: BOOL },
-          expr.args,
-          scope,
-          "Array method '.empty?'",
-          "'.empty?'",
-          expr.span,
-        );
+      case "isEmpty":
+        return zero(BOOL);
+      case "size":
+      case "count":
+      case "length":
+        return zero(INT);
       case "join":
         return this.checkCallArguments(
           { params: [STRING], minArgs: 0, returnType: STRING },
@@ -2306,6 +3158,73 @@ export class TypeChecker {
           "'.join'",
           expr.span,
         );
+      case "first":
+      case "last":
+      case "pop":
+      case "shift":
+        return zero(receiver.element);
+      case "uniq":
+      case "compact":
+      case "reverse":
+      case "shuffle":
+        return zero(receiver);
+      case "slice":
+        return this.checkCallArguments(
+          { params: [INT, INT], minArgs: 0, returnType: receiver },
+          expr.args,
+          scope,
+          "Array method '.slice'",
+          "'.slice'",
+          expr.span,
+        );
+      case "push":
+      case "unshift": {
+        for (let i = 0; i < expr.args.length; i++) {
+          const arg = expr.args[i]!;
+          const argType = this.checkValueExpression(arg, scope, receiver.element);
+          if (
+            argType.kind !== "error" &&
+            receiver.element.kind !== "error" &&
+            !isAssignable(argType, receiver.element, numericLiteralOf(arg))
+          ) {
+            this.addError(
+              arg.span.start,
+              `Argument ${i + 1} to '.${name}' must be of type '${typeToString(receiver.element)}', but got '${typeToString(argType)}'`,
+            );
+          }
+        }
+        return INT;
+      }
+      case "concat": {
+        for (let i = 0; i < expr.args.length; i++) {
+          const arg = expr.args[i]!;
+          const argType = this.checkValueExpression(arg, scope);
+          const asArray =
+            argType.kind === "array" &&
+            (argType.element.kind === "dynamic" ||
+              receiver.element.kind === "dynamic" ||
+              argType.element.kind === "error" ||
+              isAssignable(argType.element, receiver.element) ||
+              isAssignable(receiver.element, argType.element));
+          const asElement =
+            argType.kind !== "error" &&
+            receiver.element.kind !== "error" &&
+            (argType.kind === "dynamic" ||
+              receiver.element.kind === "dynamic" ||
+              isAssignable(argType, receiver.element, numericLiteralOf(arg)));
+          if (argType.kind !== "error" && !asArray && !asElement) {
+            this.addError(
+              arg.span.start,
+              `Argument ${i + 1} to '.concat' must be of type '${typeToString(receiver.element)}' or '${typeToString(receiver)}', but got '${typeToString(argType)}'`,
+            );
+          }
+        }
+        return receiver;
+      }
+      default:
+        // All sort helpers (already validated above) are zero-argument and
+        // return a new array of the receiver's type.
+        return zero(receiver);
     }
   }
 
@@ -2318,8 +3237,8 @@ export class TypeChecker {
     this.info.callTargets.set(expr, { kind: "arrayHelper", name: helper });
 
     const fallback = (): Type => {
-      if (helper === "each") return VOID;
-      if (helper === "map") return arrayType(DYNAMIC);
+      if (helper === "each" || helper === "forEach") return VOID;
+      if (helper === "map" || helper === "collect") return arrayType(DYNAMIC);
       return receiver;
     };
 
@@ -2327,7 +3246,7 @@ export class TypeChecker {
       this.checkUntypedArguments(expr.args, scope);
       this.addError(
         expr.span.start,
-        `Array helper '.${helper}' expects 1 argument, but got ${expr.args.length}`,
+        `Array helper '.${helper}' expects 1 argument, but got ${expr.args.length} (parameters: callback)`,
       );
       return fallback();
     }
@@ -2370,9 +3289,9 @@ export class TypeChecker {
       }
     }
 
-    if (helper === "each") return VOID;
+    if (helper === "each" || helper === "forEach") return VOID;
 
-    if (helper === "select") {
+    if (helper === "select" || helper === "filter") {
       if (
         callbackType.returnType.kind !== "error" &&
         callbackType.returnType.kind !== "dynamic" &&
@@ -2383,7 +3302,7 @@ export class TypeChecker {
       ) {
         this.addError(
           callbackArg.span.start,
-          `Callback for '.select' must return 'bool', but returns '${typeToString(callbackType.returnType)}'`,
+          `Callback for '.${helper}' must return 'bool', but returns '${typeToString(callbackType.returnType)}'`,
         );
       }
       return receiver;
@@ -2392,7 +3311,7 @@ export class TypeChecker {
     if (callbackType.returnType.kind === "void") {
       this.addError(
         callbackArg.span.start,
-        "Callback for '.map' must return a value",
+        `Callback for '.${helper}' must return a value`,
       );
       return arrayType(DYNAMIC);
     }
@@ -2416,7 +3335,10 @@ export class TypeChecker {
 
       if (!symbol) {
         this.checkUntypedArguments(expr.args, scope);
-        this.addError(callee.span.start, `Cannot find function '${name}'`);
+        this.addError(
+          callee.span.start,
+          `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print"])}`,
+        );
         return ERROR_TYPE;
       }
 
@@ -2461,6 +3383,7 @@ export class TypeChecker {
             params: symbol.params,
             minArgs: symbol.minArgs,
             returnType: symbol.returnType,
+            paramNames: symbol.paramNames,
           },
           expr.args,
           scope,
@@ -2545,7 +3468,10 @@ export class TypeChecker {
       case "Identifier": {
         const symbol = scope.lookup(expr.name);
         if (!symbol) {
-          this.addError(expr.span.start, `Cannot find name '${expr.name}'`);
+          this.addError(
+            expr.span.start,
+            `Cannot find name '${expr.name}'${suggestionSuffix(expr.name, scope.allNames())}`,
+          );
           return this.recordExpression(expr, ERROR_TYPE);
         }
         if (symbol.kind === "function") {
@@ -2643,6 +3569,38 @@ export class TypeChecker {
         return this.recordExpression(expr, joined);
       }
 
+      case "RangeExpression": {
+        const startType = this.checkValueExpression(expr.start, scope);
+        const endType = this.checkValueExpression(expr.end, scope);
+        const boundOk = (type: Type): boolean =>
+          type.kind === "error" ||
+          type.kind === "dynamic" ||
+          (type.kind === "primitive" && isNumeric(type));
+        if (!boundOk(startType) || !boundOk(endType)) {
+          this.addError(
+            expr.span.start,
+            `Range bounds must have numeric types, but got '${typeToString(startType)}' and '${typeToString(endType)}'`,
+          );
+          return this.recordExpression(expr, ERROR_TYPE);
+        }
+        let element: Type = INT;
+        if (startType.kind === "primitive" && endType.kind === "primitive") {
+          element = numericLUB(startType, endType) ?? DOUBLE;
+        } else if (
+          (startType.kind === "primitive" && isNumeric(startType) ? startType : undefined) ??
+          (endType.kind === "primitive" && isNumeric(endType) ? endType : undefined)
+        ) {
+          const bound =
+            startType.kind === "primitive" && isNumeric(startType)
+              ? startType
+              : (endType as Extract<Type, { kind: "primitive" }>);
+          element = bound;
+        } else if (startType.kind === "dynamic" || endType.kind === "dynamic") {
+          element = DYNAMIC;
+        }
+        return this.recordExpression(expr, arrayType(element));
+      }
+
       case "CallExpression":
         return this.recordExpression(expr, this.checkCallExpression(expr, scope));
 
@@ -2650,7 +3608,13 @@ export class TypeChecker {
         const symbol = scope.lookup(expr.callee.name);
         if (!symbol) {
           this.checkUntypedArguments(expr.args, scope);
-          this.addError(expr.callee.span.start, `Cannot find class '${expr.callee.name}'`);
+          this.addError(
+            expr.callee.span.start,
+            `Cannot find class '${expr.callee.name}'${suggestionSuffix(expr.callee.name, [
+              ...this.classByBindingName.keys(),
+              ...BROWSER_GLOBAL_NAMES,
+            ])}`,
+          );
           return this.recordExpression(expr, ERROR_TYPE);
         }
         if (symbol.kind === "variable" && symbol.type.kind === "dynamic") {
@@ -2678,7 +3642,7 @@ export class TypeChecker {
     if (!exported) {
       this.addError(
         expr.propertySpan.start,
-        `Module namespace '${namespace.name}' does not export '${expr.property}'`,
+        `Module namespace '${namespace.name}' does not export '${expr.property}'${suggestionSuffix(expr.property, namespace.exports.keys())}`,
       );
       return ERROR_TYPE;
     }
@@ -2700,22 +3664,64 @@ export class TypeChecker {
       if (objectSymbol?.kind === "namespace") {
         return this.checkNamespaceMemberExpression(objectSymbol, expr);
       }
+      if (objectSymbol?.kind === "class") {
+        const info = objectSymbol.info;
+        const staticField = this.findStaticField(info, expr.property);
+        if (staticField) return staticField.type;
+        const staticMethod = this.findStaticMethod(info, expr.property);
+        if (staticMethod) {
+          this.addError(
+            expr.propertySpan.start,
+            `Method '${info.name}.${expr.property}' must be called`,
+          );
+          return ERROR_TYPE;
+        }
+        if (this.findField(info, expr.property) || this.findMethod(info, expr.property)) {
+          this.addError(
+            expr.propertySpan.start,
+            `Instance member '${expr.property}' of class '${info.name}' cannot be accessed via the class; declare it 'static' or create an instance`,
+          );
+        } else {
+          this.addError(
+            expr.propertySpan.start,
+            `Class '${info.name}' has no static member '${expr.property}'${suggestionSuffix(expr.property, [
+              ...this.staticMemberNames(info),
+              ...this.instanceMemberNames(info),
+            ])}`,
+          );
+        }
+        return ERROR_TYPE;
+      }
     }
 
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error") return ERROR_TYPE;
     if (objectTypeValue.kind === "dynamic") {
-      if (
-        expr.property === "downcase" ||
-        expr.property === "upcase" ||
-        expr.property === "empty?"
-      ) {
+      if (ARRAY_ZERO_ARG_NAMES.has(expr.property)) {
+        this.info.memberTargets.set(expr, {
+          kind: "arrayAlias",
+          name: expr.property as ArrayZeroArgName,
+        });
+        if (expr.property === "empty?" || expr.property === "isEmpty") return BOOL;
+        if (expr.property === "size" || expr.property === "count") return INT;
+        return DYNAMIC;
+      }
+      if (STRING_ZERO_ARG_NAMES.has(expr.property)) {
         this.info.memberTargets.set(expr, {
           kind: "stringAlias",
-          name: expr.property,
+          name: expr.property as StringZeroArgName,
         });
-        return expr.property === "empty?" ? BOOL : STRING;
+        return expr.property === "empty?" || expr.property === "isEmpty"
+          ? BOOL
+          : expr.property === "size" || expr.property === "count"
+            ? INT
+            : STRING;
       }
+      if (expr.property === "join") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
+        return STRING;
+      }
+      if (expr.property === "length") return INT;
       return DYNAMIC;
     }
 
@@ -2724,7 +3730,7 @@ export class TypeChecker {
       if (fieldType) return fieldType;
       this.addError(
         expr.propertySpan.start,
-        `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'`,
+        `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.property, objectTypeValue.fields.keys())}`,
       );
       return ERROR_TYPE;
     }
@@ -2742,54 +3748,77 @@ export class TypeChecker {
         );
         return ERROR_TYPE;
       }
+      if (expr.object.kind === "ThisExpression") {
+        const staticField = this.findStaticField(info, expr.property);
+        if (staticField) {
+          this.info.memberTargets.set(expr, {
+            kind: "staticThis",
+            className: objectTypeValue.name,
+            name: expr.property,
+          });
+          return staticField.type;
+        }
+        const staticMethod = this.findStaticMethod(info, expr.property);
+        if (staticMethod) {
+          this.addError(
+            expr.propertySpan.start,
+            `Method '${objectTypeValue.name}.${expr.property}' must be called`,
+          );
+          return ERROR_TYPE;
+        }
+      }
       this.addError(
         expr.propertySpan.start,
-        `Class '${objectTypeValue.name}' has no member '${expr.property}'`,
+        `Class '${objectTypeValue.name}' has no member '${expr.property}'${suggestionSuffix(expr.property, this.instanceMemberNames(info))}`,
       );
       return ERROR_TYPE;
     }
 
     if (objectTypeValue.kind === "string") {
-      if (
-        expr.property === "downcase" ||
-        expr.property === "upcase" ||
-        expr.property === "empty?"
-      ) {
+      if (STRING_ZERO_ARG_NAMES.has(expr.property)) {
         this.info.memberTargets.set(expr, {
           kind: "stringAlias",
-          name: expr.property,
+          name: expr.property as StringZeroArgName,
         });
-        return expr.property === "empty?" ? BOOL : STRING;
+        if (expr.property === "empty?" || expr.property === "isEmpty") return BOOL;
+        if (expr.property === "size" || expr.property === "count") return INT;
+        return STRING;
       }
-      if (expr.property === "include?") {
+      if (expr.property === "length") return INT;
+      if (isStringAliasName(expr.property)) {
         this.addError(
           expr.propertySpan.start,
-          "Method 'String.include?' must be called",
+          `Method 'String.${expr.property}' must be called`,
         );
         return ERROR_TYPE;
       }
       this.addError(
         expr.propertySpan.start,
-        `Type 'String' has no property '${expr.property}'`,
+        `Type 'String' has no property '${expr.property}'${suggestionSuffix(expr.property, STRING_METHOD_NAMES)}`,
       );
       return ERROR_TYPE;
     }
 
     if (objectTypeValue.kind === "array") {
       if (expr.property === "length") return INT;
-      if (expr.property === "empty?" || expr.property === "join") {
+      if (expr.property === "join") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
+        return STRING;
+      }
+      if (ARRAY_ZERO_ARG_NAMES.has(expr.property)) {
+        if (isSortName(expr.property)) {
+          this.validateSortReceiver(objectTypeValue, expr.property, expr.propertySpan);
+        }
         this.info.memberTargets.set(expr, {
           kind: "arrayAlias",
-          name: expr.property,
+          name: expr.property as ArrayZeroArgName,
         });
-        return expr.property === "empty?" ? BOOL : STRING;
-      }
-      if (expr.property === "include?") {
-        this.addError(
-          expr.propertySpan.start,
-          "Method 'Array.include?' must be called",
-        );
-        return ERROR_TYPE;
+        if (expr.property === "empty?" || expr.property === "isEmpty") return BOOL;
+        if (expr.property === "size" || expr.property === "count") return INT;
+        if (expr.property === "first" || expr.property === "last") {
+          return objectTypeValue.element;
+        }
+        return objectTypeValue;
       }
       if (isArrayHelperName(expr.property)) {
         this.addError(
@@ -2798,9 +3827,16 @@ export class TypeChecker {
         );
         return ERROR_TYPE;
       }
+      if (isArrayAliasName(expr.property)) {
+        this.addError(
+          expr.propertySpan.start,
+          `Method 'Array.${expr.property}' must be called`,
+        );
+        return ERROR_TYPE;
+      }
       this.addError(
         expr.propertySpan.start,
-        `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'`,
+        `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.property, [...ARRAY_METHOD_NAMES, "each", "forEach", "map", "collect", "select", "filter"])}`,
       );
       return ERROR_TYPE;
     }
@@ -2851,7 +3887,7 @@ export class TypeChecker {
       if (fieldType) return fieldType;
       this.addError(
         expr.index.span.start,
-        `Property '${expr.index.value}' does not exist on type '${typeToString(objectTypeValue)}'`,
+        `Property '${expr.index.value}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.index.value, objectTypeValue.fields.keys())}`,
       );
       return ERROR_TYPE;
     }
@@ -2870,6 +3906,22 @@ export class TypeChecker {
   ): Type {
     if (expected?.kind === "array") {
       for (const element of expr.elements) {
+        if (element.kind === "RangeExpression") {
+          // `[1..5]` spreads the range's scalar values into the array.
+          const rangeType = this.checkValueExpression(element, scope);
+          const scalarType = rangeType.kind === "array" ? rangeType.element : DYNAMIC;
+          if (
+            scalarType.kind !== "error" &&
+            expected.element.kind !== "error" &&
+            !isAssignable(scalarType, expected.element)
+          ) {
+            this.addError(
+              element.span.start,
+              `Array element of type '${typeToString(scalarType)}' is not assignable to expected element type '${typeToString(expected.element)}'`,
+            );
+          }
+          continue;
+        }
         const elementType = this.checkValueExpression(element, scope, expected.element);
         if (
           elementType.kind !== "error" &&
@@ -2892,7 +3944,11 @@ export class TypeChecker {
     let elementType: Type | undefined;
     let dynamicElement = false;
     for (const element of expr.elements) {
-      const current = this.checkValueExpression(element, scope);
+      const checked = this.checkValueExpression(element, scope);
+      const current =
+        element.kind === "RangeExpression" && checked.kind === "array"
+          ? checked.element
+          : checked;
       if (current.kind === "error") {
         if (!elementType) elementType = ERROR_TYPE;
         continue;
@@ -2947,7 +4003,10 @@ export class TypeChecker {
     if (target.kind === "Identifier") {
       const symbol = scope.lookup(target.name);
       if (!symbol) {
-        this.addError(target.span.start, `Cannot find name '${target.name}'`);
+        this.addError(
+          target.span.start,
+          `Cannot find name '${target.name}'${suggestionSuffix(target.name, scope.allNames())}`,
+        );
         return { type: ERROR_TYPE, mutable: true, label: target.name };
       }
       if (symbol.kind === "function") {
@@ -2962,6 +4021,7 @@ export class TypeChecker {
         this.addError(target.span.start, `Cannot assign to module namespace '${target.name}'`);
         return { type: ERROR_TYPE, mutable: true, label: target.name };
       }
+      this.info.expressionTypes.set(target, symbol.type);
       if (symbol.mutable) {
         return { type: symbol.type, mutable: true, label: target.name };
       }
@@ -2972,8 +4032,10 @@ export class TypeChecker {
         immutableMessage = `Cannot assign to loop variable '${target.name}'; loop variables are immutable`;
       } else if (symbol.immutableReason === "import") {
         immutableMessage = `Cannot assign to imported binding '${target.name}'`;
+      } else if ((BROWSER_GLOBAL_NAMES as readonly string[]).includes(target.name)) {
+        immutableMessage = `Cannot assign to immutable binding '${target.name}'; built-in globals are immutable`;
       } else {
-        immutableMessage = `Cannot assign to immutable binding '${target.name}'`;
+        immutableMessage = `Cannot assign to immutable binding '${target.name}'; 'const'/'let' bindings are immutable, so declare '${target.name}' with 'var' for a mutable binding`;
       }
       return {
         type: symbol.type,
@@ -2985,6 +4047,36 @@ export class TypeChecker {
 
     if (target.kind === "MemberExpression") {
       const label = expressionLabel(target);
+      // Static fields are assigned through the class (`Counter.total = 1`),
+      // not through an instance.
+      if (target.object.kind === "Identifier") {
+        const objectSymbol = scope.lookup(target.object.name);
+        if (objectSymbol?.kind === "class") {
+          const info = objectSymbol.info;
+          const staticField = this.findStaticField(info, target.property);
+          if (!staticField) {
+            this.addError(
+              target.propertySpan.start,
+              `Class '${info.name}' has no static member '${target.property}'${suggestionSuffix(target.property, [
+                ...this.staticMemberNames(info),
+                ...this.instanceMemberNames(info),
+              ])}`,
+            );
+            this.info.expressionTypes.set(target, ERROR_TYPE);
+            return { type: ERROR_TYPE, mutable: true, label };
+          }
+          this.info.expressionTypes.set(target, staticField.type);
+          if (!staticField.mutable) {
+            return {
+              type: staticField.type,
+              mutable: false,
+              immutableMessage: `Cannot assign to immutable field '${info.name}.${staticField.name}'; 'const'/'let' fields are immutable, so declare '${staticField.name}' with 'var' for a mutable field`,
+              label,
+            };
+          }
+          return { type: staticField.type, mutable: true, label };
+        }
+      }
       const objectTypeValue = this.checkValueExpression(target.object, scope);
       this.info.expressionTypes.set(target, ERROR_TYPE);
 
@@ -3001,7 +4093,7 @@ export class TypeChecker {
         if (!fieldType) {
           this.addError(
             target.propertySpan.start,
-            `Property '${target.property}' does not exist on type '${typeToString(objectTypeValue)}'`,
+            `Property '${target.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(target.property, objectTypeValue.fields.keys())}`,
           );
           return { type: ERROR_TYPE, mutable: true, label };
         }
@@ -3014,9 +4106,29 @@ export class TypeChecker {
         if (!info) return { type: ERROR_TYPE, mutable: true, label };
         const field = this.findField(info, target.property);
         if (!field) {
+          if (target.object.kind === "ThisExpression") {
+            const staticField = this.findStaticField(info, target.property);
+            if (staticField) {
+              this.info.memberTargets.set(target, {
+                kind: "staticThis",
+                className: objectTypeValue.name,
+                name: target.property,
+              });
+              this.info.expressionTypes.set(target, staticField.type);
+              if (!staticField.mutable) {
+                return {
+                  type: staticField.type,
+                  mutable: false,
+                  immutableMessage: `Cannot assign to immutable field '${info.name}.${staticField.name}'; 'const'/'let' fields are immutable, so declare '${staticField.name}' with 'var' for a mutable field`,
+                  label,
+                };
+              }
+              return { type: staticField.type, mutable: true, label };
+            }
+          }
           this.addError(
             target.propertySpan.start,
-            `Class '${objectTypeValue.name}' has no assignable member '${target.property}'`,
+            `Class '${objectTypeValue.name}' has no assignable member '${target.property}'${suggestionSuffix(target.property, this.instanceMemberNames(info))}`,
           );
           return { type: ERROR_TYPE, mutable: true, label };
         }
@@ -3025,7 +4137,7 @@ export class TypeChecker {
           return {
             type: field.type,
             mutable: false,
-            immutableMessage: `Cannot assign to immutable field '${field.owner.name}.${field.name}'`,
+            immutableMessage: `Cannot assign to immutable field '${field.owner.name}.${field.name}'; 'const'/'let' fields are immutable, so declare '${field.name}' with 'var' for a mutable field`,
             label,
           };
         }
@@ -3086,7 +4198,7 @@ export class TypeChecker {
       if (!fieldType) {
         this.addError(
           target.index.span.start,
-          `Property '${target.index.value}' does not exist on type '${typeToString(objectTypeValue)}'`,
+          `Property '${target.index.value}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(target.index.value, objectTypeValue.fields.keys())}`,
         );
         return { type: ERROR_TYPE, mutable: true, label };
       }
@@ -3219,6 +4331,43 @@ export class TypeChecker {
     const rightDynamic = right.kind === "dynamic";
 
     switch (operator) {
+      case "??": {
+        if (left.kind === "null") return right;
+        if (right.kind === "null") return left;
+        if (leftDynamic || rightDynamic) return DYNAMIC;
+        const joined = joinTypes(left, right);
+        if (joined) return joined;
+        return fail();
+      }
+
+      case "*": {
+        // String repetition: `"ha" * 3` compiles to `"ha".repeat(3)`.
+        if (left.kind === "string") {
+          if (
+            right.kind === "dynamic" ||
+            (right.kind === "primitive" && isIntegral(right))
+          ) {
+            return STRING;
+          }
+          return fail(
+            `Operator '*' cannot repeat a 'String' by a value of type '${typeToString(right)}'`,
+          );
+        }
+        if (leftDynamic || rightDynamic) {
+          const other = leftDynamic ? right : left;
+          if (other.kind === "dynamic" || isNumeric(other)) return DYNAMIC;
+          return fail();
+        }
+        if (isNumeric(left) && isNumeric(right)) {
+          if (left.name === "byte" && right.name === "byte") {
+            return fail("Operator '*' cannot be applied to two 'byte' operands");
+          }
+          const lub = numericLUB(left, right);
+          return lub ?? fail();
+        }
+        return fail();
+      }
+
       case "+": {
         if (left.kind === "string" || right.kind === "string") return STRING;
 
@@ -3239,7 +4388,6 @@ export class TypeChecker {
       }
 
       case "-":
-      case "*":
       case "/":
       case "%": {
         if (leftDynamic || rightDynamic) {

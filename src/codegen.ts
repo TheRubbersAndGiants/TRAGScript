@@ -1,5 +1,6 @@
 import type {
   AssignmentStatement,
+  BindingPattern,
   BinaryOperator,
   BlockStatement,
   CallExpression,
@@ -28,22 +29,24 @@ import { DYNAMIC, type Type } from "./types.ts";
 const PRECEDENCE = {
   ARROW: 0,
   CONDITIONAL: 1,
-  LOGICAL_OR: 2,
-  LOGICAL_AND: 3,
-  BITWISE_OR: 4,
-  BITWISE_XOR: 5,
-  BITWISE_AND: 6,
-  EQUALITY: 7,
-  RELATIONAL: 8,
-  SHIFT: 9,
-  ADDITIVE: 10,
-  MULTIPLICATIVE: 11,
-  UNARY: 12,
-  POSTFIX: 13,
-  PRIMARY: 14,
+  NULLISH: 2,
+  LOGICAL_OR: 3,
+  LOGICAL_AND: 4,
+  BITWISE_OR: 5,
+  BITWISE_XOR: 6,
+  BITWISE_AND: 7,
+  EQUALITY: 8,
+  RELATIONAL: 9,
+  SHIFT: 10,
+  ADDITIVE: 11,
+  MULTIPLICATIVE: 12,
+  UNARY: 13,
+  POSTFIX: 14,
+  PRIMARY: 15,
 } as const;
 
 const BINARY_PRECEDENCE: Readonly<Record<BinaryOperator, number>> = {
+  "??": PRECEDENCE.NULLISH,
   "||": PRECEDENCE.LOGICAL_OR,
   "&&": PRECEDENCE.LOGICAL_AND,
   "|": PRECEDENCE.BITWISE_OR,
@@ -78,6 +81,12 @@ function propertyAccess(object: string, property: string): string {
     : `${object}[${JSON.stringify(property)}]`;
 }
 
+function optionalPropertyAccess(object: string, property: string): string {
+  return IDENTIFIER_PATTERN.test(property)
+    ? `${object}?.${property}`
+    : `${object}?.[${JSON.stringify(property)}]`;
+}
+
 /** Rewrites TRAGScript module extensions to emitted JavaScript extensions. */
 export function rewriteModuleSpecifier(specifier: string): string {
   if (specifier.endsWith(".tragscript")) {
@@ -87,6 +96,279 @@ export function rewriteModuleSpecifier(specifier: string): string {
     return `${specifier.slice(0, -".trag".length)}.js`;
   }
   return specifier;
+}
+
+export type TragHelperName =
+  | "range"
+  | "shuffle"
+  | "quicksort"
+  | "mergesort"
+  | "heapsort"
+  | "bubblesort"
+  | "insertionsort"
+  | "selectionsort"
+  | "shellsort"
+  | "radixsort"
+  | "countsort";
+
+const HELPER_ORDER: readonly TragHelperName[] = [
+  "range",
+  "shuffle",
+  "quicksort",
+  "mergesort",
+  "heapsort",
+  "bubblesort",
+  "insertionsort",
+  "selectionsort",
+  "shellsort",
+  "radixsort",
+  "countsort",
+];
+
+const SORT_HELPER_KEYS: Readonly<Record<string, TragHelperName>> = {
+  alphabeticalsort: "quicksort",
+  numericalsort: "quicksort",
+  quicksort: "quicksort",
+  mergesort: "mergesort",
+  heapsort: "heapsort",
+  bubblesort: "bubblesort",
+  insertionsort: "insertionsort",
+  selectionsort: "selectionsort",
+  shellsort: "shellsort",
+  radixsort: "radixsort",
+  countsort: "countsort",
+};
+
+const STRING_CALL_ZERO = new Set<string>([
+  "downcase",
+  "upcase",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "empty?",
+  "isEmpty",
+  "reverse",
+  "first",
+  "last",
+  "size",
+  "count",
+  "length",
+]);
+
+const ARRAY_CALL_ZERO = new Set<string>([
+  "empty?",
+  "isEmpty",
+  "first",
+  "last",
+  "uniq",
+  "compact",
+  "reverse",
+  "shuffle",
+  "size",
+  "count",
+  "length",
+  ...Object.keys(SORT_HELPER_KEYS),
+]);
+
+function helperText(key: TragHelperName, name: string): string {
+  const lines: Record<TragHelperName, string[]> = {
+    range: [
+      `function ${name}(start, end, inclusive) {`,
+      "  const result = [];",
+      "  if (start <= end) {",
+      "    for (let i = start; inclusive ? i <= end : i < end; i++) {",
+      "      result.push(i);",
+      "    }",
+      "  } else {",
+      "    for (let i = start; inclusive ? i >= end : i > end; i--) {",
+      "      result.push(i);",
+      "    }",
+      "  }",
+      "  return result;",
+      "}",
+    ],
+    shuffle: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = arr.length - 1; i > 0; i--) {",
+      "    const j = Math.floor(Math.random() * (i + 1));",
+      "    const tmp = arr[i];",
+      "    arr[i] = arr[j];",
+      "    arr[j] = tmp;",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    quicksort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  if (arr.length < 2) return arr;",
+      "  const pivot = arr[Math.floor(arr.length / 2)];",
+      "  const left = [];",
+      "  const middle = [];",
+      "  const right = [];",
+      "  for (const value of arr) {",
+      "    if (value < pivot) left.push(value);",
+      "    else if (value > pivot) right.push(value);",
+      "    else middle.push(value);",
+      "  }",
+      `  return [...${name}(left), ...middle, ...${name}(right)];`,
+      "}",
+    ],
+    mergesort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  if (arr.length < 2) return arr;",
+      "  const mid = Math.floor(arr.length / 2);",
+      `  const left = ${name}(arr.slice(0, mid));`,
+      `  const right = ${name}(arr.slice(mid));`,
+      "  const result = [];",
+      "  let i = 0;",
+      "  let j = 0;",
+      "  while (i < left.length && j < right.length) {",
+      "    if (left[i] <= right[j]) result.push(left[i++]);",
+      "    else result.push(right[j++]);",
+      "  }",
+      "  return [...result, ...left.slice(i), ...right.slice(j)];",
+      "}",
+    ],
+    heapsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  const n = arr.length;",
+      "  const siftDown = (start, end) => {",
+      "    let root = start;",
+      "    while (true) {",
+      "      let child = root * 2 + 1;",
+      "      if (child >= end) break;",
+      "      if (child + 1 < end && arr[child] < arr[child + 1]) child++;",
+      "      if (arr[root] < arr[child]) {",
+      "        const tmp = arr[root];",
+      "        arr[root] = arr[child];",
+      "        arr[child] = tmp;",
+      "        root = child;",
+      "      } else break;",
+      "    }",
+      "  };",
+      "  for (let i = Math.floor(n / 2) - 1; i >= 0; i--) siftDown(i, n);",
+      "  for (let i = n - 1; i > 0; i--) {",
+      "    const tmp = arr[0];",
+      "    arr[0] = arr[i];",
+      "    arr[i] = tmp;",
+      "    siftDown(0, i);",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    bubblesort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = 0; i < arr.length; i++) {",
+      "    let swapped = false;",
+      "    for (let j = 0; j + 1 < arr.length - i; j++) {",
+      "      if (arr[j] > arr[j + 1]) {",
+      "        const tmp = arr[j];",
+      "        arr[j] = arr[j + 1];",
+      "        arr[j + 1] = tmp;",
+      "        swapped = true;",
+      "      }",
+      "    }",
+      "    if (!swapped) break;",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    insertionsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = 1; i < arr.length; i++) {",
+      "    const value = arr[i];",
+      "    let j = i - 1;",
+      "    while (j >= 0 && arr[j] > value) {",
+      "      arr[j + 1] = arr[j];",
+      "      j--;",
+      "    }",
+      "    arr[j + 1] = value;",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    selectionsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = 0; i < arr.length; i++) {",
+      "    let min = i;",
+      "    for (let j = i + 1; j < arr.length; j++) {",
+      "      if (arr[j] < arr[min]) min = j;",
+      "    }",
+      "    if (min !== i) {",
+      "      const tmp = arr[i];",
+      "      arr[i] = arr[min];",
+      "      arr[min] = tmp;",
+      "    }",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    shellsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let gap = Math.floor(arr.length / 2); gap > 0; gap = Math.floor(gap / 2)) {",
+      "    for (let i = gap; i < arr.length; i++) {",
+      "      const value = arr[i];",
+      "      let j = i;",
+      "      while (j >= gap && arr[j - gap] > value) {",
+      "        arr[j] = arr[j - gap];",
+      "        j -= gap;",
+      "      }",
+      "      arr[j] = value;",
+      "    }",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    radixsort: [
+      `function ${name}(input) {`,
+      "  let arr = input.slice();",
+      "  for (const value of arr) {",
+      "    if (!Number.isInteger(value) || value < 0) {",
+      '      throw new RangeError("__trag_radixsort requires non-negative integers");',
+      "    }",
+      "  }",
+      "  let max = 0;",
+      "  for (const value of arr) max = Math.max(max, value);",
+      "  for (let exp = 1; Math.floor(max / exp) > 0; exp *= 10) {",
+      "    const buckets = Array.from({ length: 10 }, () => []);",
+      "    for (const value of arr) buckets[Math.floor(value / exp) % 10].push(value);",
+      "    arr = buckets.flat();",
+      "  }",
+      "  return arr;",
+      "}",
+    ],
+    countsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (const value of arr) {",
+      "    if (!Number.isInteger(value) || value < 0) {",
+      '      throw new RangeError("__trag_countsort requires non-negative integers");',
+      "    }",
+      "  }",
+      "  if (arr.length === 0) return arr;",
+      "  let max = 0;",
+      "  for (const value of arr) max = Math.max(max, value);",
+      "  const counts = new Array(max + 1).fill(0);",
+      "  for (const value of arr) counts[value]++;",
+      "  const result = [];",
+      "  for (let value = 0; value <= max; value++) {",
+      "    for (let i = 0; i < counts[value]; i++) result.push(value);",
+      "  }",
+      "  return result;",
+      "}",
+    ],
+  };
+  return lines[key].join("\n");
 }
 
 export interface CodeGeneratorOptions {
@@ -156,6 +438,8 @@ export class CodeGenerator {
   private readonly indentUnit: string;
   private readonly usedNames = new Set<string>();
   private loopTempCounter = 0;
+  private readonly helperNames = new Map<TragHelperName, string>();
+  private readonly usedHelpers = new Set<TragHelperName>();
 
   constructor(info: SemanticInfo, options: CodeGeneratorOptions = {}) {
     this.info = info;
@@ -165,7 +449,115 @@ export class CodeGenerator {
   generate(program: Program): string {
     this.collectUsedNames(program);
     const lines = this.emitStatementLines(program.body, 0);
-    return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+    const helpers = HELPER_ORDER.filter((key) => this.usedHelpers.has(key)).map(
+      (key) => helperText(key, this.helperNames.get(key)!),
+    );
+    const all = [...helpers, ...lines];
+    return all.length > 0 ? `${all.join("\n")}\n` : "";
+  }
+
+  /** Registers a `__trag_*` helper for emission at the top of the file. */
+  private ensureHelper(key: TragHelperName): string {
+    const existing = this.helperNames.get(key);
+    if (existing !== undefined) return existing;
+    const base = `__trag_${key}`;
+    let candidate = base;
+    let suffix = 2;
+    while (this.usedNames.has(candidate)) {
+      candidate = `${base}${suffix}`;
+      suffix++;
+    }
+    this.helperNames.set(key, candidate);
+    this.usedNames.add(candidate);
+    this.usedHelpers.add(key);
+    return candidate;
+  }
+
+  private emitZeroArg(
+    object: string,
+    name: string,
+    receiver: "string" | "array",
+  ): { code: string; precedence: number } {
+    if (receiver === "string") {
+      switch (name) {
+        case "downcase":
+        case "toLowerCase":
+          return { code: `${object}.toLowerCase()`, precedence: PRECEDENCE.POSTFIX };
+        case "upcase":
+        case "toUpperCase":
+          return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
+        case "trim":
+          return { code: `${object}.trim()`, precedence: PRECEDENCE.POSTFIX };
+        case "trimStart":
+          return { code: `${object}.trimStart()`, precedence: PRECEDENCE.POSTFIX };
+        case "trimEnd":
+          return { code: `${object}.trimEnd()`, precedence: PRECEDENCE.POSTFIX };
+        case "empty?":
+        case "isEmpty":
+          return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
+        case "reverse":
+          return {
+            code: `[...${object}].reverse().join("")`,
+            precedence: PRECEDENCE.POSTFIX,
+          };
+        case "first":
+          return { code: `${object}[0]`, precedence: PRECEDENCE.POSTFIX };
+        case "last":
+          return {
+            code: `${object}[${object}.length - 1]`,
+            precedence: PRECEDENCE.POSTFIX,
+          };
+        case "size":
+        case "count":
+        case "length":
+          return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
+      }
+    }
+    // Array zero-argument helpers (also used for dynamic receivers).
+    switch (name) {
+      case "empty?":
+      case "isEmpty":
+        return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
+      case "join":
+        return { code: `${object}.join(",")`, precedence: PRECEDENCE.POSTFIX };
+      case "first":
+        return { code: `${object}[0]`, precedence: PRECEDENCE.POSTFIX };
+      case "last":
+        return {
+          code: `${object}[${object}.length - 1]`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      case "uniq":
+        return { code: `[...new Set(${object})]`, precedence: PRECEDENCE.PRIMARY };
+      case "compact":
+        return {
+          code: `${object}.filter((x) => x != null)`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      case "reverse":
+        return { code: `${object}.slice().reverse()`, precedence: PRECEDENCE.POSTFIX };
+      case "shuffle":
+        return { code: `${this.ensureHelper("shuffle")}(${object})`, precedence: PRECEDENCE.POSTFIX };
+      case "size":
+      case "count":
+      case "length":
+        return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
+      case "alphabeticalsort":
+        return {
+          code: `${object}.slice().sort((a, b) => a.localeCompare(b))`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      default: {
+        const helperKey = SORT_HELPER_KEYS[name];
+        if (helperKey !== undefined) {
+          return {
+            code: `${this.ensureHelper(helperKey)}(${object})`,
+            precedence: PRECEDENCE.POSTFIX,
+          };
+        }
+        return { code: `${object}.${name}()`, precedence: PRECEDENCE.POSTFIX };
+      }
+    }
   }
 
   private emitStatementLines(statements: Statement[], level: number): string[] {
@@ -246,6 +638,10 @@ export class CodeGenerator {
     switch (statement.kind) {
       case "VarDecl":
         return this.emitVarDecl(statement, level);
+      case "JsCode": {
+        const trimmed = statement.code.trim();
+        return trimmed === "" ? "" : `${this.indent(level)}${trimmed}`;
+      }
       case "AmbientDeclaration":
         return "";
       case "ImportDeclaration":
@@ -300,12 +696,56 @@ export class CodeGenerator {
     const keyword = statement.declarationKind === "var" ? "let" : "const";
     const prefix = statement.exported ? "export " : "";
     const parts = statement.bindings.map((binding) => {
+      if (binding.pattern) {
+        const initializer = binding.initializer
+          ? this.emitExpression(binding.initializer, 0, level)
+          : binding.pattern.kind === "ObjectPattern"
+            ? "{}"
+            : "[]";
+        return `${this.emitBindingPattern(binding.pattern, level)} = ${initializer}`;
+      }
       const initializer = binding.initializer
         ? this.emitExpression(binding.initializer, 0, level)
         : this.defaultInitializer(binding);
       return `${binding.name} = ${initializer}`;
     });
     return `${this.indent(level)}${prefix}${keyword} ${parts.join(", ")};`;
+  }
+
+  private emitBindingPattern(pattern: BindingPattern, level: number): string {
+    const withDefault = (body: string, node: BindingPattern): string =>
+      "defaultValue" in node && node.defaultValue
+        ? `${body} = ${this.emitExpression(node.defaultValue, 0, level)}`
+        : body;
+    switch (pattern.kind) {
+      case "NamePattern":
+        return withDefault(pattern.name, pattern);
+      case "RestPattern":
+        return `...${this.emitBindingPattern(pattern.target, level)}`;
+      case "ArrayPattern": {
+        const elements = pattern.elements
+          .map((element) => (element ? this.emitBindingPattern(element, level) : ""))
+          .join(", ");
+        return withDefault(`[${elements}]`, pattern);
+      }
+      case "ObjectPattern": {
+        const properties = pattern.properties
+          .map((property) => {
+            const target = property.target;
+            if (
+              target.kind === "NamePattern" &&
+              !target.defaultValue &&
+              target.name === property.key &&
+              IDENTIFIER_PATTERN.test(property.key)
+            ) {
+              return property.key;
+            }
+            return `${propertyKey(property.key)}: ${this.emitBindingPattern(target, level)}`;
+          })
+          .join(", ");
+        return withDefault(`{ ${properties} }`, pattern);
+      }
+    }
   }
 
   private emitParameterList(params: Parameter[], level: number): string {
@@ -361,12 +801,14 @@ export class CodeGenerator {
     const initializer = field.initializer
       ? this.emitExpression(field.initializer, 0, level)
       : this.defaultFieldInitializer(field);
-    return `${this.indent(level)}${propertyKey(field.name)} = ${initializer};`;
+    const prefix = field.static ? "static " : "";
+    return `${this.indent(level)}${prefix}${propertyKey(field.name)} = ${initializer};`;
   }
 
   private emitMethodDeclaration(method: MethodDeclaration, level: number): string {
     const params = this.emitParameterList(method.params, level);
-    const header = `${this.indent(level)}${propertyKey(method.name)}(${params})`;
+    const prefix = method.static ? "static " : "";
+    const header = `${this.indent(level)}${prefix}${propertyKey(method.name)}(${params})`;
     return `${header}${this.emitBodyAfterHeader(method.body, level)}`;
   }
 
@@ -462,7 +904,13 @@ export class CodeGenerator {
     lines.push(
       `${this.indent(loopLevel)}for (let ${temps.i} = 0; ${temps.i} < ${temps.len}; ${temps.i}++) {`,
     );
-    lines.push(`${this.indent(innerLevel)}const ${statement.variable} = ${temps.i};`);
+    // Ranges iterate by value (`for (i in 1..5)` yields 1, 2, 3, 4, 5);
+    // other iterables iterate by index, matching existing for..in semantics.
+    const variableValue =
+      statement.iterable.kind === "RangeExpression"
+        ? `${temps.arr}[${temps.i}]`
+        : temps.i;
+    lines.push(`${this.indent(innerLevel)}const ${statement.variable} = ${variableValue};`);
     for (const child of statement.body.statements) {
       lines.push(this.emitStatement(child, innerLevel));
     }
@@ -482,6 +930,12 @@ export class CodeGenerator {
   private emitAssignment(statement: AssignmentStatement, level: number): string {
     const target = this.emitExpression(statement.target, 0, level);
     const value = this.emitExpression(statement.value, 0, level);
+    if (
+      statement.operator === "*=" &&
+      this.info.expressionTypes.get(statement.target)?.kind === "string"
+    ) {
+      return `${this.indent(level)}${target} = ${target}.repeat(${value});`;
+    }
     return `${this.indent(level)}${target} ${statement.operator} ${value};`;
   }
 
@@ -535,24 +989,19 @@ export class CodeGenerator {
 
       case "MemberExpression": {
         const memberTarget = this.info.memberTargets.get(expr);
+        if (memberTarget?.kind === "staticThis") {
+          return {
+            code: propertyAccess(memberTarget.className, memberTarget.name),
+            precedence: PRECEDENCE.POSTFIX,
+          };
+        }
         if (memberTarget) {
           const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
-          if (memberTarget.kind === "stringAlias") {
-            switch (memberTarget.name) {
-              case "downcase":
-                return { code: `${object}.toLowerCase()`, precedence: PRECEDENCE.POSTFIX };
-              case "upcase":
-                return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
-              case "empty?":
-                return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
-            }
-          }
-          switch (memberTarget.name) {
-            case "empty?":
-              return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
-            case "join":
-              return { code: `${object}.join(",")`, precedence: PRECEDENCE.POSTFIX };
-          }
+          return this.emitZeroArg(
+            object,
+            memberTarget.name,
+            memberTarget.kind === "stringAlias" ? "string" : "array",
+          );
         }
         if (expr.object.kind === "SuperExpression") {
           return {
@@ -562,7 +1011,9 @@ export class CodeGenerator {
         }
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         return {
-          code: propertyAccess(object, expr.property),
+          code: expr.optional
+            ? optionalPropertyAccess(object, expr.property)
+            : propertyAccess(object, expr.property),
           precedence: PRECEDENCE.POSTFIX,
         };
       }
@@ -571,14 +1022,26 @@ export class CodeGenerator {
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         const index = this.emitExpression(expr.index, 0, level);
         return {
-          code: `${object}[${index}]`,
+          code: expr.optional ? `${object}?.[${index}]` : `${object}[${index}]`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      }
+
+      case "RangeExpression": {
+        const start = this.emitExpression(expr.start, 0, level);
+        const end = this.emitExpression(expr.end, 0, level);
+        return {
+          code: `${this.ensureHelper("range")}(${start}, ${end}, ${expr.inclusive ? "true" : "false"})`,
           precedence: PRECEDENCE.POSTFIX,
         };
       }
 
       case "ArrayLiteral": {
         const elements = expr.elements
-          .map((element) => this.emitExpression(element, 0, level))
+          .map((element) => {
+            const code = this.emitExpression(element, 0, level);
+            return element.kind === "RangeExpression" ? `...${code}` : code;
+          })
           .join(", ");
         return { code: `[${elements}]`, precedence: PRECEDENCE.PRIMARY };
       }
@@ -616,6 +1079,20 @@ export class CodeGenerator {
       }
 
       case "BinaryExpression": {
+        if (
+          expr.operator === "*" &&
+          (this.info.expressionTypes.get(expr.left)?.kind === "string" ||
+            expr.left.kind === "StringLiteral" ||
+            expr.left.kind === "InterpolatedString")
+        ) {
+          const left = this.emitExpression(expr.left, PRECEDENCE.POSTFIX, level);
+          const right = this.emitExpression(
+            expr.right,
+            PRECEDENCE.MULTIPLICATIVE + 1,
+            level,
+          );
+          return { code: `${left}.repeat(${right})`, precedence: PRECEDENCE.POSTFIX };
+        }
         const precedence = BINARY_PRECEDENCE[expr.operator];
         const left = this.emitExpression(expr.left, precedence, level);
         const right = this.emitExpression(expr.right, precedence + 1, level);
@@ -627,8 +1104,8 @@ export class CodeGenerator {
 
       case "ConditionalExpression": {
         const test = this.emitExpression(expr.test, PRECEDENCE.LOGICAL_OR, level);
-        const consequent = this.emitExpression(expr.consequent, 2, level);
-        const alternate = this.emitExpression(expr.alternate, 1, level);
+        const consequent = this.emitExpression(expr.consequent, PRECEDENCE.NULLISH, level);
+        const alternate = this.emitExpression(expr.alternate, PRECEDENCE.CONDITIONAL, level);
         return {
           code: `${test} ? ${consequent} : ${alternate}`,
           precedence: PRECEDENCE.CONDITIONAL,
@@ -721,7 +1198,11 @@ export class CodeGenerator {
         level,
       );
       const method =
-        target.name === "each" ? "forEach" : target.name === "map" ? "map" : "filter";
+        target.name === "each" || target.name === "forEach"
+          ? "forEach"
+          : target.name === "map" || target.name === "collect"
+            ? "map"
+            : "filter";
       return {
         code: `${object}.${method}(${args})`,
         precedence: PRECEDENCE.POSTFIX,
@@ -734,28 +1215,21 @@ export class CodeGenerator {
         PRECEDENCE.POSTFIX,
         level,
       );
-      switch (target.name) {
-        case "downcase":
-          return {
-            code: `${object}.toLowerCase()`,
-            precedence: PRECEDENCE.POSTFIX,
-          };
-        case "upcase":
-          return {
-            code: `${object}.toUpperCase()`,
-            precedence: PRECEDENCE.POSTFIX,
-          };
-        case "include?":
-          return {
-            code: `${object}.includes(${args})`,
-            precedence: PRECEDENCE.POSTFIX,
-          };
-        case "empty?":
-          return {
-            code: `(${object}.length === 0)`,
-            precedence: PRECEDENCE.PRIMARY,
-          };
+      if (target.name === "include?" || target.name === "includes") {
+        return {
+          code: `${object}.includes(${args})`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
       }
+      if (STRING_CALL_ZERO.has(target.name)) {
+        return this.emitZeroArg(object, target.name, "string");
+      }
+      // Native string methods pass through: replace, replaceAll, split,
+      // startsWith, endsWith, substring.
+      return {
+        code: `${object}.${target.name}(${args})`,
+        precedence: PRECEDENCE.POSTFIX,
+      };
     }
 
     if (target?.kind === "arrayAlias" && expr.callee.kind === "MemberExpression") {
@@ -764,30 +1238,32 @@ export class CodeGenerator {
         PRECEDENCE.POSTFIX,
         level,
       );
-      switch (target.name) {
-        case "include?":
-          return {
-            code: `${object}.includes(${args})`,
-            precedence: PRECEDENCE.POSTFIX,
-          };
-        case "join": {
-          const separator = expr.args.length === 0 ? '","' : args;
-          return {
-            code: `${object}.join(${separator})`,
-            precedence: PRECEDENCE.POSTFIX,
-          };
-        }
-        case "empty?":
-          return {
-            code: `(${object}.length === 0)`,
-            precedence: PRECEDENCE.PRIMARY,
-          };
+      if (target.name === "include?" || target.name === "includes") {
+        return {
+          code: `${object}.includes(${args})`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
       }
+      if (target.name === "join") {
+        const separator = expr.args.length === 0 ? '","' : args;
+        return {
+          code: `${object}.join(${separator})`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      }
+      if (ARRAY_CALL_ZERO.has(target.name)) {
+        return this.emitZeroArg(object, target.name, "array");
+      }
+      // Native array methods pass through: push, pop, shift, unshift, slice, concat.
+      return {
+        code: `${object}.${target.name}(${args})`,
+        precedence: PRECEDENCE.POSTFIX,
+      };
     }
 
     const callee = this.emitExpression(expr.callee, PRECEDENCE.POSTFIX, level);
     return {
-      code: `${callee}(${args})`,
+      code: expr.optional ? `${callee}?.(${args})` : `${callee}(${args})`,
       precedence: PRECEDENCE.POSTFIX,
     };
   }

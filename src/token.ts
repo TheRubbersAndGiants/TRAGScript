@@ -35,13 +35,16 @@ export const KEYWORDS = [
   "class",
   "const",
   "continue",
+  "def",
   "default",
   "defer",
   "do",
   "else",
+  "elsif",
   "extends",
   "false",
   "finally",
+  "fn",
   "for",
   "function",
   "if",
@@ -50,6 +53,7 @@ export const KEYWORDS = [
   "interface",
   "internal",
   "is",
+  "jscode",
   "let",
   "native",
   "new",
@@ -85,8 +89,12 @@ export type PunctuatorKind =
   | ";"
   | ","
   | "."
+  | ".."
+  | "..."
   | ":"
   | "?"
+  | "?."
+  | "??"
   | "@"
   | "+"
   | "-"
@@ -155,6 +163,8 @@ export interface Token {
   leadingNewline: boolean;
   numeric?: NumericLiteralInfo;
   string?: StringLiteralInfo;
+  /** Raw JavaScript body for a `jscode { ... }` token (contents inside the braces). */
+  jscode?: string;
 }
 
 export const KEYWORD_SET: ReadonlySet<string> = new Set(KEYWORDS);

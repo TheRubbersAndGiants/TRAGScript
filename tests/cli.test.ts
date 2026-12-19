@@ -133,13 +133,19 @@ describe("tragc CLI", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
     const lines = result.stderr.trim().split("\n");
-    expect(lines).toHaveLength(2);
+    // Each diagnostic keeps its `file:line:column: error:` header first,
+    // followed by the offending source line and a caret pointer.
+    expect(lines).toHaveLength(6);
     expect(lines[0]).toBe(
       `${input}:1:16: error: Cannot assign value of type 'String' to 'a' of type 'int'`,
     );
-    expect(lines[1]).toBe(
+    expect(lines[1]).toBe('const a: int = "x"');
+    expect(lines[2]).toBe("               ^");
+    expect(lines[3]).toBe(
       `${input}:2:17: error: Cannot assign value of type 'int' to 'b' of type 'bool'`,
     );
+    expect(lines[4]).toBe('const b: bool = 1');
+    expect(lines[5]).toBe("                ^");
     expect(existsSync(join(dir, "errors.js"))).toBe(false);
   });
 
@@ -425,7 +431,7 @@ describe("tragc CLI", () => {
       readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("tragscript");
-    expect(pkg.version).toBe("0.2.0");
+    expect(pkg.version).toBe("0.3.0");
     expect(pkg.bin).toEqual({ tragc: "./dist/cli.js" });
     expect(pkg.files).toEqual(["dist", "syntaxes", "editors", "README.md", "LICENSE"]);
     expect((pkg.scripts as Record<string, string>).build).toBe(
@@ -447,14 +453,14 @@ describe("tragc CLI", () => {
 
     const viaBun = spawnSync("bun", [cli, "--version"], { encoding: "utf8" });
     expect(viaBun.status).toBe(0);
-    expect(viaBun.stdout).toBe("tragc 0.2.0\n");
+    expect(viaBun.stdout).toBe("tragc 0.3.0\n");
 
     const nodeAvailable =
       spawnSync("node", ["--version"], { encoding: "utf8" }).status === 0;
     if (nodeAvailable) {
       const viaNode = spawnSync("node", [cli, "--version"], { encoding: "utf8" });
       expect(viaNode.status).toBe(0);
-      expect(viaNode.stdout).toBe("tragc 0.2.0\n");
+      expect(viaNode.stdout).toBe("tragc 0.3.0\n");
 
       const dir = tempDir();
       writeFileSync(join(dir, "app.trag"), 'puts("bundled")\n');

@@ -9,7 +9,7 @@ import {
   type SemanticInfo,
 } from "./checker.ts";
 import { generate } from "./codegen.ts";
-import { CompileError, type Diagnostic } from "./diagnostics.ts";
+import { CompileError, attachSourceLine, type Diagnostic } from "./diagnostics.ts";
 import { tokenize } from "./lexer.ts";
 import { parse } from "./parser.ts";
 
@@ -116,8 +116,30 @@ export function compileModuleGraph(
       });
     }
 
-    const tokens = tokenize(moduleSource!, { file: diagnosticName });
-    const ast = parse(tokens, diagnosticName);
+    const enrichError = (error: unknown): unknown => {
+      if (!(error instanceof CompileError)) return error;
+      return new CompileError(
+        error.diagnostics.map((diagnostic) =>
+          diagnostic.file === diagnosticName
+            ? attachSourceLine(diagnostic, moduleSource!)
+            : diagnostic,
+        ),
+      );
+    };
+    const failHere = (diag: Omit<Diagnostic, "file">): never => {
+      throw new CompileError(
+        attachSourceLine({ ...diag, file: diagnosticName }, moduleSource!),
+      );
+    };
+
+    let tokens;
+    let ast;
+    try {
+      tokens = tokenize(moduleSource!, { file: diagnosticName });
+      ast = parse(tokens, diagnosticName);
+    } catch (error) {
+      throw enrichError(error);
+    }
 
     visiting.push(id);
     const imports = new Map<ImportDeclaration, ModuleInterface>();
@@ -127,7 +149,7 @@ export function compileModuleGraph(
       const location = statement.specifierSpan.start;
 
       if (placeholder) {
-        failAt(diagnosticName, {
+        failHere({
           line: location.line,
           column: location.column,
           message: `Relative module import '${statement.specifier}' requires a source file name`,
@@ -141,7 +163,7 @@ export function compileModuleGraph(
         const chain = [...visiting.slice(cycleStart), targetId]
           .map(displayForCycle)
           .join(" -> ");
-        failAt(diagnosticName, {
+        failHere({
           line: location.line,
           column: location.column,
           message: `Circular import detected: ${chain}`,
@@ -151,7 +173,7 @@ export function compileModuleGraph(
 
       const targetSource = host.readFile(targetId);
       if (targetSource === undefined) {
-        failAt(diagnosticName, {
+        failHere({
           line: location.line,
           column: location.column,
           message: `Cannot resolve module '${statement.specifier}' (looked for '${targetId}')`,
@@ -171,6 +193,8 @@ export function compileModuleGraph(
       info = checked.info;
       exports = checked.exports;
       classes = checked.classes;
+    } catch (error) {
+      throw enrichError(error);
     } finally {
       visiting.pop();
     }

@@ -10,10 +10,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildProject, BuildError } from "./build.ts";
 import { compile } from "./compiler.ts";
-import { CompileError } from "./diagnostics.ts";
+import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir] [--watch]
@@ -219,7 +219,10 @@ export function main(argv: string[], io: CliIo = {}): number {
     result = compile(source, { fileName: input });
   } catch (error) {
     if (error instanceof CompileError) {
-      stderr(`${error.message}\n`);
+      const enriched = error.diagnostics.map((diagnostic) =>
+        diagnostic.file === input ? attachSourceLine(diagnostic, source) : diagnostic,
+      );
+      stderr(`${enriched.map(formatDiagnostic).join("\n")}\n`);
       return 1;
     }
     throw error;

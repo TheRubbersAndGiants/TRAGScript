@@ -11,6 +11,7 @@ npm install -D tragscript
 # or globally
 npm install -g tragscript
 ```
+[TRAGScript extension on the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=SunlitGold.tragscript-language) (`ext install SunlitGold.tragscript-language`), or launch the local wrapper in [`editors/vscode/`](editors/vscode/) with `code --extensionDevelopmentPath=editors/vscode .`.
 
 ## Usage
 
@@ -69,15 +70,19 @@ puts(Greeting.greet("namespace"))
 - **Types:** `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `String`, dynamic `*` (`dynamic`), and `void` (return position only). Browser types (`HTMLElement`, `Event`, `KeyboardEvent`, `MouseEvent`), arrays (`T[]`, `Array<T>`, `Array.<T>`, `[]T`), function types, and structural object types are built in and erased in emitted JavaScript.
 - **Declarations:** `const`, `let` (immutable alias), and `var` (mutable), plus `declare var`, `declare let`, and `declare const` for typed ambient bindings that emit no JavaScript. Top-level declarations can be exported.
 - **Modules:** Relative `.trag` / `.tragscript` imports and exports, cross-file type checking, namespace imports, and standard ES module output.
-- **Browser and standard globals:** `document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `Math`, and `JSON` are pre-registered ambient globals, so `Math.floor(Math.random() * n)` and `JSON.stringify(value)` work without `declare`. `Event`, `KeyboardEvent`, and `MouseEvent` include `target`, `currentTarget`, modifier keys (`ctrlKey`, `metaKey`, `shiftKey`, `altKey`), `clientX`, `clientY` (`double`), `button`, and `which`.
+- **Browser and standard globals:** `document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `Math`, `JSON`, `Array`, `RegExp`, `fetch`, `URL`, `URLSearchParams`, `Date`, `Promise`, `console`, and timer functions are pre-registered ambient globals, so `Math.floor(Math.random() * n)` and `JSON.stringify(value)` work without `declare`. `Event`, `KeyboardEvent`, and `MouseEvent` include `target`, `currentTarget`, modifier keys (`ctrlKey`, `metaKey`, `shiftKey`, `altKey`), `clientX`, `clientY` (`double`), `button`, and `which`.
 - **Functions:** Named functions, first-class arrow functions, and anonymous function expressions with default parameter values and return type inference.
 - **Classes:** Typed fields, methods, constructors (`constructor` or AS4-style `function ClassName`), single inheritance (`extends`, `super`), `this`, DRY constructor parameter properties, `new` or bare class instantiation, and `?`-suffixed member names.
 - **Objects and arrays:** Array and object literals, indexing, member access/mutation, read-only `.length`, structural width subtyping, and collection helpers (`.each`, `.map`, `.select`).
-- **Ruby ergonomics:** String helpers (`.downcase`, `.upcase`, `.include?`, `.empty?`), array helpers (`.include?`, `.empty?`, `.join`), `#{}` string interpolation, and word aliases (`and`, `or`, `not`). String helpers also lower on `dynamic` receivers (`value.downcase` becomes `value.toLowerCase()`, `value.empty?` becomes `value.length === 0`).
-- **Control flow:** `if`/`else`, `else if`, `unless`, postfix `if`/`unless`, `while`, `for..in`, `break`, and `continue`, with optional semicolons.
-- **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`.
+- **TIMTOWTDI ergonomics:** `function`, `fn`, and `def` are interchangeable; `elsif` works alongside `else if`; postfix `if`/`unless` works on assignments and expression statements; `and`/`or`/`not` are word aliases. Zero-arg helpers (`.downcase`, `.upcase`, `.trim`, `.reverse`, `.shuffle`, `.first`, `.last`, `.uniq`, `.compact`, `.empty?`, and all 11 sort helpers) work as either a property or a method call.
+- **DRY features:** Array/object destructuring (`const [a, b] = expr`, `const { x, y: z = d } = expr`), ranges (`1..5` inclusive, `1...5` exclusive) for `for (i in 1..5)` and array range expressions (`[1..5]`), string repetition (`"ha" * 3`), and array helpers `.first`, `.last`, `.uniq`, and `.compact`.
+- **Ruby + JS collection/string helpers:** `.select`/`.filter`, `.each`/`.forEach`, `.map`/`.collect`, `.include?`/`.includes`, `.empty?`/`.isEmpty`, and `.length`/`.size`/`.count`, plus typed string/array methods like `.push`, `.pop`, `.shift`, `.unshift`, `.slice`, `.concat`, `.replace`, `.replaceAll`, `.split`, `.startsWith`, `.endsWith`, `.substring`, `.toLowerCase`, and `.toUpperCase`. String/array helpers also lower on `dynamic` receivers where safe.
+- **Modern JS interop:** Optional chaining (`obj?.prop`, `arr?.[i]`, `fn?.()`), nullish coalescing (`??`), `static` class fields/methods, and the `jscode { ... }` raw-JavaScript escape hatch (brace-depth matched, emitted verbatim).
+- **Sorting & shuffle:** `.shuffle` (Fisher-Yates) and 11 non-mutating sort helpers: `.alphabeticalsort`, `.numericalsort`, `.quicksort`, `.mergesort`, `.heapsort`, `.bubblesort`, `.insertionsort`, `.selectionsort`, `.shellsort`, `.radixsort`, and `.countsort`. Generated `__trag_*` helpers are emitted only when used.
+- **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`. Browser/standard globals like `Array`, `RegExp`, `fetch`, `URL`, `URLSearchParams`, `Date`, `Promise`, `console`, and timer functions are pre-registered.
+- **Diagnostics:** Errors report `file:line:column: error: message` with the offending source line and a `^` caret, plus actionable "did you mean ...?" suggestions and tailored hints for common mistakes.
 
-Not yet implemented: interfaces, access modifiers, getters/setters, static members, generics beyond arrays, exceptions, `defer`, and fixed-width integer runtime semantics.
+Not yet implemented: interfaces, access modifiers, getters/setters, generics beyond arrays, exceptions, `defer`, and fixed-width integer runtime semantics.
 
 ## Syntax highlighting
 

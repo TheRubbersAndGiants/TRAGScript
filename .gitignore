@@ -7,6 +7,7 @@ specs/
 # output
 out/
 *.tgz
+editors/vscode/tragscript-language-0.2.0.vsix
 
 # code coverage
 coverage/

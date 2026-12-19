@@ -2,16 +2,41 @@
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "TRAGScript",
   "scopeName": "source.tragscript",
-  "fileTypes": ["trag", "tragscript"],
+  "fileTypes": [
+    "trag",
+    "tragscript"
+  ],
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#ruby-methods" },
-    { "include": "#keywords" },
-    { "include": "#types" },
-    { "include": "#globals" },
-    { "include": "#numbers" },
-    { "include": "#operators" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#jscode"
+    },
+    {
+      "include": "#ruby-methods"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#globals"
+    },
+    {
+      "include": "#sort-helpers"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    }
   ],
   "repository": {
     "comments": {
@@ -21,25 +46,35 @@
           "begin": "/\\*",
           "end": "\\*/",
           "beginCaptures": {
-            "0": { "name": "punctuation.definition.comment.begin.tragscript" }
+            "0": {
+              "name": "punctuation.definition.comment.begin.tragscript"
+            }
           },
           "endCaptures": {
-            "0": { "name": "punctuation.definition.comment.end.tragscript" }
+            "0": {
+              "name": "punctuation.definition.comment.end.tragscript"
+            }
           }
         },
         {
           "name": "comment.line.double-slash.tragscript",
           "match": "(//)(.*$)",
           "captures": {
-            "1": { "name": "punctuation.definition.comment.tragscript" }
+            "1": {
+              "name": "punctuation.definition.comment.tragscript"
+            }
           }
         }
       ]
     },
     "strings": {
       "patterns": [
-        { "include": "#string-double" },
-        { "include": "#string-single" }
+        {
+          "include": "#string-double"
+        },
+        {
+          "include": "#string-single"
+        }
       ]
     },
     "string-double": {
@@ -51,7 +86,9 @@
           "name": "constant.character.escape.tragscript",
           "match": "\\\\(?:[\\\\\"'nrtbfv0]|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|u[0-9a-fA-F]{4})"
         },
-        { "include": "#interpolation" }
+        {
+          "include": "#interpolation"
+        }
       ]
     },
     "string-single": {
@@ -63,7 +100,9 @@
           "name": "constant.character.escape.tragscript",
           "match": "\\\\(?:[\\\\\"'nrtbfv0]|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|u[0-9a-fA-F]{4})"
         },
-        { "include": "#interpolation" }
+        {
+          "include": "#interpolation"
+        }
       ]
     },
     "interpolation": {
@@ -71,16 +110,28 @@
       "begin": "#\\{",
       "end": "\\}",
       "beginCaptures": {
-        "0": { "name": "punctuation.section.interpolation.begin.tragscript" }
+        "0": {
+          "name": "punctuation.section.interpolation.begin.tragscript"
+        }
       },
       "endCaptures": {
-        "0": { "name": "punctuation.section.interpolation.end.tragscript" }
+        "0": {
+          "name": "punctuation.section.interpolation.end.tragscript"
+        }
       },
       "patterns": [
-        { "include": "#strings" },
-        { "include": "#numbers" },
-        { "include": "#keywords" },
-        { "include": "#operators" },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#operators"
+        },
         {
           "name": "variable.other.tragscript",
           "match": "[A-Za-z_$][A-Za-z0-9_$]*\\??"
@@ -99,7 +150,7 @@
       "patterns": [
         {
           "name": "keyword.other.tragscript",
-          "match": "\\b(?:var|const|let|declare|function|class|extends|super|constructor|new|if|else|unless|while|for|in|return|break|continue|import|export|from|as|and|or|not)\\b"
+          "match": "\\b(?:var|const|let|declare|function|fn|def|class|extends|super|constructor|new|static|if|else|elsif|unless|while|for|in|return|break|continue|import|export|from|as|and|or|not|jscode)\\b"
         }
       ]
     },
@@ -107,7 +158,7 @@
       "patterns": [
         {
           "name": "storage.type.tragscript",
-          "match": "\\b(?:bool|byte|int|uint|long|ulong|float|double|String|void|dynamic|Array|HTMLElement|Event|KeyboardEvent|MouseEvent)\\b"
+          "match": "\\b(?:bool|byte|int|uint|long|ulong|float|double|String|void|dynamic|Array|RegExp|Date|Promise|URL|URLSearchParams|HTMLElement|Event|KeyboardEvent|MouseEvent)\\b"
         }
       ]
     },
@@ -115,7 +166,7 @@
       "patterns": [
         {
           "name": "support.variable.global.tragscript",
-          "match": "\\b(?:document|window|localStorage|sessionStorage|navigator|location|Math|JSON|trace|puts|print)\\b"
+          "match": "\\b(?:document|window|localStorage|sessionStorage|navigator|location|Math|JSON|Array|RegExp|fetch|URL|URLSearchParams|Date|Promise|console|setTimeout|clearTimeout|setInterval|clearInterval|trace|puts|print)\\b"
         }
       ]
     },
@@ -131,7 +182,39 @@
       "patterns": [
         {
           "name": "keyword.operator.tragscript",
-          "match": "(?:===|!==|==|!=|<=|>=|&&|\\|\\||=>|\\+=|-=|\\*=|/=|%=|<<=|>>=|&=|\\^=|\\|=|<<|>>|\\+\\+|--|[+\\-*/%=<>!&|^~?:])"
+          "match": "(?:===|!==|==|!=|<=|>=|&&|\\|\\||\\?\\?|\\?\\.|=>|\\.\\.\\.|\\.\\.|\\+=|-=|\\*=|/=|%=|<<=|>>=|&=|\\^=|\\|=|<<|>>|\\+\\+|--|[+\\-*/%=<>!&|^~?:])"
+        }
+      ]
+    },
+    "jscode": {
+      "name": "meta.embedded.block.js.tragscript",
+      "begin": "\\b(jscode)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.jscode.tragscript"
+        },
+        "2": {
+          "name": "punctuation.section.block.begin.tragscript"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.tragscript"
+        }
+      },
+      "contentName": "source.js.embedded.tragscript",
+      "patterns": [
+        {
+          "include": "source.js"
+        }
+      ]
+    },
+    "sort-helpers": {
+      "patterns": [
+        {
+          "name": "support.function.sort.tragscript",
+          "match": "\\b(?:alphabeticalsort|numericalsort|quicksort|mergesort|heapsort|bubblesort|insertionsort|selectionsort|shellsort|radixsort|countsort|shuffle|uniq|compact|first|last)\\b"
         }
       ]
     }

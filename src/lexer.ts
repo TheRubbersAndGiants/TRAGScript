@@ -20,8 +20,12 @@ const PUNCTUATORS: PunctuatorKind[] = (
     "]",
     ";",
     ",",
+    "...",
+    "..",
     ".",
     ":",
+    "?.",
+    "??",
     "?",
     "@",
     "+",
@@ -277,6 +281,10 @@ export class Lexer {
       this.advance();
     }
     const lexeme = this.source.slice(startIndex, this.index);
+    if (lexeme === "jscode") {
+      const jsToken = this.tryScanJsCodeBlock(start, sawNewline, startIndex);
+      if (jsToken) return jsToken;
+    }
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme)
       ? WORD_OPERATOR_ALIASES[lexeme]
       : undefined;
@@ -289,6 +297,114 @@ export class Lexer {
       span: { start, end: this.location() },
       leadingNewline: sawNewline,
     };
+  }
+
+  /**
+   * When `jscode` is followed by `{`, consumes a raw JavaScript block using
+   * brace-depth matching that ignores braces inside strings, template
+   * literals, and comments. Returns null (restoring lexer state) when the
+   * next non-trivia character is not `{`.
+   */
+  private tryScanJsCodeBlock(
+    start: SourceLocation,
+    sawNewline: boolean,
+    startIndex: number,
+  ): Token | null {
+    const saved = {
+      index: this.index,
+      offset: this.offset,
+      line: this.line,
+      column: this.column,
+      lastWasCR: this.lastWasCR,
+    };
+    this.skipTrivia();
+    if (this.peek() !== "{") {
+      this.index = saved.index;
+      this.offset = saved.offset;
+      this.line = saved.line;
+      this.column = saved.column;
+      this.lastWasCR = saved.lastWasCR;
+      return null;
+    }
+    this.advance(); // opening {
+    const bodyStartIndex = this.index;
+    let depth = 1;
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === '"' || ch === "'") {
+        this.skipJsQuoted(ch, start);
+        continue;
+      }
+      if (ch === "`") {
+        this.skipJsQuoted("`", start);
+        continue;
+      }
+      if (ch === "/" && this.peek(1) === "/") {
+        this.advance();
+        this.advance();
+        while (!this.atEnd() && !isLineTerminator(this.peek())) this.advance();
+        continue;
+      }
+      if (ch === "/" && this.peek(1) === "*") {
+        const commentStart = this.location();
+        this.advance();
+        this.advance();
+        let closed = false;
+        while (!this.atEnd()) {
+          if (this.peek() === "*" && this.peek(1) === "/") {
+            this.advance();
+            this.advance();
+            closed = true;
+            break;
+          }
+          this.advance();
+        }
+        if (!closed) this.fail(commentStart, "Unterminated block comment");
+        continue;
+      }
+      if (ch === "{") {
+        depth++;
+        this.advance();
+        continue;
+      }
+      if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          const code = this.source.slice(bodyStartIndex, this.index);
+          this.advance();
+          return {
+            kind: "jscode",
+            lexeme: this.source.slice(startIndex, this.index),
+            span: { start, end: this.location() },
+            leadingNewline: sawNewline,
+            jscode: code,
+          };
+        }
+        this.advance();
+        continue;
+      }
+      this.advance();
+    }
+    this.fail(start, "Unterminated jscode block");
+  }
+
+  /** Skips a quoted string/template inside a jscode block, honoring escapes. */
+  private skipJsQuoted(quote: string, blockStart: SourceLocation): void {
+    this.advance(); // opening quote
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === "\\") {
+        this.advance();
+        if (!this.atEnd()) this.advance();
+        continue;
+      }
+      if (ch === quote) {
+        this.advance();
+        return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated jscode block");
   }
 
   private scanNumber(start: SourceLocation, sawNewline: boolean): Token {
@@ -314,7 +430,9 @@ export class Lexer {
         while (isDigit(this.peek())) this.advance();
       } else {
         while (isDigit(this.peek())) this.advance();
-        if (this.peek() === ".") {
+        // A "." followed by another "." starts a range (`1..5`, `1...5`),
+        // so it must not be consumed as a decimal point.
+        if (this.peek() === "." && this.peek(1) !== ".") {
           isFloat = true;
           this.advance();
           while (isDigit(this.peek())) this.advance();

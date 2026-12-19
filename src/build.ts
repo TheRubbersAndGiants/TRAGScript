@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { compile } from "./compiler.ts";
-import { CompileError } from "./diagnostics.ts";
+import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
 export interface TragConfig {
@@ -292,12 +292,19 @@ export function buildProject(options: {
 
   for (const filePath of files) {
     let code: string;
+    let sourceForFile = "";
     try {
-      code = compile(readFileSync(filePath, "utf8"), { fileName: filePath }).code;
+      sourceForFile = readFileSync(filePath, "utf8");
+      code = compile(sourceForFile, { fileName: filePath }).code;
     } catch (error) {
       failed.push(filePath);
       if (error instanceof CompileError) {
-        addDiagnostic(error.message);
+        const enriched = error.diagnostics.map((diagnostic) =>
+          diagnostic.file === filePath
+            ? attachSourceLine(diagnostic, sourceForFile)
+            : diagnostic,
+        );
+        addDiagnostic(enriched.map(formatDiagnostic).join("\n"));
       } else {
         addDiagnostic(
           `tragc: cannot compile '${filePath}': ${messageOf(error)}`,

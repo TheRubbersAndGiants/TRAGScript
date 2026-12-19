@@ -27,10 +27,74 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 
 // src/diagnostics.ts
-function formatDiagnostic(diagnostic) {
-  return `${diagnostic.file}:${diagnostic.line}:${diagnostic.column}: error: ${diagnostic.message}`;
+function levenshtein(a, b) {
+  if (a === b)
+    return 0;
+  if (a.length === 0)
+    return b.length;
+  if (b.length === 0)
+    return a.length;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let current = new Array(b.length + 1);
+  for (let i = 1;i <= a.length; i++) {
+    current[0] = i;
+    for (let j = 1;j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + cost);
+    }
+    [previous, current] = [current, previous];
+  }
+  return previous[b.length];
 }
-
+function findClosestMatch(name, candidates) {
+  let best;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    if (candidate === name)
+      continue;
+    let distance;
+    if (candidate.toLowerCase() === name.toLowerCase()) {
+      distance = 0;
+    } else if (candidate.toLowerCase().startsWith(name.toLowerCase()) || name.toLowerCase().startsWith(candidate.toLowerCase())) {
+      distance = Math.abs(candidate.length - name.length);
+    } else {
+      distance = levenshtein(name, candidate);
+    }
+    const maxLen = Math.max(name.length, candidate.length);
+    const threshold = maxLen <= 5 ? 2 : Math.max(2, Math.floor(maxLen / 3));
+    if (distance <= threshold && distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+      if (bestDistance === 0)
+        break;
+    }
+  }
+  return best;
+}
+function suggestionSuffix(name, candidates) {
+  const suggestion = findClosestMatch(name, candidates);
+  return suggestion === undefined ? "" : `; did you mean '${suggestion}'?`;
+}
+function formatDiagnostic(diagnostic) {
+  const header = `${diagnostic.file}:${diagnostic.line}:${diagnostic.column}: error: ${diagnostic.message}`;
+  if (diagnostic.sourceLine === undefined)
+    return header;
+  const sourceLine = diagnostic.sourceLine.replace(/\r$/, "");
+  const caretOffset = Math.max(0, diagnostic.column - 1);
+  const prefix = sourceLine.slice(0, caretOffset).replace(/[^\t]/g, " ");
+  return `${header}
+${sourceLine}
+${prefix}^`;
+}
+function attachSourceLine(diagnostic, source) {
+  if (diagnostic.sourceLine !== undefined)
+    return diagnostic;
+  const lines = source.split(/\r\n|\n|\r/);
+  const line = lines[diagnostic.line - 1];
+  if (line === undefined)
+    return diagnostic;
+  return { ...diagnostic, sourceLine: line };
+}
 class CompileError extends Error {
   diagnostics;
   constructor(diagnostics) {
@@ -346,6 +410,20 @@ function isAssignable(source, target, literal) {
 }
 
 // src/checker.ts
+var SORT_NAMES = [
+  "alphabeticalsort",
+  "numericalsort",
+  "quicksort",
+  "mergesort",
+  "heapsort",
+  "bubblesort",
+  "insertionsort",
+  "selectionsort",
+  "shellsort",
+  "radixsort",
+  "countsort"
+];
+var NUMERIC_SORT_NAMES = SORT_NAMES.filter((name) => name !== "alphabeticalsort");
 var BROWSER_GLOBAL_NAMES = [
   "document",
   "window",
@@ -358,7 +436,19 @@ var BROWSER_GLOBAL_NAMES = [
   "HTMLElement",
   "Event",
   "KeyboardEvent",
-  "MouseEvent"
+  "MouseEvent",
+  "Array",
+  "RegExp",
+  "fetch",
+  "URL",
+  "URLSearchParams",
+  "Date",
+  "Promise",
+  "console",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval"
 ];
 function browserEventFields() {
   return new Map([
@@ -401,17 +491,104 @@ function browserTypeForName(name) {
         ["style", DYNAMIC],
         ["classList", DYNAMIC]
       ]));
+    case "Array":
+      return arrayType(DYNAMIC);
+    case "RegExp":
+    case "URL":
+    case "URLSearchParams":
+    case "Date":
+    case "Promise":
+      return DYNAMIC;
     default:
       return;
   }
 }
+var STRING_METHOD_NAMES = [
+  "downcase",
+  "upcase",
+  "include?",
+  "includes",
+  "empty?",
+  "isEmpty",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "replace",
+  "replaceAll",
+  "split",
+  "startsWith",
+  "endsWith",
+  "substring",
+  "reverse",
+  "first",
+  "last",
+  "size",
+  "count",
+  "length"
+];
+var ARRAY_METHOD_NAMES = [
+  "include?",
+  "includes",
+  "empty?",
+  "isEmpty",
+  "join",
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "slice",
+  "concat",
+  "first",
+  "last",
+  "uniq",
+  "compact",
+  "reverse",
+  "shuffle",
+  "size",
+  "count",
+  "length",
+  ...SORT_NAMES
+];
+var STRING_ZERO_ARG_NAMES = new Set([
+  "downcase",
+  "upcase",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "empty?",
+  "isEmpty",
+  "reverse",
+  "first",
+  "last",
+  "size",
+  "count"
+]);
+var ARRAY_ZERO_ARG_NAMES = new Set([
+  "empty?",
+  "isEmpty",
+  "first",
+  "last",
+  "uniq",
+  "compact",
+  "reverse",
+  "shuffle",
+  "size",
+  "count",
+  ...SORT_NAMES
+]);
 function isStringAliasName(name) {
-  return name === "downcase" || name === "upcase" || name === "include?" || name === "empty?";
+  return STRING_METHOD_NAMES.includes(name);
 }
 function isArrayAliasName(name) {
-  return name === "include?" || name === "empty?" || name === "join";
+  return ARRAY_METHOD_NAMES.includes(name);
 }
-
+function isSortName(name) {
+  return SORT_NAMES.includes(name);
+}
 class Scope {
   parent;
   symbols = new Map;
@@ -430,6 +607,16 @@ class Scope {
   }
   hasCurrent(name) {
     return this.symbols.has(name);
+  }
+  allNames() {
+    const names = [];
+    let scope = this;
+    while (scope) {
+      for (const name of scope.symbols.keys())
+        names.push(name);
+      scope = scope.parent;
+    }
+    return names;
   }
   define(symbol) {
     this.symbols.set(symbol.name, symbol);
@@ -498,7 +685,10 @@ function isIntegerPrimitiveName(type, names) {
   return type.kind === "primitive" && names.includes(type.name);
 }
 function isArrayHelperName(name) {
-  return name === "each" || name === "map" || name === "select";
+  return name === "each" || name === "forEach" || name === "map" || name === "collect" || name === "select" || name === "filter";
+}
+function paramNamesOf(params) {
+  return params.map((param) => param.name);
 }
 function expressionLabel(expr) {
   switch (expr.kind) {
@@ -591,7 +781,8 @@ class TypeChecker {
             name: statement.name,
             params: symbol.params,
             minArgs: symbol.minArgs,
-            returnType: symbol.returnType
+            returnType: symbol.returnType,
+            paramNames: paramNamesOf(statement.params)
           });
         }
       } else if (statement.kind === "ClassDeclaration") {
@@ -632,7 +823,7 @@ class TypeChecker {
         }
         const exported = moduleExports.get(binding.imported);
         if (!exported) {
-          this.addError(binding.span.start, `Module '${statement.specifier}' does not export '${binding.imported}'`);
+          this.addError(binding.span.start, `Module '${statement.specifier}' does not export '${binding.imported}'${suggestionSuffix(binding.imported, moduleExports.keys())}`);
           continue;
         }
         if (exported.kind === "variable") {
@@ -649,6 +840,7 @@ class TypeChecker {
             name: binding.local,
             params: exported.params,
             minArgs: exported.minArgs,
+            paramNames: exported.paramNames,
             returnType: exported.returnType
           });
         } else {
@@ -724,6 +916,8 @@ class TypeChecker {
         instanceType: instanceType(name, undefined, id),
         fields: new Map,
         methods: new Map,
+        staticFields: new Map,
+        staticMethods: new Map,
         analyzed: false,
         analyzing: false
       };
@@ -740,7 +934,7 @@ class TypeChecker {
       const location = info.declaration.superClassSpan?.start ?? info.declaration.span.start;
       const base = this.classByBindingName.get(superName);
       if (!base) {
-        this.addError(location, `Unknown superclass '${superName}'`);
+        this.addError(location, `Unknown superclass '${superName}'${suggestionSuffix(superName, this.classByBindingName.keys())}`);
         continue;
       }
       if (base === info) {
@@ -841,11 +1035,13 @@ class TypeChecker {
     for (const member of info.declaration.members) {
       switch (member.kind) {
         case "FieldDeclaration": {
-          if (info.fields.has(member.name)) {
+          const fieldMap = member.static ? info.staticFields : info.fields;
+          const methodMap = member.static ? info.staticMethods : info.methods;
+          if (fieldMap.has(member.name)) {
             this.addError(member.span.start, `Duplicate field '${member.name}' in class '${info.name}'`);
             break;
           }
-          if (info.methods.has(member.name)) {
+          if (methodMap.has(member.name)) {
             this.addError(member.span.start, `Class '${info.name}' already has a method named '${member.name}'`);
           }
           let type;
@@ -860,7 +1056,7 @@ class TypeChecker {
           if (member.declarationKind === "const" && !member.initializer) {
             this.addError(member.span.start, `Immutable field '${info.name}.${member.name}' requires an initializer or constructor parameter property`);
           }
-          info.fields.set(member.name, {
+          fieldMap.set(member.name, {
             name: member.name,
             type,
             mutable: member.declarationKind === "var",
@@ -870,11 +1066,13 @@ class TypeChecker {
           break;
         }
         case "MethodDeclaration": {
-          if (info.methods.has(member.name)) {
+          const methodMap = member.static ? info.staticMethods : info.methods;
+          const fieldMap = member.static ? info.staticFields : info.fields;
+          if (methodMap.has(member.name)) {
             this.addError(member.span.start, `Duplicate method '${member.name}' in class '${info.name}'`);
             break;
           }
-          if (info.fields.has(member.name)) {
+          if (fieldMap.has(member.name)) {
             this.addError(member.span.start, `Class '${info.name}' already has a field named '${member.name}'`);
           }
           const params = this.prepareParameterTypes(member.params);
@@ -882,12 +1080,13 @@ class TypeChecker {
           if (member.returnType) {
             returnType = this.resolveTypeNode(member.returnType, "return");
           }
-          info.methods.set(member.name, {
+          methodMap.set(member.name, {
             name: member.name,
             signature: {
               params,
               minArgs: this.minArgsOf(member.params),
-              returnType
+              returnType,
+              paramNames: paramNamesOf(member.params)
             },
             declaration: member,
             owner: info
@@ -910,7 +1109,8 @@ class TypeChecker {
             signature: {
               params,
               minArgs: this.minArgsOf(member.params),
-              returnType: VOID
+              returnType: VOID,
+              paramNames: paramNamesOf(member.params)
             },
             declaration: member,
             owner: info
@@ -992,13 +1192,13 @@ class TypeChecker {
     info.analyzed = true;
   }
   checkFieldMember(info, member, scope) {
-    const field = info.fields.get(member.name);
+    const field = info.fields.get(member.name) ?? info.staticFields.get(member.name);
     if (!field || field.declaration !== member) {
       if (member.initializer)
         this.checkValueExpression(member.initializer, scope);
       return;
     }
-    this.thisStack.push({ classInfo: info, kind: "field" });
+    this.thisStack.push({ classInfo: info, kind: "field", isStatic: member.static });
     if (member.initializer) {
       if (member.typeAnnotation) {
         const valueType = this.checkValueExpression(member.initializer, scope, field.type);
@@ -1022,7 +1222,8 @@ class TypeChecker {
     info.constructorInfo.signature = {
       params: paramResult.types,
       minArgs: paramResult.minArgs,
-      returnType: VOID
+      returnType: VOID,
+      paramNames: paramNamesOf(member.params)
     };
     for (let i = 0;i < member.params.length; i++) {
       const param = member.params[i];
@@ -1067,7 +1268,7 @@ class TypeChecker {
     this.loopDepth = savedLoopDepth;
   }
   checkMethodMember(info, member, scope) {
-    const method = info.methods.get(member.name);
+    const method = info.methods.get(member.name) ?? info.staticMethods.get(member.name);
     if (!method || method.declaration !== member)
       return;
     const paramResult = this.checkParameters(member.params, scope);
@@ -1086,7 +1287,7 @@ class TypeChecker {
     };
     const savedLoopDepth = this.loopDepth;
     this.loopDepth = 0;
-    this.thisStack.push({ classInfo: info, kind: "method" });
+    this.thisStack.push({ classInfo: info, kind: "method", isStatic: member.static });
     this.functionStack.push(context);
     this.checkBlockContents(member.body, paramResult.scope);
     this.functionStack.pop();
@@ -1096,10 +1297,11 @@ class TypeChecker {
     method.signature = {
       params: paramResult.types,
       minArgs: paramResult.minArgs,
-      returnType: finalReturnType
+      returnType: finalReturnType,
+      paramNames: paramNamesOf(member.params)
     };
     if (info.base) {
-      const baseMethod = this.findMethod(info.base, member.name);
+      const baseMethod = member.static ? this.findStaticMethod(info.base, member.name) : this.findMethod(info.base, member.name);
       if (baseMethod) {
         const subType = functionType(method.signature.params, method.signature.returnType, method.signature.minArgs);
         const baseType = functionType(baseMethod.signature.params, baseMethod.signature.returnType, baseMethod.signature.minArgs);
@@ -1128,6 +1330,82 @@ class TypeChecker {
       current = current.base;
     }
     return;
+  }
+  findStaticField(info, name) {
+    let current = info;
+    while (current) {
+      const field = current.staticFields.get(name);
+      if (field)
+        return field;
+      current = current.base;
+    }
+    return;
+  }
+  findStaticMethod(info, name) {
+    let current = info;
+    while (current) {
+      const method = current.staticMethods.get(name);
+      if (method)
+        return method;
+      current = current.base;
+    }
+    return;
+  }
+  instanceMemberNames(info) {
+    const names = [];
+    let current = info;
+    while (current) {
+      names.push(...current.fields.keys(), ...current.methods.keys());
+      current = current.base;
+    }
+    return names;
+  }
+  staticMemberNames(info) {
+    const names = [];
+    let current = info;
+    while (current) {
+      names.push(...current.staticFields.keys(), ...current.staticMethods.keys());
+      current = current.base;
+    }
+    return names;
+  }
+  typeCandidateNames() {
+    return [
+      ...Object.keys(NAMED_TYPES),
+      "String",
+      "dynamic",
+      "void",
+      "Array",
+      "RegExp",
+      "Date",
+      "Promise",
+      "URL",
+      "URLSearchParams",
+      "HTMLElement",
+      "Event",
+      "KeyboardEvent",
+      "MouseEvent",
+      ...this.classByBindingName.keys()
+    ];
+  }
+  validateSortReceiver(receiver, name, span) {
+    const element = receiver.element;
+    if (name === "alphabeticalsort") {
+      if (element.kind === "string" || element.kind === "dynamic" || element.kind === "error") {
+        return true;
+      }
+      this.addError(span.start, `Sort method '.alphabeticalsort' requires a 'String' array element type, but got '${typeToString(receiver)}'; did you mean '.numericalsort'?`);
+      return false;
+    }
+    if (element.kind === "string") {
+      this.addError(span.start, `Sort method '.${name}' cannot be used on 'String[]'; use '.alphabeticalsort' for string arrays`);
+      return false;
+    }
+    if (element.kind === "dynamic" || element.kind === "error" || element.kind === "primitive" && isNumeric(element)) {
+      return true;
+    }
+    this.addError(span.start, `Sort method '.${name}' requires a numeric array element type, but got '${typeToString(receiver)}'`);
+    return false;
   }
   constructorSignature(info) {
     if (info.constructorInfo)
@@ -1180,7 +1458,7 @@ class TypeChecker {
         const browserType = browserTypeForName(node.name);
         if (browserType)
           return browserType;
-        this.addError(node.span.start, `Unknown type '${node.name}'`);
+        this.addError(node.span.start, `Unknown type '${node.name}'${suggestionSuffix(node.name, this.typeCandidateNames())}`);
         return ERROR_TYPE;
       }
     }
@@ -1189,6 +1467,8 @@ class TypeChecker {
     switch (statement.kind) {
       case "VarDecl":
         this.checkVarDecl(statement, scope);
+        break;
+      case "JsCode":
         break;
       case "AmbientDeclaration":
         this.checkAmbientDeclaration(statement, scope);
@@ -1315,6 +1595,10 @@ class TypeChecker {
         bindingType = DYNAMIC;
       }
       this.info.bindingTypes.set(binding, bindingType);
+      if (binding.pattern) {
+        this.checkBindingPattern(binding.pattern, bindingType, scope, statement.declarationKind);
+        continue;
+      }
       if (scope.hasCurrent(binding.name)) {
         this.addError(binding.span.start, `Cannot redeclare '${binding.name}' in the same scope`);
         continue;
@@ -1327,6 +1611,128 @@ class TypeChecker {
         immutableReason: statement.declarationKind === "const" ? "const" : undefined
       });
     }
+  }
+  checkBindingPattern(pattern, sourceType, scope, declarationKind) {
+    const mutable = declarationKind === "var";
+    const define = (name, type, span) => {
+      if (scope.hasCurrent(name)) {
+        this.addError(span.start, `Cannot redeclare '${name}' in the same scope`);
+        return;
+      }
+      scope.define({
+        kind: "variable",
+        name,
+        type,
+        mutable,
+        immutableReason: mutable ? undefined : "const"
+      });
+    };
+    const checkDefault = (patternNode) => {
+      if (!("defaultValue" in patternNode) || !patternNode.defaultValue)
+        return;
+      const expected = sourceType.kind === "error" ? undefined : sourceType;
+      const defaultType = this.checkValueExpression(patternNode.defaultValue, scope, expected);
+      if (defaultType.kind !== "error" && sourceType.kind !== "error" && sourceType.kind !== "dynamic" && !isAssignable(defaultType, sourceType, numericLiteralOf(patternNode.defaultValue))) {
+        this.addError(patternNode.defaultValue.span.start, `Default value of type '${typeToString(defaultType)}' is not assignable to destructured type '${typeToString(sourceType)}'`);
+      }
+    };
+    const bind = (node, type) => {
+      switch (node.kind) {
+        case "NamePattern": {
+          define(node.name, type, node.span);
+          return;
+        }
+        case "RestPattern": {
+          bind(node.target, type);
+          return;
+        }
+        case "ArrayPattern": {
+          let elementType;
+          if (type.kind === "array") {
+            elementType = type.element;
+          } else if (type.kind === "dynamic") {
+            elementType = DYNAMIC;
+          } else if (type.kind === "error") {
+            elementType = ERROR_TYPE;
+          } else {
+            this.addError(node.span.start, `Cannot destructure value of type '${typeToString(type)}' as an array pattern`);
+            elementType = ERROR_TYPE;
+          }
+          for (const element of node.elements) {
+            if (!element)
+              continue;
+            if (element.kind === "RestPattern") {
+              if ("defaultValue" in element) {}
+              bind(element.target, arrayType(elementType));
+            } else {
+              if ("defaultValue" in element && element.defaultValue) {
+                const savedType = type;
+                const defaultType = this.checkValueExpression(element.defaultValue, scope, elementType.kind === "array" ? elementType : undefined);
+                if (defaultType.kind !== "error" && elementType.kind !== "error" && elementType.kind !== "dynamic" && !(element.kind === "ArrayPattern" || element.kind === "ObjectPattern") && !isAssignable(defaultType, elementType, numericLiteralOf(element.defaultValue))) {
+                  this.addError(element.defaultValue.span.start, `Default value of type '${typeToString(defaultType)}' is not assignable to destructured type '${typeToString(elementType)}'`);
+                }
+              }
+              bind(element, elementType);
+            }
+          }
+          return;
+        }
+        case "ObjectPattern": {
+          for (const property of node.properties) {
+            let propertyType;
+            if (type.kind === "object") {
+              const fieldType = type.fields.get(property.key);
+              const hasDefault = "defaultValue" in property.target && property.target.defaultValue;
+              if (!fieldType && hasDefault) {
+                propertyType = DYNAMIC;
+              } else if (!fieldType) {
+                this.addError(property.span.start, `Property '${property.key}' does not exist on type '${typeToString(type)}'${suggestionSuffix(property.key, type.fields.keys())}`);
+                propertyType = ERROR_TYPE;
+              } else {
+                propertyType = fieldType;
+              }
+            } else if (type.kind === "dynamic") {
+              propertyType = DYNAMIC;
+            } else if (type.kind === "error") {
+              propertyType = ERROR_TYPE;
+            } else if (type.kind === "instance") {
+              const info = this.classes.get(type.id);
+              const field = info ? this.findField(info, property.key) : undefined;
+              const hasDefault = "defaultValue" in property.target && property.target.defaultValue;
+              if (!field && hasDefault) {
+                propertyType = DYNAMIC;
+              } else if (!field) {
+                this.addError(property.span.start, `Class '${type.name}' has no member '${property.key}'${suggestionSuffix(property.key, info ? this.instanceMemberNames(info) : [])}`);
+                propertyType = ERROR_TYPE;
+              } else {
+                propertyType = field.type;
+              }
+            } else if (type.kind === "array" || type.kind === "string") {
+              if (property.key === "length") {
+                propertyType = INT;
+              } else {
+                this.addError(property.span.start, `Property '${property.key}' does not exist on type '${typeToString(type)}'`);
+                propertyType = ERROR_TYPE;
+              }
+            } else {
+              this.addError(node.span.start, `Cannot destructure value of type '${typeToString(type)}' as an object pattern`);
+              bind(property.target, ERROR_TYPE);
+              continue;
+            }
+            const target = property.target;
+            if ("defaultValue" in target && target.defaultValue) {
+              const defaultType = this.checkValueExpression(target.defaultValue, scope);
+              if (defaultType.kind !== "error" && propertyType.kind !== "error" && propertyType.kind !== "dynamic" && target.kind === "NamePattern" && !isAssignable(defaultType, propertyType, numericLiteralOf(target.defaultValue))) {
+                this.addError(target.defaultValue.span.start, `Default value of type '${typeToString(defaultType)}' is not assignable to destructured type '${typeToString(propertyType)}'`);
+              }
+            }
+            bind(target, propertyType);
+          }
+          return;
+        }
+      }
+    };
+    bind(pattern, sourceType);
   }
   checkParameters(params, outerScope, contextualTypes) {
     const scope = new Scope(outerScope);
@@ -1392,6 +1798,7 @@ class TypeChecker {
       name: declaration.name,
       params: paramResult.types,
       minArgs: paramResult.minArgs,
+      paramNames: paramNamesOf(declaration.params),
       returnType: explicitReturnType,
       declaration
     };
@@ -1570,10 +1977,16 @@ class TypeChecker {
     const minArgs = signature.minArgs;
     const maxArgs = signature.params.length;
     if (args.length < minArgs || args.length > maxArgs) {
+      const detail = signature.params.length === 0 ? " (parameters: none)" : ` (parameters: ${signature.params.map((paramType, i) => {
+        const paramName = signature.paramNames?.[i];
+        const label = paramName ? `${paramName}: ` : "";
+        const optional = i >= minArgs ? "?" : "";
+        return `${label}${typeToString(paramType)}${optional}`;
+      }).join(", ")})`;
       if (minArgs === maxArgs) {
-        this.addError(span.start, `${display} expects ${maxArgs} argument(s), but got ${args.length}`);
+        this.addError(span.start, `${display} expects ${maxArgs} argument(s), but got ${args.length}${detail}`);
       } else {
-        this.addError(span.start, `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}`);
+        this.addError(span.start, `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}${detail}`);
       }
     }
     const compared = Math.min(argTypes.length, signature.params.length);
@@ -1653,12 +2066,34 @@ class TypeChecker {
     const method = this.findMethod(base, callee.property);
     if (!method) {
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(callee.propertySpan.start, `Base class '${base.name}' has no method '${callee.property}'`);
+      this.addError(callee.propertySpan.start, `Base class '${base.name}' has no method '${callee.property}'${suggestionSuffix(callee.property, this.instanceMemberNames(base))}`);
       return ERROR_TYPE;
     }
     const functionValue = functionType(method.signature.params, method.signature.returnType, method.signature.minArgs);
     this.info.expressionTypes.set(callee, functionValue);
     return this.checkCallArguments(method.signature, expr.args, scope, `Method '${base.name}.${callee.property}'`, `'${base.name}.${callee.property}'`, expr.span);
+  }
+  checkStaticClassMemberCall(info, callee, expr, scope) {
+    const staticMethod = this.findStaticMethod(info, callee.property);
+    if (staticMethod) {
+      this.info.expressionTypes.set(callee, functionType(staticMethod.signature.params, staticMethod.signature.returnType, staticMethod.signature.minArgs));
+      return this.checkCallArguments(staticMethod.signature, expr.args, scope, `Method '${info.name}.${callee.property}'`, `'${info.name}.${callee.property}'`, expr.span);
+    }
+    const staticField = this.findStaticField(info, callee.property);
+    if (staticField) {
+      this.info.expressionTypes.set(callee, functionType([], staticField.type, 0));
+      return this.checkMemberValueCall(staticField.type, expr, scope, `${info.name}.${callee.property}`, callee.propertySpan);
+    }
+    this.checkUntypedArguments(expr.args, scope);
+    if (this.findField(info, callee.property) || this.findMethod(info, callee.property)) {
+      this.addError(callee.propertySpan.start, `Instance member '${callee.property}' of class '${info.name}' cannot be accessed via the class; declare it 'static' or create an instance`);
+    } else {
+      this.addError(callee.propertySpan.start, `Class '${info.name}' has no static method '${callee.property}'${suggestionSuffix(callee.property, [
+        ...this.staticMemberNames(info),
+        ...this.instanceMemberNames(info)
+      ])}`);
+    }
+    return ERROR_TYPE;
   }
   checkMemberCall(expr, callee, scope) {
     if (callee.object.kind === "SuperExpression") {
@@ -1668,6 +2103,9 @@ class TypeChecker {
       const objectSymbol = scope.lookup(callee.object.name);
       if (objectSymbol?.kind === "namespace") {
         return this.checkNamespaceMemberCall(objectSymbol, callee, expr, scope);
+      }
+      if (objectSymbol?.kind === "class") {
+        return this.checkStaticClassMemberCall(objectSymbol.info, callee, expr, scope);
       }
     }
     const receiverType = this.checkValueExpression(callee.object, scope);
@@ -1680,7 +2118,7 @@ class TypeChecker {
         return this.checkStringAliasCall(callee.property, expr, scope);
       }
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(callee.propertySpan.start, `Type 'String' has no method '${callee.property}'`);
+      this.addError(callee.propertySpan.start, `Type 'String' has no method '${callee.property}'${suggestionSuffix(callee.property, STRING_METHOD_NAMES)}`);
       return ERROR_TYPE;
     }
     if (receiverType.kind === "array") {
@@ -1691,7 +2129,7 @@ class TypeChecker {
         return this.checkArrayAliasCall(receiverType, callee.property, expr, scope);
       }
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(callee.propertySpan.start, `Array has no method '${callee.property}'`);
+      this.addError(callee.propertySpan.start, `Array has no method '${callee.property}'${suggestionSuffix(callee.property, [...ARRAY_METHOD_NAMES, ...Object.values({ each: "each", forEach: "forEach", map: "map", collect: "collect", select: "select", filter: "filter" })])}`);
       return ERROR_TYPE;
     }
     if (receiverType.kind === "instance") {
@@ -1710,15 +2148,37 @@ class TypeChecker {
         this.info.expressionTypes.set(callee, functionType(method.signature.params, method.signature.returnType, method.signature.minArgs));
         return this.checkCallArguments(method.signature, expr.args, scope, `Method '${receiverType.name}.${callee.property}'`, `'${receiverType.name}.${callee.property}'`, expr.span);
       }
+      if (callee.object.kind === "ThisExpression") {
+        const staticMethod = this.findStaticMethod(info, callee.property);
+        if (staticMethod) {
+          this.info.memberTargets.set(callee, {
+            kind: "staticThis",
+            className: receiverType.name,
+            name: callee.property
+          });
+          this.info.expressionTypes.set(callee, functionType(staticMethod.signature.params, staticMethod.signature.returnType, staticMethod.signature.minArgs));
+          return this.checkCallArguments(staticMethod.signature, expr.args, scope, `Method '${receiverType.name}.${callee.property}'`, `'${receiverType.name}.${callee.property}'`, expr.span);
+        }
+        const staticField = this.findStaticField(info, callee.property);
+        if (staticField) {
+          this.info.memberTargets.set(callee, {
+            kind: "staticThis",
+            className: receiverType.name,
+            name: callee.property
+          });
+          this.info.expressionTypes.set(callee, functionType([], staticField.type, 0));
+          return this.checkMemberValueCall(staticField.type, expr, scope, `${receiverType.name}.${callee.property}`, callee.propertySpan);
+        }
+      }
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(callee.propertySpan.start, `Class '${receiverType.name}' has no method '${callee.property}'`);
+      this.addError(callee.propertySpan.start, `Class '${receiverType.name}' has no method '${callee.property}'${suggestionSuffix(callee.property, this.instanceMemberNames(info))}`);
       return ERROR_TYPE;
     }
     if (receiverType.kind === "object") {
       const fieldType = receiverType.fields.get(callee.property);
       if (!fieldType) {
         this.checkUntypedArguments(expr.args, scope);
-        this.addError(callee.propertySpan.start, `Property '${callee.property}' does not exist on type '${typeToString(receiverType)}'`);
+        this.addError(callee.propertySpan.start, `Property '${callee.property}' does not exist on type '${typeToString(receiverType)}'${suggestionSuffix(callee.property, receiverType.fields.keys())}`);
         return ERROR_TYPE;
       }
       this.info.expressionTypes.set(callee, functionType([], fieldType, 0));
@@ -1729,16 +2189,116 @@ class TypeChecker {
         const name = callee.property;
         this.info.callTargets.set(expr, { kind: "stringAlias", name });
         const argTypes = this.checkUntypedArguments(expr.args, scope);
-        if (name === "include?") {
-          if (argTypes.length !== 1) {
-            this.addError(expr.span.start, `Ruby helper '.include?' expects 1 argument, but got ${argTypes.length}`);
+        const arity = (min, max) => {
+          if (argTypes.length < min || argTypes.length > max) {
+            if (min === max) {
+              this.addError(expr.span.start, `Ruby helper '.${name}' expects ${min} argument${min === 1 ? "" : "s"}, but got ${argTypes.length}`);
+            } else {
+              this.addError(expr.span.start, `Ruby helper '.${name}' expects ${min} to ${max} arguments, but got ${argTypes.length}`);
+            }
           }
-          return BOOL;
+        };
+        switch (name) {
+          case "include?":
+          case "includes":
+            arity(1, 1);
+            return BOOL;
+          case "empty?":
+          case "isEmpty":
+            arity(0, 0);
+            return BOOL;
+          case "size":
+          case "count":
+          case "length":
+            arity(0, 0);
+            return INT;
+          case "replace":
+          case "replaceAll":
+            arity(2, 2);
+            return STRING;
+          case "startsWith":
+          case "endsWith":
+            arity(1, 2);
+            return BOOL;
+          case "substring":
+            arity(1, 2);
+            return STRING;
+          case "split":
+            arity(0, 1);
+            return arrayType(STRING);
+          case "first":
+          case "last":
+            arity(0, 0);
+            return DYNAMIC;
+          default:
+            arity(0, 0);
+            return STRING;
         }
-        if (argTypes.length !== 0) {
-          this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+      }
+      if (isArrayHelperName(callee.property)) {
+        const helper = callee.property;
+        this.info.callTargets.set(expr, { kind: "arrayHelper", name: helper });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (argTypes.length !== 1) {
+          this.addError(expr.span.start, `Array helper '.${helper}' expects 1 argument, but got ${argTypes.length}`);
         }
-        return name === "empty?" ? BOOL : STRING;
+        if (helper === "each" || helper === "forEach")
+          return VOID;
+        return DYNAMIC;
+      }
+      if (isArrayAliasName(callee.property)) {
+        const name = callee.property;
+        this.info.callTargets.set(expr, { kind: "arrayAlias", name });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        const count = argTypes.length;
+        const arityError = (expected) => {
+          this.addError(expr.span.start, `Method '.${name}' expects ${expected}, but got ${count}`);
+        };
+        switch (name) {
+          case "include?":
+          case "includes":
+            if (count !== 1)
+              arityError("1 argument");
+            return BOOL;
+          case "empty?":
+          case "isEmpty":
+            if (count !== 0)
+              arityError("0 arguments");
+            return BOOL;
+          case "size":
+          case "count":
+          case "length":
+            if (count !== 0)
+              arityError("0 arguments");
+            return INT;
+          case "join":
+            if (count > 1)
+              arityError("0 to 1 arguments");
+            return STRING;
+          case "push":
+          case "unshift":
+            return INT;
+          case "pop":
+          case "shift":
+            if (count !== 0)
+              arityError("0 arguments");
+            return DYNAMIC;
+          case "slice":
+            if (count > 2)
+              arityError("0 to 2 arguments");
+            return DYNAMIC;
+          case "concat":
+            return DYNAMIC;
+          case "first":
+          case "last":
+            if (count !== 0)
+              arityError("0 arguments");
+            return DYNAMIC;
+          default:
+            if (count !== 0)
+              arityError("0 arguments");
+            return DYNAMIC;
+        }
       }
       this.checkUntypedArguments(expr.args, scope);
       if (callee.property === "each")
@@ -1753,7 +2313,7 @@ class TypeChecker {
     const exported = namespace.exports.get(callee.property);
     if (!exported) {
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(callee.propertySpan.start, `Module namespace '${namespace.name}' does not export '${callee.property}'`);
+      this.addError(callee.propertySpan.start, `Module namespace '${namespace.name}' does not export '${callee.property}'${suggestionSuffix(callee.property, namespace.exports.keys())}`);
       return ERROR_TYPE;
     }
     if (exported.kind === "class") {
@@ -1769,7 +2329,8 @@ class TypeChecker {
       return this.checkCallArguments({
         params: exported.params,
         minArgs: exported.minArgs,
-        returnType: exported.returnType
+        returnType: exported.returnType,
+        paramNames: exported.paramNames
       }, expr.args, scope, `Function '${namespace.name}.${callee.property}'`, `'${namespace.name}.${callee.property}'`, expr.span);
     }
     this.info.expressionTypes.set(callee, exported.type);
@@ -1797,39 +2358,112 @@ class TypeChecker {
   }
   checkStringAliasCall(name, expr, scope) {
     this.info.callTargets.set(expr, { kind: "stringAlias", name });
+    const zeroString = () => this.checkCallArguments({ params: [], minArgs: 0, returnType: STRING }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
     switch (name) {
       case "downcase":
       case "upcase":
-        return this.checkCallArguments({ params: [], minArgs: 0, returnType: STRING }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
+      case "trim":
+      case "trimStart":
+      case "trimEnd":
+      case "toLowerCase":
+      case "toUpperCase":
+      case "reverse":
+        return zeroString();
+      case "first":
+      case "last":
+        return zeroString();
+      case "size":
+      case "count":
+      case "length":
+        return this.checkCallArguments({ params: [], minArgs: 0, returnType: INT }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
       case "empty?":
-        return this.checkCallArguments({ params: [], minArgs: 0, returnType: BOOL }, expr.args, scope, "String method '.empty?'", "'.empty?'", expr.span);
+      case "isEmpty":
+        return this.checkCallArguments({ params: [], minArgs: 0, returnType: BOOL }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
       case "include?":
-        return this.checkCallArguments({ params: [STRING], minArgs: 1, returnType: BOOL }, expr.args, scope, "String method '.include?'", "'.include?'", expr.span);
+      case "includes":
+        return this.checkCallArguments({ params: [STRING], minArgs: 1, returnType: BOOL }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
+      case "replace":
+      case "replaceAll":
+        return this.checkCallArguments({ params: [STRING, STRING], minArgs: 2, returnType: STRING }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
+      case "split":
+        return this.checkCallArguments({ params: [STRING], minArgs: 0, returnType: arrayType(STRING) }, expr.args, scope, "String method '.split'", "'.split'", expr.span);
+      case "startsWith":
+      case "endsWith":
+        return this.checkCallArguments({ params: [STRING, INT], minArgs: 1, returnType: BOOL }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
+      case "substring":
+        return this.checkCallArguments({ params: [INT, INT], minArgs: 1, returnType: STRING }, expr.args, scope, "String method '.substring'", "'.substring'", expr.span);
     }
   }
   checkArrayAliasCall(receiver, name, expr, scope) {
     this.info.callTargets.set(expr, { kind: "arrayAlias", name });
+    const zero = (returnType) => this.checkCallArguments({ params: [], minArgs: 0, returnType }, expr.args, scope, `Array method '.${name}'`, `'.${name}'`, expr.span);
+    if (isSortName(name)) {
+      const valid = this.validateSortReceiver(receiver, name, expr.callee.span);
+    }
     switch (name) {
       case "include?":
-        return this.checkCallArguments({ params: [receiver.element], minArgs: 1, returnType: BOOL }, expr.args, scope, "Array method '.include?'", "'.include?'", expr.span);
+      case "includes":
+        return this.checkCallArguments({ params: [receiver.element], minArgs: 1, returnType: BOOL }, expr.args, scope, `Array method '.${name}'`, `'.${name}'`, expr.span);
       case "empty?":
-        return this.checkCallArguments({ params: [], minArgs: 0, returnType: BOOL }, expr.args, scope, "Array method '.empty?'", "'.empty?'", expr.span);
+      case "isEmpty":
+        return zero(BOOL);
+      case "size":
+      case "count":
+      case "length":
+        return zero(INT);
       case "join":
         return this.checkCallArguments({ params: [STRING], minArgs: 0, returnType: STRING }, expr.args, scope, "Array method '.join'", "'.join'", expr.span);
+      case "first":
+      case "last":
+      case "pop":
+      case "shift":
+        return zero(receiver.element);
+      case "uniq":
+      case "compact":
+      case "reverse":
+      case "shuffle":
+        return zero(receiver);
+      case "slice":
+        return this.checkCallArguments({ params: [INT, INT], minArgs: 0, returnType: receiver }, expr.args, scope, "Array method '.slice'", "'.slice'", expr.span);
+      case "push":
+      case "unshift": {
+        for (let i = 0;i < expr.args.length; i++) {
+          const arg = expr.args[i];
+          const argType = this.checkValueExpression(arg, scope, receiver.element);
+          if (argType.kind !== "error" && receiver.element.kind !== "error" && !isAssignable(argType, receiver.element, numericLiteralOf(arg))) {
+            this.addError(arg.span.start, `Argument ${i + 1} to '.${name}' must be of type '${typeToString(receiver.element)}', but got '${typeToString(argType)}'`);
+          }
+        }
+        return INT;
+      }
+      case "concat": {
+        for (let i = 0;i < expr.args.length; i++) {
+          const arg = expr.args[i];
+          const argType = this.checkValueExpression(arg, scope);
+          const asArray = argType.kind === "array" && (argType.element.kind === "dynamic" || receiver.element.kind === "dynamic" || argType.element.kind === "error" || isAssignable(argType.element, receiver.element) || isAssignable(receiver.element, argType.element));
+          const asElement = argType.kind !== "error" && receiver.element.kind !== "error" && (argType.kind === "dynamic" || receiver.element.kind === "dynamic" || isAssignable(argType, receiver.element, numericLiteralOf(arg)));
+          if (argType.kind !== "error" && !asArray && !asElement) {
+            this.addError(arg.span.start, `Argument ${i + 1} to '.concat' must be of type '${typeToString(receiver.element)}' or '${typeToString(receiver)}', but got '${typeToString(argType)}'`);
+          }
+        }
+        return receiver;
+      }
+      default:
+        return zero(receiver);
     }
   }
   checkArrayHelperCall(receiver, helper, expr, scope) {
     this.info.callTargets.set(expr, { kind: "arrayHelper", name: helper });
     const fallback = () => {
-      if (helper === "each")
+      if (helper === "each" || helper === "forEach")
         return VOID;
-      if (helper === "map")
+      if (helper === "map" || helper === "collect")
         return arrayType(DYNAMIC);
       return receiver;
     };
     if (expr.args.length !== 1) {
       this.checkUntypedArguments(expr.args, scope);
-      this.addError(expr.span.start, `Array helper '.${helper}' expects 1 argument, but got ${expr.args.length}`);
+      this.addError(expr.span.start, `Array helper '.${helper}' expects 1 argument, but got ${expr.args.length} (parameters: callback)`);
       return fallback();
     }
     const callbackArg = expr.args[0];
@@ -1851,16 +2485,16 @@ class TypeChecker {
         this.addError(callbackArg.span.start, `Callback parameter of type '${typeToString(paramType)}' cannot accept array elements of type '${typeToString(receiver.element)}'`);
       }
     }
-    if (helper === "each")
+    if (helper === "each" || helper === "forEach")
       return VOID;
-    if (helper === "select") {
+    if (helper === "select" || helper === "filter") {
       if (callbackType.returnType.kind !== "error" && callbackType.returnType.kind !== "dynamic" && !(callbackType.returnType.kind === "primitive" && callbackType.returnType.name === "bool")) {
-        this.addError(callbackArg.span.start, `Callback for '.select' must return 'bool', but returns '${typeToString(callbackType.returnType)}'`);
+        this.addError(callbackArg.span.start, `Callback for '.${helper}' must return 'bool', but returns '${typeToString(callbackType.returnType)}'`);
       }
       return receiver;
     }
     if (callbackType.returnType.kind === "void") {
-      this.addError(callbackArg.span.start, "Callback for '.map' must return a value");
+      this.addError(callbackArg.span.start, `Callback for '.${helper}' must return a value`);
       return arrayType(DYNAMIC);
     }
     return arrayType(callbackType.returnType);
@@ -1878,7 +2512,7 @@ class TypeChecker {
       const symbol = scope.lookup(name);
       if (!symbol) {
         this.checkUntypedArguments(expr.args, scope);
-        this.addError(callee.span.start, `Cannot find function '${name}'`);
+        this.addError(callee.span.start, `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print"])}`);
         return ERROR_TYPE;
       }
       if (symbol.kind === "class") {
@@ -1907,7 +2541,8 @@ class TypeChecker {
         return this.checkCallArguments({
           params: symbol.params,
           minArgs: symbol.minArgs,
-          returnType: symbol.returnType
+          returnType: symbol.returnType,
+          paramNames: symbol.paramNames
         }, expr.args, scope, `Function '${name}'`, `'${name}'`, expr.span);
       }
       this.info.expressionTypes.set(callee, symbol.type);
@@ -1964,7 +2599,7 @@ class TypeChecker {
       case "Identifier": {
         const symbol = scope.lookup(expr.name);
         if (!symbol) {
-          this.addError(expr.span.start, `Cannot find name '${expr.name}'`);
+          this.addError(expr.span.start, `Cannot find name '${expr.name}'${suggestionSuffix(expr.name, scope.allNames())}`);
           return this.recordExpression(expr, ERROR_TYPE);
         }
         if (symbol.kind === "function") {
@@ -2029,13 +2664,35 @@ class TypeChecker {
         }
         return this.recordExpression(expr, joined);
       }
+      case "RangeExpression": {
+        const startType = this.checkValueExpression(expr.start, scope);
+        const endType = this.checkValueExpression(expr.end, scope);
+        const boundOk = (type) => type.kind === "error" || type.kind === "dynamic" || type.kind === "primitive" && isNumeric(type);
+        if (!boundOk(startType) || !boundOk(endType)) {
+          this.addError(expr.span.start, `Range bounds must have numeric types, but got '${typeToString(startType)}' and '${typeToString(endType)}'`);
+          return this.recordExpression(expr, ERROR_TYPE);
+        }
+        let element = INT;
+        if (startType.kind === "primitive" && endType.kind === "primitive") {
+          element = numericLUB(startType, endType) ?? DOUBLE;
+        } else if ((startType.kind === "primitive" && isNumeric(startType) ? startType : undefined) ?? (endType.kind === "primitive" && isNumeric(endType) ? endType : undefined)) {
+          const bound = startType.kind === "primitive" && isNumeric(startType) ? startType : endType;
+          element = bound;
+        } else if (startType.kind === "dynamic" || endType.kind === "dynamic") {
+          element = DYNAMIC;
+        }
+        return this.recordExpression(expr, arrayType(element));
+      }
       case "CallExpression":
         return this.recordExpression(expr, this.checkCallExpression(expr, scope));
       case "NewExpression": {
         const symbol = scope.lookup(expr.callee.name);
         if (!symbol) {
           this.checkUntypedArguments(expr.args, scope);
-          this.addError(expr.callee.span.start, `Cannot find class '${expr.callee.name}'`);
+          this.addError(expr.callee.span.start, `Cannot find class '${expr.callee.name}'${suggestionSuffix(expr.callee.name, [
+            ...this.classByBindingName.keys(),
+            ...BROWSER_GLOBAL_NAMES
+          ])}`);
           return this.recordExpression(expr, ERROR_TYPE);
         }
         if (symbol.kind === "variable" && symbol.type.kind === "dynamic") {
@@ -2054,7 +2711,7 @@ class TypeChecker {
   checkNamespaceMemberExpression(namespace, expr) {
     const exported = namespace.exports.get(expr.property);
     if (!exported) {
-      this.addError(expr.propertySpan.start, `Module namespace '${namespace.name}' does not export '${expr.property}'`);
+      this.addError(expr.propertySpan.start, `Module namespace '${namespace.name}' does not export '${expr.property}'${suggestionSuffix(expr.property, namespace.exports.keys())}`);
       return ERROR_TYPE;
     }
     if (exported.kind === "variable")
@@ -2074,25 +2731,62 @@ class TypeChecker {
       if (objectSymbol?.kind === "namespace") {
         return this.checkNamespaceMemberExpression(objectSymbol, expr);
       }
+      if (objectSymbol?.kind === "class") {
+        const info = objectSymbol.info;
+        const staticField = this.findStaticField(info, expr.property);
+        if (staticField)
+          return staticField.type;
+        const staticMethod = this.findStaticMethod(info, expr.property);
+        if (staticMethod) {
+          this.addError(expr.propertySpan.start, `Method '${info.name}.${expr.property}' must be called`);
+          return ERROR_TYPE;
+        }
+        if (this.findField(info, expr.property) || this.findMethod(info, expr.property)) {
+          this.addError(expr.propertySpan.start, `Instance member '${expr.property}' of class '${info.name}' cannot be accessed via the class; declare it 'static' or create an instance`);
+        } else {
+          this.addError(expr.propertySpan.start, `Class '${info.name}' has no static member '${expr.property}'${suggestionSuffix(expr.property, [
+            ...this.staticMemberNames(info),
+            ...this.instanceMemberNames(info)
+          ])}`);
+        }
+        return ERROR_TYPE;
+      }
     }
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error")
       return ERROR_TYPE;
     if (objectTypeValue.kind === "dynamic") {
-      if (expr.property === "downcase" || expr.property === "upcase" || expr.property === "empty?") {
+      if (ARRAY_ZERO_ARG_NAMES.has(expr.property)) {
+        this.info.memberTargets.set(expr, {
+          kind: "arrayAlias",
+          name: expr.property
+        });
+        if (expr.property === "empty?" || expr.property === "isEmpty")
+          return BOOL;
+        if (expr.property === "size" || expr.property === "count")
+          return INT;
+        return DYNAMIC;
+      }
+      if (STRING_ZERO_ARG_NAMES.has(expr.property)) {
         this.info.memberTargets.set(expr, {
           kind: "stringAlias",
           name: expr.property
         });
-        return expr.property === "empty?" ? BOOL : STRING;
+        return expr.property === "empty?" || expr.property === "isEmpty" ? BOOL : expr.property === "size" || expr.property === "count" ? INT : STRING;
       }
+      if (expr.property === "join") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
+        return STRING;
+      }
+      if (expr.property === "length")
+        return INT;
       return DYNAMIC;
     }
     if (objectTypeValue.kind === "object") {
       const fieldType = objectTypeValue.fields.get(expr.property);
       if (fieldType)
         return fieldType;
-      this.addError(expr.propertySpan.start, `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'`);
+      this.addError(expr.propertySpan.start, `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.property, objectTypeValue.fields.keys())}`);
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "instance") {
@@ -2107,43 +2801,79 @@ class TypeChecker {
         this.addError(expr.propertySpan.start, `Method '${objectTypeValue.name}.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
-      this.addError(expr.propertySpan.start, `Class '${objectTypeValue.name}' has no member '${expr.property}'`);
+      if (expr.object.kind === "ThisExpression") {
+        const staticField = this.findStaticField(info, expr.property);
+        if (staticField) {
+          this.info.memberTargets.set(expr, {
+            kind: "staticThis",
+            className: objectTypeValue.name,
+            name: expr.property
+          });
+          return staticField.type;
+        }
+        const staticMethod = this.findStaticMethod(info, expr.property);
+        if (staticMethod) {
+          this.addError(expr.propertySpan.start, `Method '${objectTypeValue.name}.${expr.property}' must be called`);
+          return ERROR_TYPE;
+        }
+      }
+      this.addError(expr.propertySpan.start, `Class '${objectTypeValue.name}' has no member '${expr.property}'${suggestionSuffix(expr.property, this.instanceMemberNames(info))}`);
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "string") {
-      if (expr.property === "downcase" || expr.property === "upcase" || expr.property === "empty?") {
+      if (STRING_ZERO_ARG_NAMES.has(expr.property)) {
         this.info.memberTargets.set(expr, {
           kind: "stringAlias",
           name: expr.property
         });
-        return expr.property === "empty?" ? BOOL : STRING;
+        if (expr.property === "empty?" || expr.property === "isEmpty")
+          return BOOL;
+        if (expr.property === "size" || expr.property === "count")
+          return INT;
+        return STRING;
       }
-      if (expr.property === "include?") {
-        this.addError(expr.propertySpan.start, "Method 'String.include?' must be called");
+      if (expr.property === "length")
+        return INT;
+      if (isStringAliasName(expr.property)) {
+        this.addError(expr.propertySpan.start, `Method 'String.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
-      this.addError(expr.propertySpan.start, `Type 'String' has no property '${expr.property}'`);
+      this.addError(expr.propertySpan.start, `Type 'String' has no property '${expr.property}'${suggestionSuffix(expr.property, STRING_METHOD_NAMES)}`);
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "array") {
       if (expr.property === "length")
         return INT;
-      if (expr.property === "empty?" || expr.property === "join") {
+      if (expr.property === "join") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
+        return STRING;
+      }
+      if (ARRAY_ZERO_ARG_NAMES.has(expr.property)) {
+        if (isSortName(expr.property)) {
+          this.validateSortReceiver(objectTypeValue, expr.property, expr.propertySpan);
+        }
         this.info.memberTargets.set(expr, {
           kind: "arrayAlias",
           name: expr.property
         });
-        return expr.property === "empty?" ? BOOL : STRING;
-      }
-      if (expr.property === "include?") {
-        this.addError(expr.propertySpan.start, "Method 'Array.include?' must be called");
-        return ERROR_TYPE;
+        if (expr.property === "empty?" || expr.property === "isEmpty")
+          return BOOL;
+        if (expr.property === "size" || expr.property === "count")
+          return INT;
+        if (expr.property === "first" || expr.property === "last") {
+          return objectTypeValue.element;
+        }
+        return objectTypeValue;
       }
       if (isArrayHelperName(expr.property)) {
         this.addError(expr.propertySpan.start, `Collection helper '.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
-      this.addError(expr.propertySpan.start, `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'`);
+      if (isArrayAliasName(expr.property)) {
+        this.addError(expr.propertySpan.start, `Method 'Array.${expr.property}' must be called`);
+        return ERROR_TYPE;
+      }
+      this.addError(expr.propertySpan.start, `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.property, [...ARRAY_METHOD_NAMES, "each", "forEach", "map", "collect", "select", "filter"])}`);
       return ERROR_TYPE;
     }
     this.addError(expr.propertySpan.start, `Type '${typeToString(objectTypeValue)}' has no property '${expr.property}'`);
@@ -2174,7 +2904,7 @@ class TypeChecker {
       const fieldType = objectTypeValue.fields.get(expr.index.value);
       if (fieldType)
         return fieldType;
-      this.addError(expr.index.span.start, `Property '${expr.index.value}' does not exist on type '${typeToString(objectTypeValue)}'`);
+      this.addError(expr.index.span.start, `Property '${expr.index.value}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.index.value, objectTypeValue.fields.keys())}`);
       return ERROR_TYPE;
     }
     this.addError(expr.span.start, `Type '${typeToString(objectTypeValue)}' cannot be indexed`);
@@ -2183,6 +2913,14 @@ class TypeChecker {
   checkArrayLiteral(expr, scope, expected) {
     if (expected?.kind === "array") {
       for (const element of expr.elements) {
+        if (element.kind === "RangeExpression") {
+          const rangeType = this.checkValueExpression(element, scope);
+          const scalarType = rangeType.kind === "array" ? rangeType.element : DYNAMIC;
+          if (scalarType.kind !== "error" && expected.element.kind !== "error" && !isAssignable(scalarType, expected.element)) {
+            this.addError(element.span.start, `Array element of type '${typeToString(scalarType)}' is not assignable to expected element type '${typeToString(expected.element)}'`);
+          }
+          continue;
+        }
         const elementType = this.checkValueExpression(element, scope, expected.element);
         if (elementType.kind !== "error" && expected.element.kind !== "error" && !isAssignable(elementType, expected.element, numericLiteralOf(element))) {
           this.addError(element.span.start, `Array element of type '${typeToString(elementType)}' is not assignable to expected element type '${typeToString(expected.element)}'`);
@@ -2196,7 +2934,8 @@ class TypeChecker {
     let elementType;
     let dynamicElement = false;
     for (const element of expr.elements) {
-      const current = this.checkValueExpression(element, scope);
+      const checked = this.checkValueExpression(element, scope);
+      const current = element.kind === "RangeExpression" && checked.kind === "array" ? checked.element : checked;
       if (current.kind === "error") {
         if (!elementType)
           elementType = ERROR_TYPE;
@@ -2237,7 +2976,7 @@ class TypeChecker {
     if (target.kind === "Identifier") {
       const symbol = scope.lookup(target.name);
       if (!symbol) {
-        this.addError(target.span.start, `Cannot find name '${target.name}'`);
+        this.addError(target.span.start, `Cannot find name '${target.name}'${suggestionSuffix(target.name, scope.allNames())}`);
         return { type: ERROR_TYPE, mutable: true, label: target.name };
       }
       if (symbol.kind === "function") {
@@ -2252,6 +2991,7 @@ class TypeChecker {
         this.addError(target.span.start, `Cannot assign to module namespace '${target.name}'`);
         return { type: ERROR_TYPE, mutable: true, label: target.name };
       }
+      this.info.expressionTypes.set(target, symbol.type);
       if (symbol.mutable) {
         return { type: symbol.type, mutable: true, label: target.name };
       }
@@ -2262,8 +3002,10 @@ class TypeChecker {
         immutableMessage = `Cannot assign to loop variable '${target.name}'; loop variables are immutable`;
       } else if (symbol.immutableReason === "import") {
         immutableMessage = `Cannot assign to imported binding '${target.name}'`;
+      } else if (BROWSER_GLOBAL_NAMES.includes(target.name)) {
+        immutableMessage = `Cannot assign to immutable binding '${target.name}'; built-in globals are immutable`;
       } else {
-        immutableMessage = `Cannot assign to immutable binding '${target.name}'`;
+        immutableMessage = `Cannot assign to immutable binding '${target.name}'; 'const'/'let' bindings are immutable, so declare '${target.name}' with 'var' for a mutable binding`;
       }
       return {
         type: symbol.type,
@@ -2274,6 +3016,31 @@ class TypeChecker {
     }
     if (target.kind === "MemberExpression") {
       const label = expressionLabel(target);
+      if (target.object.kind === "Identifier") {
+        const objectSymbol = scope.lookup(target.object.name);
+        if (objectSymbol?.kind === "class") {
+          const info = objectSymbol.info;
+          const staticField = this.findStaticField(info, target.property);
+          if (!staticField) {
+            this.addError(target.propertySpan.start, `Class '${info.name}' has no static member '${target.property}'${suggestionSuffix(target.property, [
+              ...this.staticMemberNames(info),
+              ...this.instanceMemberNames(info)
+            ])}`);
+            this.info.expressionTypes.set(target, ERROR_TYPE);
+            return { type: ERROR_TYPE, mutable: true, label };
+          }
+          this.info.expressionTypes.set(target, staticField.type);
+          if (!staticField.mutable) {
+            return {
+              type: staticField.type,
+              mutable: false,
+              immutableMessage: `Cannot assign to immutable field '${info.name}.${staticField.name}'; 'const'/'let' fields are immutable, so declare '${staticField.name}' with 'var' for a mutable field`,
+              label
+            };
+          }
+          return { type: staticField.type, mutable: true, label };
+        }
+      }
       const objectTypeValue = this.checkValueExpression(target.object, scope);
       this.info.expressionTypes.set(target, ERROR_TYPE);
       if (objectTypeValue.kind === "error") {
@@ -2286,7 +3053,7 @@ class TypeChecker {
       if (objectTypeValue.kind === "object") {
         const fieldType = objectTypeValue.fields.get(target.property);
         if (!fieldType) {
-          this.addError(target.propertySpan.start, `Property '${target.property}' does not exist on type '${typeToString(objectTypeValue)}'`);
+          this.addError(target.propertySpan.start, `Property '${target.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(target.property, objectTypeValue.fields.keys())}`);
           return { type: ERROR_TYPE, mutable: true, label };
         }
         this.info.expressionTypes.set(target, fieldType);
@@ -2298,7 +3065,27 @@ class TypeChecker {
           return { type: ERROR_TYPE, mutable: true, label };
         const field = this.findField(info, target.property);
         if (!field) {
-          this.addError(target.propertySpan.start, `Class '${objectTypeValue.name}' has no assignable member '${target.property}'`);
+          if (target.object.kind === "ThisExpression") {
+            const staticField = this.findStaticField(info, target.property);
+            if (staticField) {
+              this.info.memberTargets.set(target, {
+                kind: "staticThis",
+                className: objectTypeValue.name,
+                name: target.property
+              });
+              this.info.expressionTypes.set(target, staticField.type);
+              if (!staticField.mutable) {
+                return {
+                  type: staticField.type,
+                  mutable: false,
+                  immutableMessage: `Cannot assign to immutable field '${info.name}.${staticField.name}'; 'const'/'let' fields are immutable, so declare '${staticField.name}' with 'var' for a mutable field`,
+                  label
+                };
+              }
+              return { type: staticField.type, mutable: true, label };
+            }
+          }
+          this.addError(target.propertySpan.start, `Class '${objectTypeValue.name}' has no assignable member '${target.property}'${suggestionSuffix(target.property, this.instanceMemberNames(info))}`);
           return { type: ERROR_TYPE, mutable: true, label };
         }
         this.info.expressionTypes.set(target, field.type);
@@ -2306,7 +3093,7 @@ class TypeChecker {
           return {
             type: field.type,
             mutable: false,
-            immutableMessage: `Cannot assign to immutable field '${field.owner.name}.${field.name}'`,
+            immutableMessage: `Cannot assign to immutable field '${field.owner.name}.${field.name}'; 'const'/'let' fields are immutable, so declare '${field.name}' with 'var' for a mutable field`,
             label
           };
         }
@@ -2346,7 +3133,7 @@ class TypeChecker {
       }
       const fieldType = objectTypeValue.fields.get(target.index.value);
       if (!fieldType) {
-        this.addError(target.index.span.start, `Property '${target.index.value}' does not exist on type '${typeToString(objectTypeValue)}'`);
+        this.addError(target.index.span.start, `Property '${target.index.value}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(target.index.value, objectTypeValue.fields.keys())}`);
         return { type: ERROR_TYPE, mutable: true, label };
       }
       this.info.expressionTypes.set(target, fieldType);
@@ -2423,6 +3210,40 @@ class TypeChecker {
     const leftDynamic = left.kind === "dynamic";
     const rightDynamic = right.kind === "dynamic";
     switch (operator) {
+      case "??": {
+        if (left.kind === "null")
+          return right;
+        if (right.kind === "null")
+          return left;
+        if (leftDynamic || rightDynamic)
+          return DYNAMIC;
+        const joined = joinTypes(left, right);
+        if (joined)
+          return joined;
+        return fail();
+      }
+      case "*": {
+        if (left.kind === "string") {
+          if (right.kind === "dynamic" || right.kind === "primitive" && isIntegral(right)) {
+            return STRING;
+          }
+          return fail(`Operator '*' cannot repeat a 'String' by a value of type '${typeToString(right)}'`);
+        }
+        if (leftDynamic || rightDynamic) {
+          const other = leftDynamic ? right : left;
+          if (other.kind === "dynamic" || isNumeric(other))
+            return DYNAMIC;
+          return fail();
+        }
+        if (isNumeric(left) && isNumeric(right)) {
+          if (left.name === "byte" && right.name === "byte") {
+            return fail("Operator '*' cannot be applied to two 'byte' operands");
+          }
+          const lub = numericLUB(left, right);
+          return lub ?? fail();
+        }
+        return fail();
+      }
       case "+": {
         if (left.kind === "string" || right.kind === "string")
           return STRING;
@@ -2442,7 +3263,6 @@ class TypeChecker {
         return fail();
       }
       case "-":
-      case "*":
       case "/":
       case "%": {
         if (leftDynamic || rightDynamic) {
@@ -2619,21 +3439,23 @@ function checkModule(program, file, imports) {
 var PRECEDENCE = {
   ARROW: 0,
   CONDITIONAL: 1,
-  LOGICAL_OR: 2,
-  LOGICAL_AND: 3,
-  BITWISE_OR: 4,
-  BITWISE_XOR: 5,
-  BITWISE_AND: 6,
-  EQUALITY: 7,
-  RELATIONAL: 8,
-  SHIFT: 9,
-  ADDITIVE: 10,
-  MULTIPLICATIVE: 11,
-  UNARY: 12,
-  POSTFIX: 13,
-  PRIMARY: 14
+  NULLISH: 2,
+  LOGICAL_OR: 3,
+  LOGICAL_AND: 4,
+  BITWISE_OR: 5,
+  BITWISE_XOR: 6,
+  BITWISE_AND: 7,
+  EQUALITY: 8,
+  RELATIONAL: 9,
+  SHIFT: 10,
+  ADDITIVE: 11,
+  MULTIPLICATIVE: 12,
+  UNARY: 13,
+  POSTFIX: 14,
+  PRIMARY: 15
 };
 var BINARY_PRECEDENCE = {
+  "??": PRECEDENCE.NULLISH,
   "||": PRECEDENCE.LOGICAL_OR,
   "&&": PRECEDENCE.LOGICAL_AND,
   "|": PRECEDENCE.BITWISE_OR,
@@ -2662,6 +3484,9 @@ function propertyKey(name) {
 function propertyAccess(object, property) {
   return IDENTIFIER_PATTERN.test(property) ? `${object}.${property}` : `${object}[${JSON.stringify(property)}]`;
 }
+function optionalPropertyAccess(object, property) {
+  return IDENTIFIER_PATTERN.test(property) ? `${object}?.${property}` : `${object}?.[${JSON.stringify(property)}]`;
+}
 function rewriteModuleSpecifier(specifier) {
   if (specifier.endsWith(".tragscript")) {
     return `${specifier.slice(0, -".tragscript".length)}.js`;
@@ -2670,6 +3495,262 @@ function rewriteModuleSpecifier(specifier) {
     return `${specifier.slice(0, -".trag".length)}.js`;
   }
   return specifier;
+}
+var HELPER_ORDER = [
+  "range",
+  "shuffle",
+  "quicksort",
+  "mergesort",
+  "heapsort",
+  "bubblesort",
+  "insertionsort",
+  "selectionsort",
+  "shellsort",
+  "radixsort",
+  "countsort"
+];
+var SORT_HELPER_KEYS = {
+  alphabeticalsort: "quicksort",
+  numericalsort: "quicksort",
+  quicksort: "quicksort",
+  mergesort: "mergesort",
+  heapsort: "heapsort",
+  bubblesort: "bubblesort",
+  insertionsort: "insertionsort",
+  selectionsort: "selectionsort",
+  shellsort: "shellsort",
+  radixsort: "radixsort",
+  countsort: "countsort"
+};
+var STRING_CALL_ZERO = new Set([
+  "downcase",
+  "upcase",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "toLowerCase",
+  "toUpperCase",
+  "empty?",
+  "isEmpty",
+  "reverse",
+  "first",
+  "last",
+  "size",
+  "count",
+  "length"
+]);
+var ARRAY_CALL_ZERO = new Set([
+  "empty?",
+  "isEmpty",
+  "first",
+  "last",
+  "uniq",
+  "compact",
+  "reverse",
+  "shuffle",
+  "size",
+  "count",
+  "length",
+  ...Object.keys(SORT_HELPER_KEYS)
+]);
+function helperText(key, name) {
+  const lines = {
+    range: [
+      `function ${name}(start, end, inclusive) {`,
+      "  const result = [];",
+      "  if (start <= end) {",
+      "    for (let i = start; inclusive ? i <= end : i < end; i++) {",
+      "      result.push(i);",
+      "    }",
+      "  } else {",
+      "    for (let i = start; inclusive ? i >= end : i > end; i--) {",
+      "      result.push(i);",
+      "    }",
+      "  }",
+      "  return result;",
+      "}"
+    ],
+    shuffle: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = arr.length - 1; i > 0; i--) {",
+      "    const j = Math.floor(Math.random() * (i + 1));",
+      "    const tmp = arr[i];",
+      "    arr[i] = arr[j];",
+      "    arr[j] = tmp;",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    quicksort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  if (arr.length < 2) return arr;",
+      "  const pivot = arr[Math.floor(arr.length / 2)];",
+      "  const left = [];",
+      "  const middle = [];",
+      "  const right = [];",
+      "  for (const value of arr) {",
+      "    if (value < pivot) left.push(value);",
+      "    else if (value > pivot) right.push(value);",
+      "    else middle.push(value);",
+      "  }",
+      `  return [...${name}(left), ...middle, ...${name}(right)];`,
+      "}"
+    ],
+    mergesort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  if (arr.length < 2) return arr;",
+      "  const mid = Math.floor(arr.length / 2);",
+      `  const left = ${name}(arr.slice(0, mid));`,
+      `  const right = ${name}(arr.slice(mid));`,
+      "  const result = [];",
+      "  let i = 0;",
+      "  let j = 0;",
+      "  while (i < left.length && j < right.length) {",
+      "    if (left[i] <= right[j]) result.push(left[i++]);",
+      "    else result.push(right[j++]);",
+      "  }",
+      "  return [...result, ...left.slice(i), ...right.slice(j)];",
+      "}"
+    ],
+    heapsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  const n = arr.length;",
+      "  const siftDown = (start, end) => {",
+      "    let root = start;",
+      "    while (true) {",
+      "      let child = root * 2 + 1;",
+      "      if (child >= end) break;",
+      "      if (child + 1 < end && arr[child] < arr[child + 1]) child++;",
+      "      if (arr[root] < arr[child]) {",
+      "        const tmp = arr[root];",
+      "        arr[root] = arr[child];",
+      "        arr[child] = tmp;",
+      "        root = child;",
+      "      } else break;",
+      "    }",
+      "  };",
+      "  for (let i = Math.floor(n / 2) - 1; i >= 0; i--) siftDown(i, n);",
+      "  for (let i = n - 1; i > 0; i--) {",
+      "    const tmp = arr[0];",
+      "    arr[0] = arr[i];",
+      "    arr[i] = tmp;",
+      "    siftDown(0, i);",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    bubblesort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = 0; i < arr.length; i++) {",
+      "    let swapped = false;",
+      "    for (let j = 0; j + 1 < arr.length - i; j++) {",
+      "      if (arr[j] > arr[j + 1]) {",
+      "        const tmp = arr[j];",
+      "        arr[j] = arr[j + 1];",
+      "        arr[j + 1] = tmp;",
+      "        swapped = true;",
+      "      }",
+      "    }",
+      "    if (!swapped) break;",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    insertionsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = 1; i < arr.length; i++) {",
+      "    const value = arr[i];",
+      "    let j = i - 1;",
+      "    while (j >= 0 && arr[j] > value) {",
+      "      arr[j + 1] = arr[j];",
+      "      j--;",
+      "    }",
+      "    arr[j + 1] = value;",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    selectionsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let i = 0; i < arr.length; i++) {",
+      "    let min = i;",
+      "    for (let j = i + 1; j < arr.length; j++) {",
+      "      if (arr[j] < arr[min]) min = j;",
+      "    }",
+      "    if (min !== i) {",
+      "      const tmp = arr[i];",
+      "      arr[i] = arr[min];",
+      "      arr[min] = tmp;",
+      "    }",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    shellsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (let gap = Math.floor(arr.length / 2); gap > 0; gap = Math.floor(gap / 2)) {",
+      "    for (let i = gap; i < arr.length; i++) {",
+      "      const value = arr[i];",
+      "      let j = i;",
+      "      while (j >= gap && arr[j - gap] > value) {",
+      "        arr[j] = arr[j - gap];",
+      "        j -= gap;",
+      "      }",
+      "      arr[j] = value;",
+      "    }",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    radixsort: [
+      `function ${name}(input) {`,
+      "  let arr = input.slice();",
+      "  for (const value of arr) {",
+      "    if (!Number.isInteger(value) || value < 0) {",
+      '      throw new RangeError("__trag_radixsort requires non-negative integers");',
+      "    }",
+      "  }",
+      "  let max = 0;",
+      "  for (const value of arr) max = Math.max(max, value);",
+      "  for (let exp = 1; Math.floor(max / exp) > 0; exp *= 10) {",
+      "    const buckets = Array.from({ length: 10 }, () => []);",
+      "    for (const value of arr) buckets[Math.floor(value / exp) % 10].push(value);",
+      "    arr = buckets.flat();",
+      "  }",
+      "  return arr;",
+      "}"
+    ],
+    countsort: [
+      `function ${name}(input) {`,
+      "  const arr = input.slice();",
+      "  for (const value of arr) {",
+      "    if (!Number.isInteger(value) || value < 0) {",
+      '      throw new RangeError("__trag_countsort requires non-negative integers");',
+      "    }",
+      "  }",
+      "  if (arr.length === 0) return arr;",
+      "  let max = 0;",
+      "  for (const value of arr) max = Math.max(max, value);",
+      "  const counts = new Array(max + 1).fill(0);",
+      "  for (const value of arr) counts[value]++;",
+      "  const result = [];",
+      "  for (let value = 0; value <= max; value++) {",
+      "    for (let i = 0; i < counts[value]; i++) result.push(value);",
+      "  }",
+      "  return result;",
+      "}"
+    ]
+  };
+  return lines[key].join(`
+`);
 }
 function escapeTemplateText(text) {
   let out = "";
@@ -2735,6 +3816,8 @@ class CodeGenerator {
   indentUnit;
   usedNames = new Set;
   loopTempCounter = 0;
+  helperNames = new Map;
+  usedHelpers = new Set;
   constructor(info, options = {}) {
     this.info = info;
     this.indentUnit = options.indent ?? "  ";
@@ -2742,9 +3825,108 @@ class CodeGenerator {
   generate(program) {
     this.collectUsedNames(program);
     const lines = this.emitStatementLines(program.body, 0);
-    return lines.length > 0 ? `${lines.join(`
+    const helpers = HELPER_ORDER.filter((key) => this.usedHelpers.has(key)).map((key) => helperText(key, this.helperNames.get(key)));
+    const all = [...helpers, ...lines];
+    return all.length > 0 ? `${all.join(`
 `)}
 ` : "";
+  }
+  ensureHelper(key) {
+    const existing = this.helperNames.get(key);
+    if (existing !== undefined)
+      return existing;
+    const base = `__trag_${key}`;
+    let candidate = base;
+    let suffix = 2;
+    while (this.usedNames.has(candidate)) {
+      candidate = `${base}${suffix}`;
+      suffix++;
+    }
+    this.helperNames.set(key, candidate);
+    this.usedNames.add(candidate);
+    this.usedHelpers.add(key);
+    return candidate;
+  }
+  emitZeroArg(object, name, receiver) {
+    if (receiver === "string") {
+      switch (name) {
+        case "downcase":
+        case "toLowerCase":
+          return { code: `${object}.toLowerCase()`, precedence: PRECEDENCE.POSTFIX };
+        case "upcase":
+        case "toUpperCase":
+          return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
+        case "trim":
+          return { code: `${object}.trim()`, precedence: PRECEDENCE.POSTFIX };
+        case "trimStart":
+          return { code: `${object}.trimStart()`, precedence: PRECEDENCE.POSTFIX };
+        case "trimEnd":
+          return { code: `${object}.trimEnd()`, precedence: PRECEDENCE.POSTFIX };
+        case "empty?":
+        case "isEmpty":
+          return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
+        case "reverse":
+          return {
+            code: `[...${object}].reverse().join("")`,
+            precedence: PRECEDENCE.POSTFIX
+          };
+        case "first":
+          return { code: `${object}[0]`, precedence: PRECEDENCE.POSTFIX };
+        case "last":
+          return {
+            code: `${object}[${object}.length - 1]`,
+            precedence: PRECEDENCE.POSTFIX
+          };
+        case "size":
+        case "count":
+        case "length":
+          return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
+      }
+    }
+    switch (name) {
+      case "empty?":
+      case "isEmpty":
+        return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
+      case "join":
+        return { code: `${object}.join(",")`, precedence: PRECEDENCE.POSTFIX };
+      case "first":
+        return { code: `${object}[0]`, precedence: PRECEDENCE.POSTFIX };
+      case "last":
+        return {
+          code: `${object}[${object}.length - 1]`,
+          precedence: PRECEDENCE.POSTFIX
+        };
+      case "uniq":
+        return { code: `[...new Set(${object})]`, precedence: PRECEDENCE.PRIMARY };
+      case "compact":
+        return {
+          code: `${object}.filter((x) => x != null)`,
+          precedence: PRECEDENCE.POSTFIX
+        };
+      case "reverse":
+        return { code: `${object}.slice().reverse()`, precedence: PRECEDENCE.POSTFIX };
+      case "shuffle":
+        return { code: `${this.ensureHelper("shuffle")}(${object})`, precedence: PRECEDENCE.POSTFIX };
+      case "size":
+      case "count":
+      case "length":
+        return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
+      case "alphabeticalsort":
+        return {
+          code: `${object}.slice().sort((a, b) => a.localeCompare(b))`,
+          precedence: PRECEDENCE.POSTFIX
+        };
+      default: {
+        const helperKey = SORT_HELPER_KEYS[name];
+        if (helperKey !== undefined) {
+          return {
+            code: `${this.ensureHelper(helperKey)}(${object})`,
+            precedence: PRECEDENCE.POSTFIX
+          };
+        }
+        return { code: `${object}.${name}()`, precedence: PRECEDENCE.POSTFIX };
+      }
+    }
   }
   emitStatementLines(statements, level) {
     const lines = [];
@@ -2809,6 +3991,10 @@ class CodeGenerator {
     switch (statement.kind) {
       case "VarDecl":
         return this.emitVarDecl(statement, level);
+      case "JsCode": {
+        const trimmed = statement.code.trim();
+        return trimmed === "" ? "" : `${this.indent(level)}${trimmed}`;
+      }
       case "AmbientDeclaration":
         return "";
       case "ImportDeclaration":
@@ -2858,10 +4044,37 @@ class CodeGenerator {
     const keyword = statement.declarationKind === "var" ? "let" : "const";
     const prefix = statement.exported ? "export " : "";
     const parts = statement.bindings.map((binding) => {
+      if (binding.pattern) {
+        const initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : binding.pattern.kind === "ObjectPattern" ? "{}" : "[]";
+        return `${this.emitBindingPattern(binding.pattern, level)} = ${initializer}`;
+      }
       const initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : this.defaultInitializer(binding);
       return `${binding.name} = ${initializer}`;
     });
     return `${this.indent(level)}${prefix}${keyword} ${parts.join(", ")};`;
+  }
+  emitBindingPattern(pattern, level) {
+    const withDefault = (body, node) => ("defaultValue" in node) && node.defaultValue ? `${body} = ${this.emitExpression(node.defaultValue, 0, level)}` : body;
+    switch (pattern.kind) {
+      case "NamePattern":
+        return withDefault(pattern.name, pattern);
+      case "RestPattern":
+        return `...${this.emitBindingPattern(pattern.target, level)}`;
+      case "ArrayPattern": {
+        const elements = pattern.elements.map((element) => element ? this.emitBindingPattern(element, level) : "").join(", ");
+        return withDefault(`[${elements}]`, pattern);
+      }
+      case "ObjectPattern": {
+        const properties = pattern.properties.map((property) => {
+          const target = property.target;
+          if (target.kind === "NamePattern" && !target.defaultValue && target.name === property.key && IDENTIFIER_PATTERN.test(property.key)) {
+            return property.key;
+          }
+          return `${propertyKey(property.key)}: ${this.emitBindingPattern(target, level)}`;
+        }).join(", ");
+        return withDefault(`{ ${properties} }`, pattern);
+      }
+    }
   }
   emitParameterList(params, level) {
     return params.map((param) => {
@@ -2910,11 +4123,13 @@ ${this.indent(level)}}`;
   }
   emitFieldDeclaration(field, level) {
     const initializer = field.initializer ? this.emitExpression(field.initializer, 0, level) : this.defaultFieldInitializer(field);
-    return `${this.indent(level)}${propertyKey(field.name)} = ${initializer};`;
+    const prefix = field.static ? "static " : "";
+    return `${this.indent(level)}${prefix}${propertyKey(field.name)} = ${initializer};`;
   }
   emitMethodDeclaration(method, level) {
     const params = this.emitParameterList(method.params, level);
-    const header = `${this.indent(level)}${propertyKey(method.name)}(${params})`;
+    const prefix = method.static ? "static " : "";
+    const header = `${this.indent(level)}${prefix}${propertyKey(method.name)}(${params})`;
     return `${header}${this.emitBodyAfterHeader(method.body, level)}`;
   }
   emitConstructorDeclaration(constructor, declaration, level) {
@@ -2991,7 +4206,8 @@ ${this.indent(level)}}`;
     lines.push(`${this.indent(loopLevel)}const ${temps.arr} = ${iterable};`);
     lines.push(`${this.indent(loopLevel)}const ${temps.len} = ${temps.arr}.length;`);
     lines.push(`${this.indent(loopLevel)}for (let ${temps.i} = 0; ${temps.i} < ${temps.len}; ${temps.i}++) {`);
-    lines.push(`${this.indent(innerLevel)}const ${statement.variable} = ${temps.i};`);
+    const variableValue = statement.iterable.kind === "RangeExpression" ? `${temps.arr}[${temps.i}]` : temps.i;
+    lines.push(`${this.indent(innerLevel)}const ${statement.variable} = ${variableValue};`);
     for (const child of statement.body.statements) {
       lines.push(this.emitStatement(child, innerLevel));
     }
@@ -3010,6 +4226,9 @@ ${this.indent(level)}}`;
   emitAssignment(statement, level) {
     const target = this.emitExpression(statement.target, 0, level);
     const value = this.emitExpression(statement.value, 0, level);
+    if (statement.operator === "*=" && this.info.expressionTypes.get(statement.target)?.kind === "string") {
+      return `${this.indent(level)}${target} = ${target}.repeat(${value});`;
+    }
     return `${this.indent(level)}${target} ${statement.operator} ${value};`;
   }
   emitExpression(expr, minPrecedence, level = 0) {
@@ -3046,24 +4265,15 @@ ${this.indent(level)}}`;
         return { code: "super", precedence: PRECEDENCE.PRIMARY };
       case "MemberExpression": {
         const memberTarget = this.info.memberTargets.get(expr);
+        if (memberTarget?.kind === "staticThis") {
+          return {
+            code: propertyAccess(memberTarget.className, memberTarget.name),
+            precedence: PRECEDENCE.POSTFIX
+          };
+        }
         if (memberTarget) {
           const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
-          if (memberTarget.kind === "stringAlias") {
-            switch (memberTarget.name) {
-              case "downcase":
-                return { code: `${object}.toLowerCase()`, precedence: PRECEDENCE.POSTFIX };
-              case "upcase":
-                return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
-              case "empty?":
-                return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
-            }
-          }
-          switch (memberTarget.name) {
-            case "empty?":
-              return { code: `(${object}.length === 0)`, precedence: PRECEDENCE.PRIMARY };
-            case "join":
-              return { code: `${object}.join(",")`, precedence: PRECEDENCE.POSTFIX };
-          }
+          return this.emitZeroArg(object, memberTarget.name, memberTarget.kind === "stringAlias" ? "string" : "array");
         }
         if (expr.object.kind === "SuperExpression") {
           return {
@@ -3073,7 +4283,7 @@ ${this.indent(level)}}`;
         }
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         return {
-          code: propertyAccess(object, expr.property),
+          code: expr.optional ? optionalPropertyAccess(object, expr.property) : propertyAccess(object, expr.property),
           precedence: PRECEDENCE.POSTFIX
         };
       }
@@ -3081,12 +4291,23 @@ ${this.indent(level)}}`;
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         const index = this.emitExpression(expr.index, 0, level);
         return {
-          code: `${object}[${index}]`,
+          code: expr.optional ? `${object}?.[${index}]` : `${object}[${index}]`,
+          precedence: PRECEDENCE.POSTFIX
+        };
+      }
+      case "RangeExpression": {
+        const start = this.emitExpression(expr.start, 0, level);
+        const end = this.emitExpression(expr.end, 0, level);
+        return {
+          code: `${this.ensureHelper("range")}(${start}, ${end}, ${expr.inclusive ? "true" : "false"})`,
           precedence: PRECEDENCE.POSTFIX
         };
       }
       case "ArrayLiteral": {
-        const elements = expr.elements.map((element) => this.emitExpression(element, 0, level)).join(", ");
+        const elements = expr.elements.map((element) => {
+          const code = this.emitExpression(element, 0, level);
+          return element.kind === "RangeExpression" ? `...${code}` : code;
+        }).join(", ");
         return { code: `[${elements}]`, precedence: PRECEDENCE.PRIMARY };
       }
       case "ObjectLiteral": {
@@ -3112,6 +4333,11 @@ ${this.indent(level)}}`;
         };
       }
       case "BinaryExpression": {
+        if (expr.operator === "*" && (this.info.expressionTypes.get(expr.left)?.kind === "string" || expr.left.kind === "StringLiteral" || expr.left.kind === "InterpolatedString")) {
+          const left = this.emitExpression(expr.left, PRECEDENCE.POSTFIX, level);
+          const right = this.emitExpression(expr.right, PRECEDENCE.MULTIPLICATIVE + 1, level);
+          return { code: `${left}.repeat(${right})`, precedence: PRECEDENCE.POSTFIX };
+        }
         const precedence = BINARY_PRECEDENCE[expr.operator];
         const left = this.emitExpression(expr.left, precedence, level);
         const right = this.emitExpression(expr.right, precedence + 1, level);
@@ -3122,8 +4348,8 @@ ${this.indent(level)}}`;
       }
       case "ConditionalExpression": {
         const test = this.emitExpression(expr.test, PRECEDENCE.LOGICAL_OR, level);
-        const consequent = this.emitExpression(expr.consequent, 2, level);
-        const alternate = this.emitExpression(expr.alternate, 1, level);
+        const consequent = this.emitExpression(expr.consequent, PRECEDENCE.NULLISH, level);
+        const alternate = this.emitExpression(expr.alternate, PRECEDENCE.CONDITIONAL, level);
         return {
           code: `${test} ? ${consequent} : ${alternate}`,
           precedence: PRECEDENCE.CONDITIONAL
@@ -3191,7 +4417,7 @@ ${this.indent(level)}}`,
     }
     if (target?.kind === "arrayHelper" && expr.callee.kind === "MemberExpression") {
       const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
-      const method = target.name === "each" ? "forEach" : target.name === "map" ? "map" : "filter";
+      const method = target.name === "each" || target.name === "forEach" ? "forEach" : target.name === "map" || target.name === "collect" ? "map" : "filter";
       return {
         code: `${object}.${method}(${args})`,
         precedence: PRECEDENCE.POSTFIX
@@ -3199,54 +4425,46 @@ ${this.indent(level)}}`,
     }
     if (target?.kind === "stringAlias" && expr.callee.kind === "MemberExpression") {
       const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
-      switch (target.name) {
-        case "downcase":
-          return {
-            code: `${object}.toLowerCase()`,
-            precedence: PRECEDENCE.POSTFIX
-          };
-        case "upcase":
-          return {
-            code: `${object}.toUpperCase()`,
-            precedence: PRECEDENCE.POSTFIX
-          };
-        case "include?":
-          return {
-            code: `${object}.includes(${args})`,
-            precedence: PRECEDENCE.POSTFIX
-          };
-        case "empty?":
-          return {
-            code: `(${object}.length === 0)`,
-            precedence: PRECEDENCE.PRIMARY
-          };
+      if (target.name === "include?" || target.name === "includes") {
+        return {
+          code: `${object}.includes(${args})`,
+          precedence: PRECEDENCE.POSTFIX
+        };
       }
+      if (STRING_CALL_ZERO.has(target.name)) {
+        return this.emitZeroArg(object, target.name, "string");
+      }
+      return {
+        code: `${object}.${target.name}(${args})`,
+        precedence: PRECEDENCE.POSTFIX
+      };
     }
     if (target?.kind === "arrayAlias" && expr.callee.kind === "MemberExpression") {
       const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
-      switch (target.name) {
-        case "include?":
-          return {
-            code: `${object}.includes(${args})`,
-            precedence: PRECEDENCE.POSTFIX
-          };
-        case "join": {
-          const separator = expr.args.length === 0 ? '","' : args;
-          return {
-            code: `${object}.join(${separator})`,
-            precedence: PRECEDENCE.POSTFIX
-          };
-        }
-        case "empty?":
-          return {
-            code: `(${object}.length === 0)`,
-            precedence: PRECEDENCE.PRIMARY
-          };
+      if (target.name === "include?" || target.name === "includes") {
+        return {
+          code: `${object}.includes(${args})`,
+          precedence: PRECEDENCE.POSTFIX
+        };
       }
+      if (target.name === "join") {
+        const separator = expr.args.length === 0 ? '","' : args;
+        return {
+          code: `${object}.join(${separator})`,
+          precedence: PRECEDENCE.POSTFIX
+        };
+      }
+      if (ARRAY_CALL_ZERO.has(target.name)) {
+        return this.emitZeroArg(object, target.name, "array");
+      }
+      return {
+        code: `${object}.${target.name}(${args})`,
+        precedence: PRECEDENCE.POSTFIX
+      };
     }
     const callee = this.emitExpression(expr.callee, PRECEDENCE.POSTFIX, level);
     return {
-      code: `${callee}(${args})`,
+      code: expr.optional ? `${callee}?.(${args})` : `${callee}(${args})`,
       precedence: PRECEDENCE.POSTFIX
     };
   }
@@ -3264,13 +4482,16 @@ var KEYWORDS = [
   "class",
   "const",
   "continue",
+  "def",
   "default",
   "defer",
   "do",
   "else",
+  "elsif",
   "extends",
   "false",
   "finally",
+  "fn",
   "for",
   "function",
   "if",
@@ -3279,6 +4500,7 @@ var KEYWORDS = [
   "interface",
   "internal",
   "is",
+  "jscode",
   "let",
   "native",
   "new",
@@ -3313,8 +4535,12 @@ var PUNCTUATORS = [
   "]",
   ";",
   ",",
+  "...",
+  "..",
   ".",
   ":",
+  "?.",
+  "??",
   "?",
   "@",
   "+",
@@ -3534,6 +4760,11 @@ class Lexer {
       this.advance();
     }
     const lexeme = this.source.slice(startIndex, this.index);
+    if (lexeme === "jscode") {
+      const jsToken = this.tryScanJsCodeBlock(start, sawNewline, startIndex);
+      if (jsToken)
+        return jsToken;
+    }
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme) ? WORD_OPERATOR_ALIASES[lexeme] : undefined;
     const kind = KEYWORD_SET.has(lexeme) ? lexeme : alias ?? "identifier";
     return {
@@ -3542,6 +4773,104 @@ class Lexer {
       span: { start, end: this.location() },
       leadingNewline: sawNewline
     };
+  }
+  tryScanJsCodeBlock(start, sawNewline, startIndex) {
+    const saved = {
+      index: this.index,
+      offset: this.offset,
+      line: this.line,
+      column: this.column,
+      lastWasCR: this.lastWasCR
+    };
+    this.skipTrivia();
+    if (this.peek() !== "{") {
+      this.index = saved.index;
+      this.offset = saved.offset;
+      this.line = saved.line;
+      this.column = saved.column;
+      this.lastWasCR = saved.lastWasCR;
+      return null;
+    }
+    this.advance();
+    const bodyStartIndex = this.index;
+    let depth = 1;
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === '"' || ch === "'") {
+        this.skipJsQuoted(ch, start);
+        continue;
+      }
+      if (ch === "`") {
+        this.skipJsQuoted("`", start);
+        continue;
+      }
+      if (ch === "/" && this.peek(1) === "/") {
+        this.advance();
+        this.advance();
+        while (!this.atEnd() && !isLineTerminator(this.peek()))
+          this.advance();
+        continue;
+      }
+      if (ch === "/" && this.peek(1) === "*") {
+        const commentStart = this.location();
+        this.advance();
+        this.advance();
+        let closed = false;
+        while (!this.atEnd()) {
+          if (this.peek() === "*" && this.peek(1) === "/") {
+            this.advance();
+            this.advance();
+            closed = true;
+            break;
+          }
+          this.advance();
+        }
+        if (!closed)
+          this.fail(commentStart, "Unterminated block comment");
+        continue;
+      }
+      if (ch === "{") {
+        depth++;
+        this.advance();
+        continue;
+      }
+      if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          const code = this.source.slice(bodyStartIndex, this.index);
+          this.advance();
+          return {
+            kind: "jscode",
+            lexeme: this.source.slice(startIndex, this.index),
+            span: { start, end: this.location() },
+            leadingNewline: sawNewline,
+            jscode: code
+          };
+        }
+        this.advance();
+        continue;
+      }
+      this.advance();
+    }
+    this.fail(start, "Unterminated jscode block");
+  }
+  skipJsQuoted(quote, blockStart) {
+    this.advance();
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === "\\") {
+        this.advance();
+        if (!this.atEnd())
+          this.advance();
+        continue;
+      }
+      if (ch === quote) {
+        this.advance();
+        return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated jscode block");
   }
   scanNumber(start, sawNewline) {
     const startIndex = this.index;
@@ -3567,7 +4896,7 @@ class Lexer {
       } else {
         while (isDigit(this.peek()))
           this.advance();
-        if (this.peek() === ".") {
+        if (this.peek() === "." && this.peek(1) !== ".") {
           isFloat = true;
           this.advance();
           while (isDigit(this.peek()))
@@ -3862,7 +5191,6 @@ var UNSUPPORTED_DECLARATION_KEYWORDS = new Set([
   "private",
   "protected",
   "internal",
-  "static",
   "native",
   "override"
 ]);
@@ -3910,11 +5238,17 @@ class Parser {
     const token = this.current();
     return token.kind === "identifier" && token.lexeme === word;
   }
+  isFunctionKeyword(token) {
+    return token.kind === "function" || token.kind === "fn" || token.kind === "def";
+  }
+  isNameToken(token) {
+    return token.kind === "identifier" || this.isFunctionKeyword(token) || token.kind === "elsif" || token.kind === "jscode";
+  }
   isContextualExport() {
     if (!this.isContextualWord("export"))
       return false;
     const next = this.peek();
-    return next.kind === "var" || next.kind === "let" || next.kind === "const" || next.kind === "function" || next.kind === "class";
+    return next.kind === "var" || next.kind === "let" || next.kind === "const" || this.isFunctionKeyword(next) || next.kind === "class";
   }
   current() {
     return this.tokens[this.pos] ?? this.tokens[this.tokens.length - 1];
@@ -3968,7 +5302,11 @@ class Parser {
       case "let":
       case "const":
         return this.parseVarDecl();
+      case "jscode":
+        return this.parseJsCodeStatement();
       case "function":
+      case "fn":
+      case "def":
         return this.parseFunctionDeclaration();
       case "class":
         return this.parseClassDeclaration();
@@ -4002,6 +5340,9 @@ class Parser {
     if (this.isContextualWord("export") && this.peek().lexeme === "default") {
       this.fail(this.peek(), "Expected a function, class, or variable declaration after 'export'");
     }
+    if (token.kind === "static") {
+      this.fail(token, "'static' members are only supported inside a class");
+    }
     if (UNSUPPORTED_CONTROL_KEYWORDS.has(token.kind)) {
       this.fail(token, `'${token.lexeme}' statements are not supported in Phase 2`);
     }
@@ -4019,7 +5360,7 @@ class Parser {
       declaration.span = { start: exportToken.span.start, end: declaration.span.end };
       return declaration;
     }
-    if (exported.kind === "function") {
+    if (this.isFunctionKeyword(exported)) {
       const declaration = this.parseFunctionDeclaration();
       declaration.exported = true;
       declaration.span = { start: exportToken.span.start, end: declaration.span.end };
@@ -4130,12 +5471,23 @@ class Parser {
       return this.parseBlockStatement();
     return this.syntheticBlock(this.parseStatement());
   }
-  parseVarDecl() {
+  parseVarDecl(consumeTerminator = true) {
     const keyword = this.advance();
     const declarationKind = keyword.kind === "var" ? "var" : "const";
     const bindings = [];
     do {
-      const nameToken = this.expect("identifier", "Expected variable name");
+      let name = "";
+      let pattern;
+      let bindingStart;
+      if (this.check("[") || this.check("{")) {
+        pattern = this.parseBindingPattern(false);
+        name = this.firstPatternName(pattern) ?? "";
+        bindingStart = pattern.span.start;
+      } else {
+        const nameToken = this.expect("identifier", "Expected variable name");
+        name = nameToken.lexeme;
+        bindingStart = nameToken.span.start;
+      }
       let typeAnnotation;
       if (this.match(":")) {
         typeAnnotation = this.parseType();
@@ -4144,20 +5496,172 @@ class Parser {
       if (this.match("=")) {
         initializer = this.parseExpression();
       }
-      const bindingEnd = initializer?.span ?? typeAnnotation?.span ?? nameToken.span;
+      const bindingEnd = initializer?.span ?? typeAnnotation?.span ?? (pattern ? pattern.span : this.previous().span);
       bindings.push({
-        name: nameToken.lexeme,
+        name,
+        pattern,
         typeAnnotation,
         initializer,
-        span: { start: nameToken.span.start, end: bindingEnd.end }
+        span: { start: bindingStart, end: bindingEnd.end }
       });
     } while (this.match(","));
-    this.consumeStatementTerminator();
+    if (consumeTerminator)
+      this.consumeStatementTerminator();
     return {
       kind: "VarDecl",
       declarationKind,
       bindings,
       span: { start: keyword.span.start, end: this.previous().span.end }
+    };
+  }
+  firstPatternName(pattern) {
+    switch (pattern.kind) {
+      case "NamePattern":
+        return pattern.name;
+      case "RestPattern":
+        return this.firstPatternName(pattern.target);
+      case "ArrayPattern":
+        for (const element of pattern.elements) {
+          if (!element)
+            continue;
+          const name = this.firstPatternName(element);
+          if (name !== undefined)
+            return name;
+        }
+        return;
+      case "ObjectPattern":
+        for (const property of pattern.properties) {
+          const name = this.firstPatternName(property.target);
+          if (name !== undefined)
+            return name;
+        }
+        return;
+    }
+  }
+  parseBindingPattern(allowDefault = true) {
+    if (this.check("[")) {
+      const open = this.advance();
+      const elements = [];
+      let restSeen = false;
+      if (!this.check("]")) {
+        while (true) {
+          if (restSeen) {
+            this.fail(this.current(), "Rest element must be the last element in an array pattern");
+          }
+          if (this.check(",")) {
+            elements.push(null);
+            this.advance();
+            if (this.check("]"))
+              break;
+            continue;
+          }
+          if (this.check("...")) {
+            const restToken = this.advance();
+            const target = this.parseBindingPattern(false);
+            const rest = {
+              kind: "RestPattern",
+              target,
+              span: { start: restToken.span.start, end: target.span.end }
+            };
+            elements.push(rest);
+            restSeen = true;
+          } else {
+            elements.push(this.parseBindingPattern());
+          }
+          if (!this.match(","))
+            break;
+          if (this.check("]"))
+            break;
+        }
+      }
+      const close = this.expect("]", "Expected ']' to close array pattern");
+      const node = {
+        kind: "ArrayPattern",
+        elements,
+        span: { start: open.span.start, end: close.span.end }
+      };
+      if (allowDefault && this.match("=")) {
+        node.defaultValue = this.parseExpression();
+        node.span = { start: open.span.start, end: node.defaultValue.span.end };
+      }
+      return node;
+    }
+    if (this.check("{")) {
+      const open = this.advance();
+      const properties = [];
+      if (!this.check("}")) {
+        while (true) {
+          const keyToken = this.current();
+          let key;
+          if (this.isNameToken(keyToken)) {
+            key = keyToken.lexeme;
+            this.advance();
+          } else if (keyToken.kind === "string") {
+            key = this.plainStringValue(keyToken);
+            this.advance();
+          } else {
+            this.fail(keyToken, "Expected a property name in object pattern");
+          }
+          let target;
+          if (this.match(":")) {
+            target = this.parseBindingPattern();
+          } else {
+            if (!this.isNameToken(keyToken)) {
+              this.fail(keyToken, "Expected ':' after a string property name in object pattern");
+            }
+            const namePattern = {
+              kind: "NamePattern",
+              name: key,
+              span: keyToken.span
+            };
+            target = namePattern;
+          }
+          let end = target.span.end;
+          if (this.match("=")) {
+            const defaultValue = this.parseExpression();
+            if (target.kind === "RestPattern") {
+              this.fail(keyToken, "A rest pattern cannot have a default value");
+            }
+            target.defaultValue = defaultValue;
+            end = defaultValue.span.end;
+          }
+          properties.push({ key, target, span: { start: keyToken.span.start, end } });
+          if (!this.match(","))
+            break;
+          if (this.check("}"))
+            break;
+        }
+      }
+      const close = this.expect("}", "Expected '}' to close object pattern");
+      const node = {
+        kind: "ObjectPattern",
+        properties,
+        span: { start: open.span.start, end: close.span.end }
+      };
+      if (allowDefault && this.match("=")) {
+        node.defaultValue = this.parseExpression();
+        node.span = { start: open.span.start, end: node.defaultValue.span.end };
+      }
+      return node;
+    }
+    const nameInfo = this.parseNameWithQuestion();
+    const node = {
+      kind: "NamePattern",
+      name: nameInfo.name,
+      span: nameInfo.span
+    };
+    if (this.match("=")) {
+      node.defaultValue = this.parseExpression();
+      node.span = { start: nameInfo.span.start, end: node.defaultValue.span.end };
+    }
+    return node;
+  }
+  parseJsCodeStatement() {
+    const token = this.expect("jscode");
+    return {
+      kind: "JsCode",
+      code: token.jscode ?? "",
+      span: token.span
     };
   }
   parseAmbientDeclaration() {
@@ -4331,7 +5835,7 @@ class Parser {
       while (true) {
         const keyToken = this.current();
         let name;
-        if (keyToken.kind === "identifier") {
+        if (this.isNameToken(keyToken)) {
           name = keyToken.lexeme;
           this.advance();
         } else if (keyToken.kind === "string") {
@@ -4405,7 +5909,10 @@ class Parser {
     return params;
   }
   parseFunctionDeclaration() {
-    const start = this.expect("function");
+    if (!this.isFunctionKeyword(this.current())) {
+      this.fail(this.current(), "Expected 'function', 'fn', or 'def'");
+    }
+    const start = this.advance();
     const nameToken = this.expect("identifier", "Expected function name");
     const params = this.parseParameterList(false);
     let returnType;
@@ -4423,7 +5930,10 @@ class Parser {
     };
   }
   parseFunctionExpression() {
-    const start = this.expect("function");
+    if (!this.isFunctionKeyword(this.current())) {
+      this.fail(this.current(), "Expected 'function', 'fn', or 'def'");
+    }
+    const start = this.advance();
     const params = this.parseParameterList(false);
     let returnType;
     if (this.match(":")) {
@@ -4439,7 +5949,7 @@ class Parser {
     };
   }
   parseNameWithQuestion() {
-    const token = this.expect("identifier", "Expected name");
+    const token = this.isNameToken(this.current()) ? this.advance() : this.expect("identifier", "Expected name");
     let name = token.lexeme;
     let end = token.span.end;
     const next = this.current();
@@ -4478,14 +5988,29 @@ class Parser {
     };
   }
   parseClassMember(className) {
-    const token = this.current();
-    if (token.kind === "var" || token.kind === "let" || token.kind === "const") {
-      return this.parseFieldDeclaration();
+    let token = this.current();
+    let isStatic = false;
+    let staticToken;
+    if (token.kind === "static") {
+      staticToken = this.advance();
+      isStatic = true;
+      token = this.current();
     }
-    if (token.kind === "function") {
+    if (token.kind === "var" || token.kind === "let" || token.kind === "const") {
+      const field = this.parseFieldDeclaration();
+      if (isStatic) {
+        field.static = true;
+        field.span = { start: staticToken.span.start, end: field.span.end };
+      }
+      return field;
+    }
+    if (this.isFunctionKeyword(token)) {
       const start = this.advance();
       const nameInfo = this.parseNameWithQuestion();
       if (nameInfo.name === className) {
+        if (isStatic) {
+          this.fail(staticToken, "A constructor cannot be 'static'");
+        }
         return this.parseConstructorRest(start.span.start, start.span);
       }
       const params = this.parseParameterList(false);
@@ -4493,18 +6018,27 @@ class Parser {
       if (this.match(":"))
         returnType = this.parseType();
       const body = this.parseBlockStatement();
-      return {
+      const method = {
         kind: "MethodDeclaration",
         name: nameInfo.name,
         params,
         returnType,
         body,
-        span: { start: start.span.start, end: body.span.end }
+        span: {
+          start: staticToken?.span.start ?? start.span.start,
+          end: body.span.end
+        }
       };
+      if (isStatic)
+        method.static = true;
+      return method;
     }
-    if (token.kind === "identifier" && token.lexeme === "constructor") {
+    if (!isStatic && token.kind === "identifier" && token.lexeme === "constructor") {
       const start = this.advance();
       return this.parseConstructorRest(start.span.start, start.span);
+    }
+    if (isStatic) {
+      this.fail(token, `Expected a field or method after 'static', but found ${describeToken(token)}`);
     }
     if (UNSUPPORTED_DECLARATION_KEYWORDS.has(token.kind)) {
       this.fail(token, `'${token.lexeme}' class members are not supported in Phase 2`);
@@ -4547,6 +6081,13 @@ class Parser {
   }
   parseIfStatement(unless) {
     const startToken = unless ? this.expect("unless") : this.expect("if");
+    return this.parseIfRest(startToken, unless);
+  }
+  parseElsifStatement() {
+    const startToken = this.expect("elsif");
+    return this.parseIfRest(startToken, false);
+  }
+  parseIfRest(startToken, unless) {
     let test = this.parseCondition();
     if (unless)
       test = this.negate(test);
@@ -4556,9 +6097,15 @@ class Parser {
       if (this.check("if") || this.check("unless")) {
         const nested = this.parseIfStatement(this.check("unless"));
         alternate = this.syntheticBlock(nested);
+      } else if (this.check("elsif")) {
+        const nested = this.parseElsifStatement();
+        alternate = this.syntheticBlock(nested);
       } else {
         alternate = this.parseStatementBody();
       }
+    } else if (this.check("elsif")) {
+      const nested = this.parseElsifStatement();
+      alternate = this.syntheticBlock(nested);
     }
     return {
       kind: "If",
@@ -4663,7 +6210,7 @@ class Parser {
     const expr = this.parseExpression();
     const token = this.current();
     if (ASSIGNMENT_OPERATORS.has(token.kind)) {
-      if (expr.kind !== "Identifier" && expr.kind !== "MemberExpression" && expr.kind !== "IndexExpression") {
+      if (expr.kind !== "Identifier" && expr.kind !== "MemberExpression" && expr.kind !== "IndexExpression" || (expr.kind === "MemberExpression" || expr.kind === "IndexExpression") && expr.optional) {
         this.fail(token, "Invalid assignment target");
       }
       this.advance();
@@ -4698,7 +6245,7 @@ class Parser {
     return this.parseConditional();
   }
   parseConditional() {
-    const test = this.parseLogicalOr();
+    const test = this.parseNullishCoalescing();
     if (!this.match("?"))
       return test;
     const consequent = this.parseExpression();
@@ -4711,6 +6258,36 @@ class Parser {
       alternate,
       span: { start: test.span.start, end: alternate.span.end }
     };
+  }
+  parseNullishCoalescing() {
+    let left = this.parseRange();
+    while (this.check("??")) {
+      this.advance();
+      const right = this.parseRange();
+      left = {
+        kind: "BinaryExpression",
+        operator: "??",
+        left,
+        right,
+        span: { start: left.span.start, end: right.span.end }
+      };
+    }
+    return left;
+  }
+  parseRange() {
+    const start = this.parseLogicalOr();
+    if (!this.check("..") && !this.check("..."))
+      return start;
+    const operator = this.advance();
+    const end = this.parseLogicalOr();
+    const node = {
+      kind: "RangeExpression",
+      start,
+      end,
+      inclusive: operator.kind === "..",
+      span: { start: start.span.start, end: end.span.end }
+    };
+    return node;
   }
   parseBinaryLevel(operators, next) {
     let left = next();
@@ -4784,6 +6361,45 @@ class Parser {
           span: { start: expr.span.start, end: close.span.end }
         };
         expr = call;
+        continue;
+      }
+      if (this.check("?.")) {
+        this.advance();
+        if (this.check("(")) {
+          const { args, close } = this.parseArgumentList();
+          const call = {
+            kind: "CallExpression",
+            callee: expr,
+            args,
+            optional: true,
+            span: { start: expr.span.start, end: close.span.end }
+          };
+          expr = call;
+          continue;
+        }
+        if (this.match("[")) {
+          const index = this.parseExpression();
+          const close = this.expect("]", "Expected ']' after index expression");
+          const indexed = {
+            kind: "IndexExpression",
+            object: expr,
+            index,
+            optional: true,
+            span: { start: expr.span.start, end: close.span.end }
+          };
+          expr = indexed;
+          continue;
+        }
+        const propertyInfo = this.parseNameWithQuestion();
+        const member = {
+          kind: "MemberExpression",
+          object: expr,
+          property: propertyInfo.name,
+          propertySpan: propertyInfo.span,
+          optional: true,
+          span: { start: expr.span.start, end: propertyInfo.span.end }
+        };
+        expr = member;
         continue;
       }
       if (this.match(".")) {
@@ -4940,7 +6556,7 @@ class Parser {
     if (token.kind === "{") {
       return this.parseObjectLiteral();
     }
-    if (token.kind === "function") {
+    if (this.isFunctionKeyword(token)) {
       return this.parseFunctionExpression();
     }
     if (token.kind === "new") {
@@ -4980,7 +6596,7 @@ class Parser {
       while (true) {
         const keyToken = this.current();
         let key;
-        if (keyToken.kind === "identifier") {
+        if (this.isNameToken(keyToken)) {
           key = keyToken.lexeme;
           this.advance();
         } else if (keyToken.kind === "string") {
@@ -5136,8 +6752,22 @@ function compileModuleGraph(source, fileName, options = {}) {
         phase: "type"
       });
     }
-    const tokens = tokenize(moduleSource, { file: diagnosticName });
-    const ast = parse(tokens, diagnosticName);
+    const enrichError = (error) => {
+      if (!(error instanceof CompileError))
+        return error;
+      return new CompileError(error.diagnostics.map((diagnostic) => diagnostic.file === diagnosticName ? attachSourceLine(diagnostic, moduleSource) : diagnostic));
+    };
+    const failHere = (diag) => {
+      throw new CompileError(attachSourceLine({ ...diag, file: diagnosticName }, moduleSource));
+    };
+    let tokens;
+    let ast;
+    try {
+      tokens = tokenize(moduleSource, { file: diagnosticName });
+      ast = parse(tokens, diagnosticName);
+    } catch (error) {
+      throw enrichError(error);
+    }
     visiting.push(id);
     const imports = new Map;
     for (const statement of ast.body) {
@@ -5145,7 +6775,7 @@ function compileModuleGraph(source, fileName, options = {}) {
         continue;
       const location = statement.specifierSpan.start;
       if (placeholder) {
-        failAt(diagnosticName, {
+        failHere({
           line: location.line,
           column: location.column,
           message: `Relative module import '${statement.specifier}' requires a source file name`,
@@ -5156,7 +6786,7 @@ function compileModuleGraph(source, fileName, options = {}) {
       const cycleStart = visiting.indexOf(targetId);
       if (cycleStart !== -1) {
         const chain = [...visiting.slice(cycleStart), targetId].map(displayForCycle).join(" -> ");
-        failAt(diagnosticName, {
+        failHere({
           line: location.line,
           column: location.column,
           message: `Circular import detected: ${chain}`,
@@ -5165,7 +6795,7 @@ function compileModuleGraph(source, fileName, options = {}) {
       }
       const targetSource = host.readFile(targetId);
       if (targetSource === undefined) {
-        failAt(diagnosticName, {
+        failHere({
           line: location.line,
           column: location.column,
           message: `Cannot resolve module '${statement.specifier}' (looked for '${targetId}')`,
@@ -5183,6 +6813,8 @@ function compileModuleGraph(source, fileName, options = {}) {
       info = checked.info;
       exports = checked.exports;
       classes = checked.classes;
+    } catch (error) {
+      throw enrichError(error);
     } finally {
       visiting.pop();
     }
@@ -5409,12 +7041,16 @@ function buildProject(options) {
   };
   for (const filePath of files) {
     let code;
+    let sourceForFile = "";
     try {
-      code = compile(readFileSync2(filePath, "utf8"), { fileName: filePath }).code;
+      sourceForFile = readFileSync2(filePath, "utf8");
+      code = compile(sourceForFile, { fileName: filePath }).code;
     } catch (error) {
       failed.push(filePath);
       if (error instanceof CompileError) {
-        addDiagnostic(error.message);
+        const enriched = error.diagnostics.map((diagnostic) => diagnostic.file === filePath ? attachSourceLine(diagnostic, sourceForFile) : diagnostic);
+        addDiagnostic(enriched.map(formatDiagnostic).join(`
+`));
       } else {
         addDiagnostic(`tragc: cannot compile '${filePath}': ${messageOf(error)}`);
       }
@@ -5435,7 +7071,7 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "0.2.0";
+var VERSION = "0.3.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir] [--watch]
 
@@ -5628,7 +7264,9 @@ ${USAGE}`);
     result = compile(source, { fileName: input });
   } catch (error) {
     if (error instanceof CompileError) {
-      stderr(`${error.message}
+      const enriched = error.diagnostics.map((diagnostic) => diagnostic.file === input ? attachSourceLine(diagnostic, source) : diagnostic);
+      stderr(`${enriched.map(formatDiagnostic).join(`
+`)}
 `);
       return 1;
     }

@@ -476,7 +476,8 @@ describe("phase 2 type checker", () => {
     expect(messages("const a = [1]\na.select(x => x + 1)")[0]).toContain(
       "Callback for '.select' must return 'bool', but returns 'int'",
     );
-    expect(messages("const a = [1]\na.push(2)")[0]).toContain("Array has no method 'push'");
+    expect(() => compile("var a = [1]\nconst n = a.push(2)")).not.toThrow();
+    expect(messages("const a = [1]\na.emojify()")[0]).toContain("Array has no method 'emojify'");
   });
 
   test("checks structural objects and width subtyping", () => {

@@ -57,11 +57,55 @@ export type TypeNode =
 
 export type DeclarationKind = "var" | "const";
 
+export interface NameBindingPattern extends BaseNode {
+  kind: "NamePattern";
+  name: string;
+  defaultValue?: Expression;
+}
+
+export interface ArrayBindingPattern extends BaseNode {
+  kind: "ArrayPattern";
+  /** Null entries are holes (`[a, , c]`); a `RestPattern` may appear last. */
+  elements: Array<BindingPattern | null>;
+  defaultValue?: Expression;
+}
+
+export interface ObjectBindingPatternProperty {
+  key: string;
+  target: BindingPattern;
+  span: SourceSpan;
+}
+
+export interface ObjectBindingPattern extends BaseNode {
+  kind: "ObjectPattern";
+  properties: ObjectBindingPatternProperty[];
+  defaultValue?: Expression;
+}
+
+export interface RestBindingPattern extends BaseNode {
+  kind: "RestPattern";
+  target: BindingPattern;
+}
+
+export type BindingPattern =
+  | NameBindingPattern
+  | ArrayBindingPattern
+  | ObjectBindingPattern
+  | RestBindingPattern;
+
 export interface VarBinding {
   name: string;
+  /** Present for destructuring bindings (`const [a, b] = ...`, `const { x } = ...`). */
+  pattern?: BindingPattern;
   typeAnnotation?: TypeNode;
   initializer?: Expression;
   span: SourceSpan;
+}
+
+/** Inline raw JavaScript escape hatch: `jscode { ... }`. Emitted verbatim. */
+export interface JsCodeStatement extends BaseNode {
+  kind: "JsCode";
+  code: string;
 }
 
 export interface VarDeclStatement extends BaseNode {
@@ -133,6 +177,7 @@ export interface FieldDeclaration extends BaseNode {
   declarationKind: DeclarationKind;
   typeAnnotation?: TypeNode;
   initializer?: Expression;
+  static?: boolean;
 }
 
 export interface ConstructorDeclaration extends BaseNode {
@@ -148,6 +193,7 @@ export interface MethodDeclaration extends BaseNode {
   params: Parameter[];
   returnType?: TypeNode;
   body: BlockStatement;
+  static?: boolean;
 }
 
 export interface ClassDeclaration extends BaseNode {
@@ -228,6 +274,7 @@ export interface ExpressionStatement extends BaseNode {
 
 export type Statement =
   | VarDeclStatement
+  | JsCodeStatement
   | AmbientDeclaration
   | ImportDeclaration
   | FunctionDeclaration
@@ -300,12 +347,22 @@ export interface MemberExpression extends BaseNode {
   object: Expression;
   property: string;
   propertySpan: SourceSpan;
+  optional?: boolean;
 }
 
 export interface IndexExpression extends BaseNode {
   kind: "IndexExpression";
   object: Expression;
   index: Expression;
+  optional?: boolean;
+}
+
+/** Inclusive (`1..5`) or exclusive (`1...5`) integer range. */
+export interface RangeExpression extends BaseNode {
+  kind: "RangeExpression";
+  start: Expression;
+  end: Expression;
+  inclusive: boolean;
 }
 
 export interface ArrayLiteral extends BaseNode {
@@ -361,7 +418,8 @@ export type BinaryOperator =
   | "^"
   | "|"
   | "&&"
-  | "||";
+  | "||"
+  | "??";
 
 export interface BinaryExpression extends BaseNode {
   kind: "BinaryExpression";
@@ -381,6 +439,7 @@ export interface CallExpression extends BaseNode {
   kind: "CallExpression";
   callee: Expression;
   args: Expression[];
+  optional?: boolean;
 }
 
 export interface NewExpression extends BaseNode {
@@ -402,6 +461,7 @@ export type Expression =
   | SuperExpression
   | MemberExpression
   | IndexExpression
+  | RangeExpression
   | ArrayLiteral
   | ObjectLiteral
   | FunctionExpression
