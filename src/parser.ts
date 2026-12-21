@@ -41,6 +41,8 @@ import type {
   Parameter,
   Program,
   RangeExpression,
+  RegexLiteral,
+  AwaitExpression,
   RestBindingPattern,
   ReturnStatement,
   Statement,
@@ -173,6 +175,7 @@ export class Parser {
       next.kind === "let" ||
       next.kind === "const" ||
       this.isFunctionKeyword(next) ||
+      (next.kind === "async" && this.isFunctionKeyword(this.peek(2))) ||
       next.kind === "class"
     );
   }
@@ -268,6 +271,10 @@ export class Parser {
         return this.parseIfStatement(true);
       case "while":
         return this.parseWhileStatement();
+      case "loop":
+        return this.parseLoopStatement();
+      case "async":
+        return this.parseAsyncStatement();
       case "for":
         return this.parseForStatement();
       case "try":
@@ -333,6 +340,14 @@ export class Parser {
 
     if (this.isFunctionKeyword(exported)) {
       const declaration = this.parseFunctionDeclaration();
+      declaration.exported = true;
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+
+    if (exported.kind === "async" && this.isFunctionKeyword(this.peek())) {
+      this.advance(); // consume async
+      const declaration = this.parseFunctionDeclaration(true);
       declaration.exported = true;
       declaration.span = { start: exportToken.span.start, end: declaration.span.end };
       return declaration;
@@ -655,6 +670,7 @@ export class Parser {
     return {
       kind: "JsCode",
       code: token.jscode ?? "",
+      language: token.polyglot ?? "js",
       span: token.span,
     };
   }
@@ -970,6 +986,11 @@ export class Parser {
       while (true) {
         let propertyKind: DeclarationKind | undefined;
         let startToken = this.current();
+        let rest = false;
+        if (this.match("...")) {
+          rest = true;
+          startToken = this.previous();
+        }
         if (allowProperties && (this.check("var") || this.check("let") || this.check("const"))) {
           startToken = this.advance();
           propertyKind = startToken.kind === "var" ? "var" : "const";
@@ -983,6 +1004,9 @@ export class Parser {
 
         let defaultValue: Expression | undefined;
         if (this.match("=")) {
+          if (rest) {
+            this.fail(this.previous(), "A rest parameter cannot have a default value");
+          }
           defaultValue = this.parseExpression();
         }
 
@@ -992,12 +1016,16 @@ export class Parser {
           name: paramName.lexeme,
           typeAnnotation,
           defaultValue,
+          rest,
           propertyKind,
           span: { start: startToken.span.start, end: paramEnd.end },
         });
 
         if (!this.match(",")) break;
         if (this.check(")")) break; // allow trailing comma
+        if (rest) {
+          this.fail(this.current(), "A rest parameter must be the last parameter");
+        }
       }
     }
 
@@ -1005,7 +1033,7 @@ export class Parser {
     return params;
   }
 
-  private parseFunctionDeclaration(): FunctionDeclaration {
+  private parseFunctionDeclaration(asyncFlag = false): FunctionDeclaration {
     if (!this.isFunctionKeyword(this.current())) {
       this.fail(this.current(), "Expected 'function', 'fn', or 'def'");
     }
@@ -1026,11 +1054,31 @@ export class Parser {
       params,
       returnType,
       body,
+      ...(asyncFlag ? { async: true } : {}),
       span: { start: start.span.start, end: body.span.end },
     };
   }
 
-  private parseFunctionExpression(): FunctionExpression {
+  private parseAsyncStatement(): Statement {
+    const start = this.expect("async");
+    if (this.isFunctionKeyword(this.current())) {
+      const declaration = this.parseFunctionDeclaration(true);
+      declaration.span = { start: start.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    // Async arrow function expression.
+    if (this.isArrowStartAfterAsync()) {
+      const expr = this.parseArrowFunction(true);
+      return {
+        kind: "ExpressionStatement",
+        expression: expr,
+        span: { start: start.span.start, end: expr.span.end },
+      };
+    }
+    this.fail(this.current(), "Expected 'function' or arrow parameters after 'async'");
+  }
+
+  private parseFunctionExpression(asyncFlag = false): FunctionExpression {
     if (!this.isFunctionKeyword(this.current())) {
       this.fail(this.current(), "Expected 'function', 'fn', or 'def'");
     }
@@ -1049,6 +1097,7 @@ export class Parser {
       params,
       returnType,
       body,
+      ...(asyncFlag ? { async: true } : {}),
       span: { start: start.span.start, end: body.span.end },
     };
   }
@@ -1117,9 +1166,11 @@ export class Parser {
     let visibilityToken: Token | undefined;
     let isStatic = false;
     let staticToken: Token | undefined;
+    let isAsync = false;
+    let asyncToken: Token | undefined;
 
-    // Accept modifiers in either order (public static / static public).
-    for (let i = 0; i < 2; i++) {
+    // Accept modifiers in any order (public static async / async static ...).
+    for (let i = 0; i < 3; i++) {
       if (!visibility && this.isVisibilityKeyword(this.current().kind)) {
         visibilityToken = this.advance();
         visibility = visibilityToken.kind as Visibility;
@@ -1132,9 +1183,15 @@ export class Parser {
         token = this.current();
         continue;
       }
+      if (!isAsync && this.current().kind === "async") {
+        asyncToken = this.advance();
+        isAsync = true;
+        token = this.current();
+        continue;
+      }
       break;
     }
-    const startToken = visibilityToken ?? staticToken;
+    const startToken = visibilityToken ?? staticToken ?? asyncToken;
 
     if (token.kind === "var" || token.kind === "let" || token.kind === "const") {
       const field = this.parseFieldDeclaration();
@@ -1173,6 +1230,7 @@ export class Parser {
       };
       if (isStatic) method.static = true;
       if (visibility) method.visibility = visibility;
+      if (isAsync) method.async = true;
       return method;
     }
 
@@ -1316,6 +1374,23 @@ export class Parser {
       kind: "While",
       test,
       body,
+      span: { start: start.span.start, end: body.span.end },
+    };
+  }
+
+  private parseLoopStatement(): WhileStatement {
+    const start = this.expect("loop");
+    const body = this.check("{") ? this.parseBlockStatement() : this.parseStatementBody();
+    const test: Expression = {
+      kind: "BooleanLiteral",
+      value: true,
+      span: start.span,
+    };
+    return {
+      kind: "While",
+      test,
+      body,
+      loop: true,
       span: { start: start.span.start, end: body.span.end },
     };
   }
@@ -1656,6 +1731,16 @@ export class Parser {
         span: { start: start.span.start, end: argument.span.end },
       };
     }
+    if (token.kind === "await") {
+      const start = this.advance();
+      const argument = this.parseUnary();
+      const node: AwaitExpression = {
+        kind: "AwaitExpression",
+        argument,
+        span: { start: start.span.start, end: argument.span.end },
+      };
+      return node;
+    }
     return this.parsePostfix();
   }
 
@@ -1764,6 +1849,9 @@ export class Parser {
   }
 
   private isArrowStart(): boolean {
+    if (this.current().kind === "async") {
+      return this.isArrowStartAfterAsync();
+    }
     if (this.current().kind === "identifier" && this.peek().kind === "=>") {
       return true;
     }
@@ -1774,8 +1862,22 @@ export class Parser {
     return after?.kind === "=>" || after?.kind === ":";
   }
 
-  private parseArrowFunction(): FunctionExpression {
-    const start = this.current().span.start;
+  private isArrowStartAfterAsync(): boolean {
+    const next = this.peek();
+    if (next.kind === "identifier" && this.peek(2).kind === "=>") return true;
+    if (next.kind !== "(") return false;
+    const closeIndex = this.matchingParenIndex(this.pos + 1);
+    if (closeIndex === null) return false;
+    const after = this.tokens[closeIndex + 1];
+    return after?.kind === "=>" || after?.kind === ":";
+  }
+
+  private parseArrowFunction(asyncFlag = false): FunctionExpression {
+    let start = this.current().span.start;
+    if (this.check("async")) {
+      start = this.advance().span.start;
+      asyncFlag = true;
+    }
     let params: Parameter[];
 
     if (this.current().kind === "identifier") {
@@ -1804,6 +1906,7 @@ export class Parser {
         params,
         returnType,
         body,
+        ...(asyncFlag ? { async: true } : {}),
         span: { start, end: body.span.end },
       };
     }
@@ -1819,6 +1922,7 @@ export class Parser {
         span: expressionBody.span,
       },
       expressionBody,
+      ...(asyncFlag ? { async: true } : {}),
       span: { start, end: expressionBody.span.end },
     };
   }
@@ -1848,6 +1952,18 @@ export class Parser {
       return this.parseStringToken(token);
     }
 
+    if (token.kind === "regex") {
+      this.advance();
+      const regex: RegexLiteral = {
+        kind: "RegexLiteral",
+        pattern: token.regex?.pattern ?? "",
+        flags: token.regex?.flags ?? "",
+        raw: token.lexeme,
+        span: token.span,
+      };
+      return regex;
+    }
+
     if (token.kind === "true" || token.kind === "false") {
       this.advance();
       return {
@@ -1870,6 +1986,17 @@ export class Parser {
     if (token.kind === "super") {
       this.advance();
       return { kind: "SuperExpression", span: token.span };
+    }
+
+    if (token.kind === "async") {
+      this.advance();
+      if (this.isFunctionKeyword(this.current())) {
+        return this.parseFunctionExpression(true);
+      }
+      if (this.isArrowStartAfterAsync()) {
+        return this.parseArrowFunction(true);
+      }
+      this.fail(this.current(), "Expected 'function' or arrow parameters after 'async'");
     }
 
     if (token.kind === "identifier") {

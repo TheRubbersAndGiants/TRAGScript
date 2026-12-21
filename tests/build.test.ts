@@ -12,9 +12,11 @@ import { dirname, join } from "node:path";
 import {
   buildProject,
   BuildError,
+  compileStylesheet,
   isExcluded,
   loadBuildConfig,
   resolveBuildSettings,
+  stripFrontMatter,
 } from "../src/build.ts";
 
 const tempDirs: string[] = [];
@@ -184,6 +186,100 @@ describe("tragc build project API", () => {
     const file = join(fileDir, "not-a-dir.trag");
     writeFile(file, "const x = 1\n");
     expect(() => buildProject({ cwd: fileDir, inputArg: file })).toThrow("not a directory");
+  });
+
+  test("reads package.json trag/tragscript config before trag.config.json", () => {
+    const dir = tempDir();
+    writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "demo",
+        trag: { inputDir: "app", outputDir: "public", exclude: ["drafts"] },
+      }),
+    );
+    writeFile(
+      join(dir, "trag.config.json"),
+      JSON.stringify({ inputDir: "ignored" }),
+    );
+    writeFile(join(dir, "app", "main.trag"), 'puts("from pkg")\n');
+    writeFile(join(dir, "app", "drafts", "skip.trag"), 'puts("skip")\n');
+
+    expect(loadBuildConfig(dir)).toEqual({
+      inputDir: "app",
+      outputDir: "public",
+      exclude: ["drafts"],
+    });
+    const result = buildProject({ cwd: dir });
+    expect(result.settings.inputDir).toBe(join(dir, "app"));
+    expect(result.compiled).toEqual([join(dir, "public", "main.js")]);
+    expect(readFileSync(join(dir, "public", "main.js"), "utf8")).toBe(
+      'console.log("from pkg");\n',
+    );
+    expect(existsSync(join(dir, "public", "drafts", "skip.js"))).toBe(false);
+
+    const aliasDir = tempDir();
+    writeFile(
+      join(aliasDir, "package.json"),
+      JSON.stringify({ tragscript: { inputDir: "src" } }),
+    );
+    writeFile(join(aliasDir, "src", "alias.trag"), 'puts("alias")\n');
+    expect(loadBuildConfig(aliasDir)).toEqual({ inputDir: "src" });
+    expect(buildProject({ cwd: aliasDir }).compiled).toEqual([
+      join(aliasDir, "src", "alias.js"),
+    ]);
+
+    const fallbackDir = tempDir();
+    writeFile(
+      join(fallbackDir, "package.json"),
+      JSON.stringify({ name: "no-trag-config" }),
+    );
+    writeFile(
+      join(fallbackDir, "trag.config.json"),
+      JSON.stringify({ inputDir: "fallback" }),
+    );
+    expect(loadBuildConfig(fallbackDir)).toEqual({ inputDir: "fallback" });
+
+    const invalidPkg = tempDir();
+    writeFile(
+      join(invalidPkg, "package.json"),
+      JSON.stringify({ trag: { inputDir: 42 } }),
+    );
+    expect(() => loadBuildConfig(invalidPkg)).toThrow("field 'trag'");
+    expect(() => loadBuildConfig(invalidPkg)).toThrow("'inputDir' must be a non-empty string");
+  });
+
+  test("compiles SCSS/Sass stylesheets, strips front matter, and keeps .js valid", () => {
+    const dir = tempDir();
+    const src = join(dir, "src");
+    const styles = "$brand: #c00;\n.card { color: $brand; .title { font-weight: bold; } }\n";
+    writeFile(join(src, "theme.scss"), styles);
+    writeFile(join(src, "legacy.sass"), "$c: blue\n.box\n  color: $c\n");
+    writeFile(
+      join(src, "page.trag"),
+      "---\ntitle: Front matter\nlayout: default\n---\nputs(\"body\")\n",
+    );
+
+    const result = buildProject({ cwd: dir, inputArg: "src" });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.compiled).toEqual([
+      join(src, "legacy.css"),
+      join(src, "page.js"),
+      join(src, "theme.css"),
+    ]);
+    expect(readFileSync(join(src, "page.js"), "utf8")).toBe('console.log("body");\n');
+    expect(readFileSync(join(src, "theme.css"), "utf8")).toContain("color: #c00;");
+    expect(readFileSync(join(src, "theme.css"), "utf8")).toContain("font-weight: bold;");
+    expect(readFileSync(join(src, "legacy.css"), "utf8")).toContain("color: blue;");
+
+    expect(stripFrontMatter("---\ntitle: Hi\n---\n<html></html>")).toBe(
+      "<html></html>",
+    );
+    expect(stripFrontMatter("---\n---\nbody")).toBe("body");
+    expect(stripFrontMatter("<html></html>")).toBe("<html></html>");
+    expect(stripFrontMatter("--- not front matter\n")).toBe("--- not front matter\n");
+    expect(compileStylesheet("$x: 2px; .a { margin: $x; }", join(src, "inline.scss"))).toContain(
+      "margin: 2px;",
+    );
   });
 
   test("resolves default build settings and excludes paths/globs", () => {

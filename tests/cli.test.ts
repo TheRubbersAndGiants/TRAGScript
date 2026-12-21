@@ -350,11 +350,13 @@ describe("tragc CLI", () => {
 
     const help = runCli(["build", "--help"]);
     expect(help.exitCode).toBe(0);
-    expect(help.stdout).toContain("tragc build [dir] [--watch]");
+    expect(help.stdout).toContain("tragc build [dir]");
+    expect(help.stdout).toContain("tragc serve [dir] [--port <number>]");
+    expect(help.stdout).toContain("tragc run <file.trag|file.tragscript>");
   });
 
   test(
-    "build --watch rebuilds when a .trag file changes",
+    "serve compiles sources, serves static files, strips front matter, and rebuilds",
     async () => {
       const dir = tempDir();
       const src = join(dir, "src");
@@ -362,10 +364,15 @@ describe("tragc CLI", () => {
       const source = join(src, "app.trag");
       const output = join(src, "app.js");
       writeFileSync(source, 'puts("first")\n');
+      writeFileSync(join(src, "style.scss"), "$c: crimson;\nbody { color: $c; }\n");
+      writeFileSync(
+        join(src, "index.html"),
+        "---\ntitle: Demo\n---\n<!doctype html><html><body><h1>Hi</h1><script type=\"module\" src=\"/app.js\"></script></body></html>\n",
+      );
 
       const child = spawn(
         "bun",
-        ["run", join(REPO_ROOT, "src", "cli.ts"), "build", "src", "--watch"],
+        ["run", join(REPO_ROOT, "src", "cli.ts"), "serve", "src", "--port", "0"],
         { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
       );
       let stdout = "";
@@ -378,18 +385,39 @@ describe("tragc CLI", () => {
       });
 
       try {
+        await waitFor(() => stdout.includes("tragc: serving"));
+        const portMatch = /http:\/\/localhost:(\d+)/.exec(stdout);
+        expect(portMatch).not.toBeNull();
+        const port = Number(portMatch![1]);
         await waitFor(() => existsSync(output));
         expect(readFileSync(output, "utf8")).toBe('console.log("first");\n');
-        await waitFor(() => stdout.includes("tragc: watching"));
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(readFileSync(join(src, "style.css"), "utf8")).toContain(
+          "color: crimson;",
+        );
 
+        const page = await fetch(`http://localhost:${port}/`);
+        const html = await page.text();
+        expect(page.status).toBe(200);
+        expect(html.startsWith("---")).toBe(false);
+        expect(html).not.toContain("title: Demo");
+        expect(html).toContain("<!doctype html>");
+        expect(html).toContain("/__tragc/reload");
+        expect(html).toContain("EventSource");
+
+        const appResponse = await fetch(`http://localhost:${port}/app.js`);
+        expect(await appResponse.text()).toBe('console.log("first");\n');
+
+        const missing = await fetch(`http://localhost:${port}/nope.txt`);
+        expect(missing.status).toBe(404);
+
+        await new Promise((resolve) => setTimeout(resolve, 100));
         writeFileSync(source, 'puts("second")\n');
         await waitFor(
           () =>
             existsSync(output) &&
             readFileSync(output, "utf8") === 'console.log("second");\n',
         );
-        await waitFor(() => stdout.includes("tragc: rebuilt 1 file(s)"));
+        await waitFor(() => stdout.includes("tragc: rebuilt 2 file(s)"));
         expect(stderr).toBe("");
       } finally {
         child.kill("SIGTERM");
@@ -431,7 +459,7 @@ describe("tragc CLI", () => {
       readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("tragscript");
-    expect(pkg.version).toBe("0.4.0");
+    expect(pkg.version).toBe("0.5.0");
     expect(pkg.bin).toEqual({ tragc: "./dist/cli.js" });
     expect(pkg.files).toEqual(["dist", "syntaxes", "editors", "README.md", "LICENSE"]);
     expect((pkg.scripts as Record<string, string>).build).toBe(
@@ -453,14 +481,14 @@ describe("tragc CLI", () => {
 
     const viaBun = spawnSync("bun", [cli, "--version"], { encoding: "utf8" });
     expect(viaBun.status).toBe(0);
-    expect(viaBun.stdout).toBe("tragc 0.4.0\n");
+    expect(viaBun.stdout).toBe("tragc 0.5.0\n");
 
     const nodeAvailable =
       spawnSync("node", ["--version"], { encoding: "utf8" }).status === 0;
     if (nodeAvailable) {
       const viaNode = spawnSync("node", [cli, "--version"], { encoding: "utf8" });
       expect(viaNode.status).toBe(0);
-      expect(viaNode.stdout).toBe("tragc 0.4.0\n");
+      expect(viaNode.stdout).toBe("tragc 0.5.0\n");
 
       const dir = tempDir();
       writeFileSync(join(dir, "app.trag"), 'puts("bundled")\n');

@@ -78,6 +78,65 @@ const WORD_OPERATOR_ALIASES: Readonly<Record<string, TokenKind>> = {
   not: "!",
 };
 
+/** Polyglot raw-code block keywords mapped to their language identifier. */
+const POLYGLOT_LANGUAGES: Readonly<Record<string, string>> = {
+  jscode: "js",
+  ecmacode: "ecma",
+  jscriptcode: "jscript",
+  tscode: "ts",
+  flowcode: "flow",
+  assemblycode: "assembly",
+  coffeecode: "coffee",
+  ascode: "as",
+};
+
+/** Keywords after which a `/` inside a polyglot block begins a regex literal. */
+const POLYGLOT_REGEX_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
+  "await",
+  "case",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "export",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "while",
+  "yield",
+]);
+
+/** Returns true when a `/` following `previous` starts a regex literal. */
+function regexAllowedAfter(previous: Token | undefined): boolean {
+  if (!previous) return true;
+  switch (previous.kind) {
+    case "identifier":
+    case "number":
+    case "string":
+    case "regex":
+    case "true":
+    case "false":
+    case "null":
+    case "this":
+    case "super":
+    case ")":
+    case "]":
+    case "}":
+    case "++":
+    case "--":
+      return false;
+    default:
+      return true;
+  }
+}
+
 function isWhitespace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\v" || ch === "\f" || ch === "\u00a0" || ch === "\ufeff";
 }
@@ -154,6 +213,8 @@ export class Lexer {
         token = this.scanNumber(start, sawNewline);
       } else if (ch === '"' || ch === "'") {
         token = this.scanString(start, sawNewline);
+      } else if (ch === "/" && regexAllowedAfter(tokens[tokens.length - 1])) {
+        token = this.scanRegex(start, sawNewline);
       } else {
         const punctuator = this.matchPunctuator();
         if (!punctuator) {
@@ -281,9 +342,14 @@ export class Lexer {
       this.advance();
     }
     const lexeme = this.source.slice(startIndex, this.index);
-    if (lexeme === "jscode") {
-      const jsToken = this.tryScanJsCodeBlock(start, sawNewline, startIndex);
-      if (jsToken) return jsToken;
+    if (Object.hasOwn(POLYGLOT_LANGUAGES, lexeme)) {
+      const rawToken = this.tryScanPolyglotBlock(
+        start,
+        sawNewline,
+        startIndex,
+        POLYGLOT_LANGUAGES[lexeme]!,
+      );
+      if (rawToken) return rawToken;
     }
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme)
       ? WORD_OPERATOR_ALIASES[lexeme]
@@ -300,15 +366,16 @@ export class Lexer {
   }
 
   /**
-   * When `jscode` is followed by `{`, consumes a raw JavaScript block using
-   * brace-depth matching that ignores braces inside strings, template
-   * literals, and comments. Returns null (restoring lexer state) when the
-   * next non-trivia character is not `{`.
+   * When a polyglot keyword is followed by `{`, consumes a raw code block using
+   * brace-depth matching that ignores braces inside strings, template literals,
+   * regex literals, and line/block comments. Returns null (restoring lexer
+   * state) when the next non-trivia character is not `{`.
    */
-  private tryScanJsCodeBlock(
+  private tryScanPolyglotBlock(
     start: SourceLocation,
     sawNewline: boolean,
     startIndex: number,
+    language: string,
   ): Token | null {
     const saved = {
       index: this.index,
@@ -329,14 +396,54 @@ export class Lexer {
     this.advance(); // opening {
     const bodyStartIndex = this.index;
     let depth = 1;
+    let regexAllowed = true;
     while (!this.atEnd()) {
       const ch = this.peek();
       if (ch === '"' || ch === "'") {
         this.skipJsQuoted(ch, start);
+        regexAllowed = false;
         continue;
       }
       if (ch === "`") {
-        this.skipJsQuoted("`", start);
+        this.skipJsTemplate(start);
+        regexAllowed = false;
+        continue;
+      }
+      if (ch === "#" && this.peek(1) === "#" && this.peek(2) === "#") {
+        this.advance(); this.advance(); this.advance();
+        let closed = false;
+        while (!this.atEnd()) {
+          if (this.peek() === "#" && this.peek(1) === "#" && this.peek(2) === "#") {
+            this.advance(); this.advance(); this.advance();
+            closed = true;
+            break;
+          }
+          this.advance();
+        }
+        if (!closed) this.fail(start, "Unterminated polyglot block comment");
+        continue;
+      }
+      if (ch === "#") {
+        while (!this.atEnd() && !isLineTerminator(this.peek())) this.advance();
+        continue;
+      }
+      if (
+        language === "coffee" &&
+        ch === "/" &&
+        this.peek(1) === "/" &&
+        this.peek(2) === "/"
+      ) {
+        this.advance(); this.advance(); this.advance();
+        let closed = false;
+        while (!this.atEnd()) {
+          if (this.peek() === "/" && this.peek(1) === "/" && this.peek(2) === "/") {
+            this.advance(); this.advance(); this.advance();
+            closed = true;
+            break;
+          }
+          this.advance();
+        }
+        if (!closed) this.fail(start, "Unterminated polyglot block comment");
         continue;
       }
       if (ch === "/" && this.peek(1) === "/") {
@@ -362,9 +469,60 @@ export class Lexer {
         if (!closed) this.fail(commentStart, "Unterminated block comment");
         continue;
       }
+      if (ch === "/" && regexAllowed) {
+        const regexSaved = {
+          index: this.index,
+          offset: this.offset,
+          line: this.line,
+          column: this.column,
+          lastWasCR: this.lastWasCR,
+        };
+        if (this.trySkipRegex()) {
+          regexAllowed = false;
+          continue;
+        }
+        this.index = regexSaved.index;
+        this.offset = regexSaved.offset;
+        this.line = regexSaved.line;
+        this.column = regexSaved.column;
+        this.lastWasCR = regexSaved.lastWasCR;
+        this.advance();
+        regexAllowed = false;
+        continue;
+      }
+      if (isIdentifierStart(ch)) {
+        const wordStart = this.index;
+        this.advance();
+        while (!this.atEnd() && isIdentifierPart(this.peek())) this.advance();
+        const word = this.source.slice(wordStart, this.index);
+        regexAllowed = POLYGLOT_REGEX_PREFIX_KEYWORDS.has(word);
+        continue;
+      }
+      if (isDigit(ch)) {
+        this.advance();
+        while (!this.atEnd()) {
+          const next = this.peek();
+          if (/[0-9A-Za-z_.]/.test(next)) {
+            this.advance();
+            continue;
+          }
+          if (
+            (next === "+" || next === "-") &&
+            (this.source[this.index - 1] === "e" ||
+              this.source[this.index - 1] === "E")
+          ) {
+            this.advance();
+            continue;
+          }
+          break;
+        }
+        regexAllowed = false;
+        continue;
+      }
       if (ch === "{") {
         depth++;
         this.advance();
+        regexAllowed = true;
         continue;
       }
       if (ch === "}") {
@@ -378,17 +536,61 @@ export class Lexer {
             span: { start, end: this.location() },
             leadingNewline: sawNewline,
             jscode: code,
+            polyglot: language,
           };
         }
         this.advance();
+        regexAllowed = false;
         continue;
+      }
+      if (
+        (ch === "+" && this.peek(1) === "+") ||
+        (ch === "-" && this.peek(1) === "-")
+      ) {
+        this.advance();
+        this.advance();
+        regexAllowed = false;
+        continue;
+      }
+      if (ch === ")" || ch === "]") {
+        this.advance();
+        regexAllowed = false;
+        continue;
+      }
+      if (!isWhitespace(ch) && !isLineTerminator(ch)) {
+        regexAllowed = "=([{,;:!?&|+-*%^~<>".includes(ch);
       }
       this.advance();
     }
-    this.fail(start, "Unterminated jscode block");
+    this.fail(start, language === "js" ? "Unterminated jscode block" : "Unterminated polyglot block");
   }
 
-  /** Skips a quoted string/template inside a jscode block, honoring escapes. */
+  /** Attempts to skip a regex literal inside a polyglot block. */
+  private trySkipRegex(): boolean {
+    this.advance(); // opening /
+    let inClass = false;
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (isLineTerminator(ch)) return false;
+      if (ch === "\\") {
+        this.advance();
+        if (this.atEnd() || isLineTerminator(this.peek())) return false;
+        this.advance();
+        continue;
+      }
+      if (ch === "[") inClass = true;
+      else if (ch === "]") inClass = false;
+      else if (ch === "/" && !inClass) {
+        this.advance();
+        while (/[A-Za-z]/.test(this.peek())) this.advance();
+        return true;
+      }
+      this.advance();
+    }
+    return false;
+  }
+
+  /** Skips a quoted string inside a polyglot block, honoring escapes. */
   private skipJsQuoted(quote: string, blockStart: SourceLocation): void {
     this.advance(); // opening quote
     while (!this.atEnd()) {
@@ -401,6 +603,129 @@ export class Lexer {
       if (ch === quote) {
         this.advance();
         return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated jscode block");
+  }
+
+  /** Skips a JS/TS template literal inside a polyglot block. */
+  private skipJsTemplate(blockStart: SourceLocation): void {
+    this.advance(); // opening backtick
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === "\\") {
+        this.advance();
+        if (!this.atEnd()) this.advance();
+        continue;
+      }
+      if (ch === "`") {
+        this.advance();
+        return;
+      }
+      if (ch === "$" && this.peek(1) === "{") {
+        this.advance();
+        this.advance();
+        this.skipJsTemplateExpression(blockStart);
+        continue;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated jscode block");
+  }
+
+  /** Skips the JS expression inside a template literal's `${ ... }`. */
+  private skipJsTemplateExpression(blockStart: SourceLocation): void {
+    let depth = 1;
+    let regexAllowed = true;
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === '"' || ch === "'") {
+        this.skipJsQuoted(ch, blockStart);
+        regexAllowed = false;
+        continue;
+      }
+      if (ch === "`") {
+        this.skipJsTemplate(blockStart);
+        regexAllowed = false;
+        continue;
+      }
+      if (ch === "/" && this.peek(1) === "/") {
+        this.advance();
+        this.advance();
+        while (!this.atEnd() && !isLineTerminator(this.peek())) this.advance();
+        continue;
+      }
+      if (ch === "/" && this.peek(1) === "*") {
+        this.advance();
+        this.advance();
+        while (!this.atEnd()) {
+          if (this.peek() === "*" && this.peek(1) === "/") {
+            this.advance();
+            this.advance();
+            break;
+          }
+          this.advance();
+        }
+        continue;
+      }
+      if (ch === "/" && regexAllowed) {
+        const regexSaved = {
+          index: this.index,
+          offset: this.offset,
+          line: this.line,
+          column: this.column,
+          lastWasCR: this.lastWasCR,
+        };
+        if (this.trySkipRegex()) {
+          regexAllowed = false;
+          continue;
+        }
+        this.index = regexSaved.index;
+        this.offset = regexSaved.offset;
+        this.line = regexSaved.line;
+        this.column = regexSaved.column;
+        this.lastWasCR = regexSaved.lastWasCR;
+        this.advance();
+        regexAllowed = false;
+        continue;
+      }
+      if (ch === "{") {
+        depth++;
+        this.advance();
+        regexAllowed = true;
+        continue;
+      }
+      if (ch === "}") {
+        depth--;
+        this.advance();
+        if (depth === 0) return;
+        regexAllowed = false;
+        continue;
+      }
+      if (isIdentifierStart(ch)) {
+        const wordStart = this.index;
+        this.advance();
+        while (!this.atEnd() && isIdentifierPart(this.peek())) this.advance();
+        const word = this.source.slice(wordStart, this.index);
+        regexAllowed = POLYGLOT_REGEX_PREFIX_KEYWORDS.has(word);
+        continue;
+      }
+      if (isDigit(ch)) {
+        this.advance();
+        while (!this.atEnd()) {
+          const next = this.peek();
+          if (/[0-9A-Za-z_.]/.test(next)) {
+            this.advance();
+            continue;
+          }
+          break;
+        }
+        regexAllowed = false;
+        continue;
+      }
+      if (!isWhitespace(ch) && !isLineTerminator(ch)) {
+        regexAllowed = "=([{,;:!?&|+-*%^~<>".includes(ch);
       }
       this.advance();
     }
@@ -708,6 +1033,45 @@ export class Lexer {
     }
 
     this.fail(start, "Unterminated string literal");
+  }
+
+  private scanRegex(start: SourceLocation, sawNewline: boolean): Token {
+    const startIndex = this.index;
+    this.advance(); // opening /
+    let pattern = "";
+    let inClass = false;
+    let closed = false;
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (isLineTerminator(ch)) {
+        this.fail(start, "Unterminated regular expression literal");
+      }
+      if (ch === "\\") {
+        pattern += this.advance();
+        if (!this.atEnd()) pattern += this.advance();
+        continue;
+      }
+      if (ch === "[") inClass = true;
+      else if (ch === "]") inClass = false;
+      if (ch === "/" && !inClass) {
+        this.advance();
+        closed = true;
+        break;
+      }
+      pattern += this.advance();
+    }
+    if (!closed) {
+      this.fail(start, "Unterminated regular expression literal");
+    }
+    let flags = "";
+    while (/[A-Za-z]/.test(this.peek())) flags += this.advance();
+    return {
+      kind: "regex",
+      lexeme: this.source.slice(startIndex, this.index),
+      span: { start, end: this.location() },
+      leadingNewline: sawNewline,
+      regex: { pattern, flags },
+    };
   }
 
   private fail(location: SourceLocation, message: string): never {

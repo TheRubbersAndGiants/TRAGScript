@@ -7,6 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import * as sass from "sass";
 import { compile } from "./compiler.ts";
 import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
@@ -42,7 +44,72 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function parseConfigObject(
+  parsed: unknown,
+  configPath: string,
+  fieldName?: string,
+): TragConfig {
+  const prefix =
+    fieldName !== undefined
+      ? `invalid config '${configPath}' field '${fieldName}'`
+      : `invalid config '${configPath}'`;
+
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new BuildError(`${prefix}: expected a JSON object`);
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const config: TragConfig = {};
+
+  if (record.inputDir !== undefined) {
+    if (typeof record.inputDir !== "string" || record.inputDir.length === 0) {
+      throw new BuildError(`${prefix}: 'inputDir' must be a non-empty string`);
+    }
+    config.inputDir = record.inputDir;
+  }
+
+  if (record.outputDir !== undefined) {
+    if (typeof record.outputDir !== "string" || record.outputDir.length === 0) {
+      throw new BuildError(`${prefix}: 'outputDir' must be a non-empty string`);
+    }
+    config.outputDir = record.outputDir;
+  }
+
+  if (record.exclude !== undefined) {
+    if (
+      !Array.isArray(record.exclude) ||
+      record.exclude.some((entry) => typeof entry !== "string")
+    ) {
+      throw new BuildError(`${prefix}: 'exclude' must be an array of strings`);
+    }
+    config.exclude = record.exclude as string[];
+  }
+
+  return config;
+}
+
 export function loadBuildConfig(cwd: string): TragConfig {
+  const packagePath = join(cwd, "package.json");
+  if (existsSync(packagePath)) {
+    let pkg: unknown;
+    try {
+      pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    } catch (error) {
+      throw new BuildError(`cannot parse '${packagePath}': ${messageOf(error)}`);
+    }
+    if (pkg !== null && typeof pkg === "object" && !Array.isArray(pkg)) {
+      const record = pkg as Record<string, unknown>;
+      const fieldName = Object.hasOwn(record, "trag")
+        ? "trag"
+        : Object.hasOwn(record, "tragscript")
+          ? "tragscript"
+          : undefined;
+      if (fieldName !== undefined) {
+        return parseConfigObject(record[fieldName], packagePath, fieldName);
+      }
+    }
+  }
+
   const configPath = join(cwd, "trag.config.json");
   if (!existsSync(configPath)) return {};
 
@@ -53,44 +120,30 @@ export function loadBuildConfig(cwd: string): TragConfig {
     throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
   }
 
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new BuildError(`invalid config '${configPath}': expected a JSON object`);
-  }
+  return parseConfigObject(parsed, configPath);
+}
 
-  const record = parsed as Record<string, unknown>;
-  const config: TragConfig = {};
+/** Strips Jekyll front matter (`--- ... ---`) from the start of a file. */
+export function stripFrontMatter(source: string): string {
+  const match =
+    /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(
+      source,
+    );
+  return match ? source.slice(match[0].length) : source;
+}
 
-  if (record.inputDir !== undefined) {
-    if (typeof record.inputDir !== "string" || record.inputDir.length === 0) {
-      throw new BuildError(
-        `invalid config '${configPath}': 'inputDir' must be a non-empty string`,
-      );
-    }
-    config.inputDir = record.inputDir;
-  }
+export function isStyleExtension(fileName: string): boolean {
+  return fileName.endsWith(".scss") || fileName.endsWith(".sass");
+}
 
-  if (record.outputDir !== undefined) {
-    if (typeof record.outputDir !== "string" || record.outputDir.length === 0) {
-      throw new BuildError(
-        `invalid config '${configPath}': 'outputDir' must be a non-empty string`,
-      );
-    }
-    config.outputDir = record.outputDir;
-  }
-
-  if (record.exclude !== undefined) {
-    if (
-      !Array.isArray(record.exclude) ||
-      record.exclude.some((entry) => typeof entry !== "string")
-    ) {
-      throw new BuildError(
-        `invalid config '${configPath}': 'exclude' must be an array of strings`,
-      );
-    }
-    config.exclude = record.exclude as string[];
-  }
-
-  return config;
+/** Compiles SCSS/Sass to CSS using Dart Sass. */
+export function compileStylesheet(source: string, filePath: string): string {
+  const syntax = filePath.endsWith(".sass") ? "indented" : "scss";
+  const result = sass.compileString(stripFrontMatter(source), {
+    syntax,
+    url: pathToFileURL(resolve(filePath)),
+  });
+  return result.css;
 }
 
 export function resolveBuildSettings(
@@ -221,7 +274,7 @@ function collectTragFiles(
       }
 
       if (!entry.isFile()) continue;
-      if (!hasModuleExtension(entry.name)) continue;
+      if (!hasModuleExtension(entry.name) && !isStyleExtension(entry.name)) continue;
       if (isExcluded(relPath, exclude)) continue;
       files.push(fullPath);
     }
@@ -231,11 +284,22 @@ function collectTragFiles(
   return files;
 }
 
+function stripStyleExtension(path: string): string {
+  if (path.endsWith(".scss")) return path.slice(0, -".scss".length);
+  if (path.endsWith(".sass")) return path.slice(0, -".sass".length);
+  return path;
+}
+
 function outputPathFor(
   filePath: string,
   inputDir: string,
   outputDir?: string,
 ): string {
+  if (isStyleExtension(filePath)) {
+    if (outputDir === undefined) return `${stripStyleExtension(filePath)}.css`;
+    const relativePath = relative(inputDir, filePath);
+    return join(outputDir, `${stripStyleExtension(relativePath)}.css`);
+  }
   if (outputDir === undefined) {
     return `${stripModuleExtension(filePath) ?? filePath}.js`;
   }
@@ -295,13 +359,17 @@ export function buildProject(options: {
     let sourceForFile = "";
     try {
       sourceForFile = readFileSync(filePath, "utf8");
-      code = compile(sourceForFile, { fileName: filePath }).code;
+      if (isStyleExtension(filePath)) {
+        code = compileStylesheet(sourceForFile, filePath);
+      } else {
+        code = compile(stripFrontMatter(sourceForFile), { fileName: filePath }).code;
+      }
     } catch (error) {
       failed.push(filePath);
       if (error instanceof CompileError) {
         const enriched = error.diagnostics.map((diagnostic) =>
           diagnostic.file === filePath
-            ? attachSourceLine(diagnostic, sourceForFile)
+            ? attachSourceLine(diagnostic, stripFrontMatter(sourceForFile))
             : diagnostic,
         );
         addDiagnostic(enriched.map(formatDiagnostic).join("\n"));

@@ -1,6 +1,6 @@
 {
   "name": "tragscript",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "TRAGScript compiler for The Rubbers and Giants (ontrag.fyi)",
   "license": "MIT",
   "type": "module",
@@ -23,9 +23,15 @@
     "tragc": "bun run src/cli.ts"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "@types/coffeescript": "^2.5.7"
   },
   "peerDependencies": {
     "typescript": "^7"
+  },
+  "dependencies": {
+    "coffeescript": "^2.7.1",
+    "sass": "^2.2.0",
+    "sucrase": "^3.35.1"
   }
 }

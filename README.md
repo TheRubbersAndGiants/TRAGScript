@@ -20,17 +20,25 @@ tragc <file.trag|file.tragscript>
 tragc <file.trag|file.tragscript> -o <out.js>
 tragc <file.trag|file.tragscript> --stdout
 tragc <file.trag|file.tragscript> --check
+tragc run <file.trag|file.tragscript>
 ```
+
+`tragc run` compiles the script to a temporary `.mjs` module and executes it. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
 
 ### Building a web project
 
 ```bash
 tragc build
 tragc build <dir>
-tragc build <dir> --watch
+tragc serve
+tragc serve <dir> --port 8080
 ```
 
-`build` recursively compiles every `.trag` and `.tragscript` file to `.js` alongside the source, or into `outputDir` while preserving the relative directory structure. An optional `trag.config.json` in the current directory configures `inputDir`, `outputDir`, and `exclude` glob patterns. When `inputDir` is omitted, `./assets/trag` is used if it exists, otherwise the current directory. Compilation failures report diagnostics using `file:line:column: error: message` and exit with status `1` while still emitting valid files.
+`build` recursively compiles every `.trag` and `.tragscript` file to `.js` alongside the source, or into `outputDir` while preserving the relative directory structure. `.scss` and `.sass` files are compiled to `.css` with Dart Sass. A leading Jekyll front-matter block (`--- ... ---`) is stripped from source files before compilation.
+
+Project configuration is read from a `"trag"` (or `"tragscript"`) field in `package.json`, falling back to `trag.config.json`. Supported fields are `inputDir`, `outputDir`, and `exclude` glob patterns. When `inputDir` is omitted, `./assets/trag` is used if it exists, otherwise the current directory. Compilation failures report diagnostics using `file:line:column: error: message` and exit with status `1` while still emitting valid files.
+
+`serve` compiles the project, watches for changes, and serves the source directory over HTTP (port `3000` by default). It compiles `.trag`/`.tragscript` files to `.js` and `.scss`/`.sass` files to `.css` on every change, strips front matter from served HTML pages, and injects a Server-Sent Events live-reload client before `</body>`.
 
 ## Modules
 
@@ -60,36 +68,40 @@ puts(greet(user.label()))
 puts(Greeting.greet("namespace"))
 ```
 
-- `export` is supported on top-level `function`, `class`, `const`, `let`, and `var` declarations.
+- `export` is supported on top-level `function`, `class`, `const`, `let`, and `var` declarations, including `export async function`.
 - Imports support named bindings (`import { A, b } from "./path.trag"`), optional named aliases (`A as Alias`), and namespaces (`import * as Ns from "./path.tragscript"`).
 - Module paths must be relative and end in `.trag` or `.tragscript`. The compiler reads the imported files, checks exported functions/classes/values across modules, and rejects circular imports with the cycle path.
 - Emitted imports rewrite `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
+- Warnings detected in a dependency are propagated to the entry module's `compile()` result.
 
 ## Language features
 
 - **Types:** `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `String`, dynamic `*` (`dynamic`), and `void` (return position only). Browser types (`HTMLElement`, `Event`, `KeyboardEvent`, `MouseEvent`), arrays (`T[]`, `Array<T>`, `Array.<T>`, `[]T`), function types, and structural object types are built in and erased in emitted JavaScript.
 - **Declarations:** `const`, `let` (immutable alias), and `var` (mutable), plus `declare var`, `declare let`, and `declare const` for typed ambient bindings that emit no JavaScript. Top-level declarations can be exported.
-- **Modules:** Relative `.trag` / `.tragscript` imports and exports, cross-file type checking, namespace imports, and standard ES module output.
-- **Browser and standard globals:** `document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `Math`, `JSON`, `Array`, `RegExp`, `fetch`, `URL`, `URLSearchParams`, `Date`, `Promise`, `console`, and timer functions are pre-registered ambient globals, so `Math.floor(Math.random() * n)` and `JSON.stringify(value)` work without `declare`. `Event`, `KeyboardEvent`, and `MouseEvent` include `target`, `currentTarget`, modifier keys (`ctrlKey`, `metaKey`, `shiftKey`, `altKey`), `clientX`, `clientY` (`double`), `button`, and `which`.
-- **Functions:** Named functions, first-class arrow functions, and anonymous function expressions with default parameter values and return type inference.
+- **Loops and warnings:** `loop { ... }` repeats until `break` or `return`, supports `continue`, and lowers to `while (true)`. `compile()` returns a `warnings` array of `{ line, column, message, code }`. An infinite loop with no `break`, `return`, or `sleep`/`wait` reports `INFINITE_LOOP` with the message `Potential infinite loop detected (no break, return, or sleep/wait)`. Destructive filesystem or shell calls report `POTENTIALLY_MALICIOUS` with the message `Warning: This code may be malicious (detected destructive filesystem or shell call)`; detection covers `os.remove`, `os.unlink`, `os.rmdir`, `os.system`, `rmSync`, `unlinkSync`, `rmdirSync`, `fs.rm`, `fs.unlink`, `child_process`, `execSync`, `spawnSync`, `Bun.spawn`, `Deno.remove`, and raw polyglot blocks.
+- **Async timers and explicit async:** Ambient `sleep(seconds)` and `wait(seconds)` are built-ins that lower to an awaited timer helper (`__trag_sleep`), which is tree-shaken when unused. Functions, methods, and arrows containing `sleep`/`wait` (or `await`) become `async`, and callers automatically propagate `async` and emit `await` at call sites, including across modules. Explicit `async`/`await` syntax is supported on functions, methods, expressions, and arrows.
+- **Functions:** Named functions, first-class arrow functions, and anonymous function expressions with default parameter values, rest parameters (`...args` as the final parameter), and return type inference.
 - **Classes:** Typed fields, methods, constructors (`constructor` or AS4-style `function ClassName`), single inheritance (`extends`, `super`), `this`, DRY constructor parameter properties, `new` or bare class instantiation, and `?`-suffixed member names.
+- **Regex literals:** JavaScript regex literals such as `/ab+c/gi` and `/[a/b]+/` are supported, with lexer context distinguishing them from division (`a / b`, `/=`, `24 / 4 / 2`).
 - **Objects and arrays:** Array and object literals, indexing, member access/mutation, read-only `.length`, structural width subtyping, and collection helpers (`.each`, `.map`, `.select`).
 - **TIMTOWTDI ergonomics:** `function`, `fn`, and `def` are interchangeable; `elsif` works alongside `else if`; postfix `if`/`unless` works on assignments and expression statements; `and`/`or`/`not` are word aliases. Zero-arg helpers (`.downcase`, `.upcase`, `.trim`, `.reverse`, `.shuffle`, `.first`, `.last`, `.uniq`, `.compact`, `.empty?`, and all 11 sort helpers) work as either a property or a method call.
 - **DRY features:** Array/object destructuring (`const [a, b] = expr`, `const { x, y: z = d } = expr`), ranges (`1..5` inclusive, `1...5` exclusive) for `for..in`/`for..of` and array range expressions (`[1..5]`), string repetition (`"ha" * 3`), and array helpers `.first`, `.last`, `.uniq`, and `.compact`. Range bounds must be integer-typed (`byte`/`int`/`uint`/`long`/`ulong`/`dynamic`).
 - **Ruby + JS collection/string helpers:** `.select`/`.filter`, `.each`/`.forEach`, `.map`/`.collect`, `.include?`/`.includes`, `.empty?`/`.isEmpty`, and `.length`/`.size`/`.count`, plus typed string/array methods like `.push`, `.pop`, `.shift`, `.unshift`, `.slice`, `.concat`, `.replace`, `.replaceAll`, `.split`, `.startsWith`, `.endsWith`, `.substring`, `.toLowerCase`, and `.toUpperCase`. String/array helpers also lower on `dynamic` receivers where safe.
 - **Modern JS interop:** Optional chaining (`obj?.prop`, `arr?.[i]`, `fn?.()`), nullish coalescing (`??`), `static` class fields/methods, `jscode { ... }` for raw-JavaScript statements, and `js("...")` for raw-JavaScript expressions.
+- **Polyglot blocks:** Raw code blocks are transformed to JavaScript at compile time: `jscode`/`ecmacode` (raw JS), `jscriptcode` (`WScript.Echo` → `console.log`), `tscode` (TypeScript via Sucrase), `flowcode` (Flow via Sucrase), `assemblycode` (typed functions via Sucrase), `coffeecode` (CoffeeScript), and `ascode` (ActionScript packages/classes/types/`trace` lowering). Polyglot brace scanning ignores braces inside strings, templates, regexes, comments, CoffeeScript `#` comments, and `###` block comments.
 - **Sorting & shuffle:** `.shuffle` (Fisher-Yates) and 11 non-mutating sort helpers: `.alphabeticalsort`, `.numericalsort`, `.quicksort`, `.mergesort`, `.heapsort`, `.bubblesort`, `.insertionsort`, `.selectionsort`, `.shellsort`, `.radixsort`, and `.countsort`. Generated `__trag_*` helpers are emitted only when used.
 - **Exceptions & runtime operators:** `try`/`catch`/`finally`/`throw`, `instanceof`, and `typeof` (JS semantics; `catch` binding is typed as `dynamic`).
 - **Three.js / Node / standard globals:** `THREE`, `performance`, `globalThis`, `crypto`, `Map`, `Set`, `Error`, `TypeError`, `RangeError`, `Number`, `String`, `Boolean`, `Object`, plus Node/runtime globals (`process`, `Buffer`, `__dirname`, `__filename`, `require`, `module`, `exports`, `Bun`, `Deno`) are pre-registered as ambient globals.
+- **Browser QoL globals and DOM members:** `Function`, `btoa`, `atob`, `encodeURIComponent`, `decodeURIComponent`, `encodeURI`, `decodeURI`, `history`, `requestAnimationFrame`, and `cancelAnimationFrame` are pre-registered alongside `document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `Math`, `JSON`, `Array`, `RegExp`, `fetch`, `URL`, `URLSearchParams`, `Date`, `Promise`, `console`, and timer functions. `HTMLElement` includes `value`, `checked`, `disabled`, `selectionStart`, `selectionEnd`, `scrollTop`, `scrollHeight`, `querySelector`, `querySelectorAll`, `prepend`, `remove`, `setAttribute`, `getAttribute`, `closest`, `parentElement`, `style`, and `classList`.
 - **External package imports:** non-relative import specifiers like `import * as THREE from "three"` or `import { readFileSync } from "node:fs"` are emitted unchanged and imported bindings are treated as `dynamic` (relative `.trag`/`.tragscript` imports remain fully type-checked).
-- **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`. Browser/standard globals like `Array`, `RegExp`, `fetch`, `URL`, `URLSearchParams`, `Date`, `Promise`, `console`, and timer functions are pre-registered.
+- **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`. The compiler itself bundles for browsers without Node built-ins, so the browser playground can run without a server.
 - **Diagnostics:** Errors report `file:line:column: error: message` with the offending source line and a `^` caret, plus actionable "did you mean ...?" suggestions and tailored hints for common mistakes. Ambient `declare` is idempotent for already-registered globals.
 
-Not yet implemented: interfaces, getters/setters, generics beyond arrays, `defer`, and fixed-width integer runtime semantics.
+Not yet implemented: interfaces in TRAGScript source, getters/setters, generics beyond arrays, `defer`, and fixed-width integer runtime semantics.
 
 ## Syntax highlighting
 
-A TextMate grammar is included at [`syntaxes/tragscript.tmLanguage.json`](syntaxes/tragscript.tmLanguage.json) with scope `source.tragscript` and support for both `.trag` and `.tragscript` files. It covers keywords, built-in types and globals, Ruby-style `?` methods, `#{...}` interpolation in single- and double-quoted strings, numbers, comments, and operators.
+A TextMate grammar is included at [`syntaxes/tragscript.tmLanguage.json`](syntaxes/tragscript.tmLanguage.json) with scope `source.tragscript` and support for both `.trag` and `.tragscript` files. It covers keywords (including `loop`, `async`, `await`, polyglot block keywords, and `declare`), built-in types and globals, Ruby-style `?` methods, `#{...}` interpolation in single- and double-quoted strings, regex literals, polyglot blocks, numbers, comments, and operators.
 
 - **VS Code:** A lightweight extension wrapper lives in [`editors/vscode/`](editors/vscode/). Launch it for local extension development with `code --extensionDevelopmentPath=editors/vscode .`; its manifest contributes the language and references `../../syntaxes/tragscript.tmLanguage.json`.
 - **Other TextMate-compatible editors** (Sublime Text, TextMate, Bat, and others): point the editor at the grammar file directly as a `.tragscript`/`.trag` language definition, or package `syntaxes/tragscript.tmLanguage.json` with your editor configuration.
@@ -100,14 +112,15 @@ A TextMate grammar is included at [`syntaxes/tragscript.tmLanguage.json`](syntax
 Lexer -> Parser (AST) -> Module Graph -> Type Checker -> ES2022 Generator
 ```
 
-- `src/lexer.ts` — tokenizer with source locations, comments, escapes, and string interpolation.
-- `src/parser.ts` — recursive-descent parser with optional-semicolon handling and module declarations.
-- `src/checker.ts` / `src/types.ts` — static type checking, ambient/browser declarations, immutability rules, return inference, conversion rules, and cross-file exports.
-- `src/modules.ts` — relative module resolution, cycle detection, `.trag`/`.tragscript` support, and module graph checking.
-- `src/codegen.ts` — ES2022 code generation, module output, and Ruby helper lowering.
-- `src/compiler.ts` — `compile` and `transpile` API.
-- `src/build.ts` — recursive project builds, config loading, and exclusions.
-- `src/cli.ts` — `tragc` command-line interface.
+- `src/lexer.ts` — tokenizer with source locations, comments, escapes, string interpolation, regex literals, and polyglot block scanning.
+- `src/parser.ts` — recursive-descent parser with optional-semicolon handling, `loop`, `async`/`await`, rest parameters, regex literals, and module declarations.
+- `src/checker.ts` / `src/types.ts` — static type checking, ambient/browser declarations, immutability rules, return inference, conversion rules, warning collection, async propagation, and cross-file exports.
+- `src/modules.ts` — browser-safe relative module resolution, cycle detection, `.trag`/`.tragscript` support, warning propagation, and module graph checking.
+- `src/polyglot.ts` — polyglot block lowering using Sucrase (`tscode`, `flowcode`, `assemblycode`), CoffeeScript, and ActionScript/JScript transformations.
+- `src/codegen.ts` — ES2022 code generation, module output, auto-async/await emission, tree-shaken `__trag_sleep`, and Ruby helper lowering.
+- `src/compiler.ts` — `compile` and `transpile` API returning code, AST, semantic info, and warnings.
+- `src/build.ts` — recursive project builds, package/config loading, exclusions, Jekyll front-matter stripping, and Sass compilation.
+- `src/cli.ts` — `tragc` command-line interface including `build`, `serve`, and `run`.
 - `syntaxes/` and `editors/vscode/` — TextMate grammar and VS Code language wrapper.
 
 ## Development

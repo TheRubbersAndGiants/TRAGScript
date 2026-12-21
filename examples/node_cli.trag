@@ -1,0 +1,42 @@
+// node_cli.trag
+// Node/Bun CLI helper: external built-in imports, rest args, env, and exit codes.
+
+import { readFileSync } from "node:fs"
+import * as path from "node:path"
+
+function argsFirst(values: String[]): String {
+  return values.first ?? "."
+}
+
+function positional(...args: String[]): String[] {
+  const result: String[] = []
+  for (const arg of args) {
+    if not arg.startsWith("-") {
+      result.push(arg)
+    }
+  }
+  return result
+}
+
+function describeArgs(args: String[]): String {
+  if args.empty? {
+    return "no positional arguments"
+  }
+  return "#{args.length} argument(s): #{args.join(", ")}"
+}
+
+const argv = positional("build", "--watch", "src", "assets")
+const target = path.resolve(process.cwd(), argsFirst(argv))
+puts("trag-cli: #{describeArgs(argv)}")
+puts("target: #{target}")
+
+const manifest = JSON.parse(readFileSync("package.json", "utf8"))
+if manifest.name {
+  puts("package: #{manifest.name}")
+}
+
+if process.env.TRAG_DEBUG {
+  puts("debug mode")
+}
+
+process.exitCode = 0

@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
-import { basename, dirname, relative, resolve, sep } from "node:path";
 import type { ImportDeclaration, Program } from "./ast.ts";
 import {
   checkModule,
   type ClassInfo,
+  type CompileWarning,
   type ModuleExports,
   type ModuleInterface,
   type SemanticInfo,
@@ -38,6 +37,99 @@ export interface ModuleHost {
   readFile(path: string): string | undefined;
 }
 
+type NodeProcessLike = {
+  cwd?: () => string;
+  getBuiltinModule?: (id: string) => unknown;
+};
+
+function nodeProcess(): NodeProcessLike | undefined {
+  return (globalThis as { process?: NodeProcessLike }).process;
+}
+
+/** Browser-safe POSIX path helpers (the compiler must bundle without Node). */
+function splitPosix(path: string): string[] {
+  return path.split("/").filter((part) => part.length > 0);
+}
+
+function normalizeAbsolute(path: string): string {
+  const parts: string[] = [];
+  for (const part of splitPosix(path)) {
+    if (part === ".") continue;
+    if (part === "..") {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+
+function joinPosix(...parts: string[]): string {
+  return parts.join("/").replace(/\/{2,}/g, "/");
+}
+
+function resolvePosix(...inputs: string[]): string {
+  let resolved = "";
+  let foundAbsolute = false;
+  for (let i = inputs.length - 1; i >= 0; i--) {
+    const input = inputs[i] ?? "";
+    if (input === "") continue;
+    resolved = joinPosix(input, resolved);
+    if (input.startsWith("/")) {
+      foundAbsolute = true;
+      break;
+    }
+  }
+  if (!foundAbsolute) {
+    const proc = nodeProcess();
+    const cwd = typeof proc?.cwd === "function" ? proc.cwd() : "/";
+    resolved = joinPosix(cwd, resolved);
+  }
+  return normalizeAbsolute(resolved);
+}
+
+function dirnamePosix(path: string): string {
+  const normalized = normalizeAbsolute(path);
+  if (normalized === "/") return "/";
+  const index = normalized.lastIndexOf("/");
+  return index <= 0 ? "/" : normalized.slice(0, index);
+}
+
+function basenamePosix(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  const index = trimmed.lastIndexOf("/");
+  return index === -1 ? trimmed : trimmed.slice(index + 1);
+}
+
+function relativePosix(from: string, to: string): string {
+  const fromParts = splitPosix(normalizeAbsolute(from));
+  const toParts = splitPosix(normalizeAbsolute(to));
+  let common = 0;
+  while (
+    common < fromParts.length &&
+    common < toParts.length &&
+    fromParts[common] === toParts[common]
+  ) {
+    common++;
+  }
+  const up = Array.from({ length: fromParts.length - common }, () => "..");
+  return [...up, ...toParts.slice(common)].join("/");
+}
+
+type FsLike = { readFileSync(path: string, encoding: "utf8"): string };
+
+function defaultReadFile(path: string): string | undefined {
+  const proc = nodeProcess();
+  if (typeof proc?.getBuiltinModule !== "function") return undefined;
+  try {
+    const fs = proc.getBuiltinModule("fs") as FsLike | undefined;
+    if (!fs || typeof fs.readFileSync !== "function") return undefined;
+    return fs.readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 export function createFileSystemModuleHost(
   cache: Map<string, string> = new Map(),
 ): ModuleHost {
@@ -45,13 +137,10 @@ export function createFileSystemModuleHost(
     readFile(path: string): string | undefined {
       const cached = cache.get(path);
       if (cached !== undefined) return cached;
-      try {
-        const source = readFileSync(path, "utf8");
-        cache.set(path, source);
-        return source;
-      } catch {
-        return undefined;
-      }
+      const source = defaultReadFile(path);
+      if (source === undefined) return undefined;
+      cache.set(path, source);
+      return source;
     },
   };
 }
@@ -62,6 +151,7 @@ export interface CompiledModule extends ModuleInterface {
   info: SemanticInfo;
   exports: ModuleExports;
   classes: ReadonlyMap<string, ClassInfo>;
+  warnings: CompileWarning[];
 }
 
 export interface ModuleCompileOptions {
@@ -83,15 +173,15 @@ export function compileModuleGraph(
 ): CompiledModule {
   const host = options.moduleHost ?? createFileSystemModuleHost();
   const placeholder = isPlaceholderFileName(fileName);
-  const entryId = placeholder ? fileName : resolve(fileName);
-  const entryDir = placeholder ? process.cwd() : dirname(entryId);
+  const entryId = placeholder ? fileName : resolvePosix(fileName);
+  const entryDir = placeholder ? "/" : dirnamePosix(entryId);
   const cache = new Map<string, CompiledModule>();
   const visiting: string[] = [];
 
   const displayForCycle = (id: string): string => {
-    if (placeholder && id === entryId) return basename(fileName) || fileName;
-    const rel = relative(entryDir, id).split(sep).join("/");
-    return rel === "" ? basename(id) : rel;
+    if (placeholder && id === entryId) return basenamePosix(fileName) || fileName;
+    const rel = relativePosix(entryDir, id);
+    return rel === "" ? basenamePosix(id) : rel;
   };
 
   const failAt = (file: string, diag: Omit<Diagnostic, "file">): never => {
@@ -163,7 +253,7 @@ export function compileModuleGraph(
         });
       }
 
-      const targetId = resolve(dirname(id), statement.specifier);
+      const targetId = resolvePosix(dirnamePosix(id), statement.specifier);
       const cycleStart = visiting.indexOf(targetId);
       if (cycleStart !== -1) {
         const chain = [...visiting.slice(cycleStart), targetId]
@@ -205,12 +295,26 @@ export function compileModuleGraph(
       visiting.pop();
     }
 
+    const dependencyWarnings: CompileWarning[] = [];
+    for (const dependency of imports.values()) {
+      if (dependency.warnings) dependencyWarnings.push(...dependency.warnings);
+    }
+    const seenWarnings = new Set<string>();
+    const warnings: CompileWarning[] = [];
+    for (const warning of [...dependencyWarnings, ...info.warnings]) {
+      const key = `${warning.code}:${warning.line}:${warning.column}:${warning.message}`;
+      if (seenWarnings.has(key)) continue;
+      seenWarnings.add(key);
+      warnings.push(warning);
+    }
+    info.warnings = warnings;
     const result: CompiledModule = {
-      code: generate(ast, info),
+      code: generate(ast, info, { fileName: diagnosticName }),
       ast,
       info,
       exports,
       classes,
+      warnings,
     };
     cache.set(id, result);
     return result;

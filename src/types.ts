@@ -48,6 +48,8 @@ export interface FunctionType {
   params: Type[];
   /** Number of leading arguments that must be supplied (for defaults). */
   minArgs: number;
+  /** True when the final parameter is a rest parameter (`...args`). */
+  rest?: boolean;
   returnType: Type;
 }
 
@@ -115,8 +117,11 @@ export function functionType(
   params: Type[],
   returnType: Type,
   minArgs = params.length,
+  rest = false,
 ): FunctionType {
-  return { kind: "function", params, minArgs, returnType };
+  return rest
+    ? { kind: "function", params, minArgs, returnType, rest }
+    : { kind: "function", params, minArgs, returnType };
 }
 
 export function instanceType(
@@ -166,8 +171,12 @@ export function typeToString(type: Type): string {
       }
       return fields.length > 0 ? `{ ${fields.join(", ")} }` : "{}";
     }
-    case "function":
-      return `(${type.params.map(typeToString).join(", ")}) => ${typeToString(type.returnType)}`;
+    case "function": {
+      const params = type.params.map((param, index) =>
+        type.rest && index === type.params.length - 1 ? `...${typeToString(param)}` : typeToString(param),
+      );
+      return `(${params.join(", ")}) => ${typeToString(type.returnType)}`;
+    }
     case "instance":
       return type.name;
   }
@@ -193,6 +202,7 @@ export function typesEqual(a: Type, b: Type): boolean {
     case "function": {
       if (b.kind !== "function" || a.params.length !== b.params.length) return false;
       if (a.minArgs !== b.minArgs) return false;
+      if (Boolean(a.rest) !== Boolean(b.rest)) return false;
       if (!typesEqual(a.returnType, b.returnType)) return false;
       return a.params.every((param, index) => typesEqual(param, b.params[index]!));
     }

@@ -1,0 +1,53 @@
+// dom_app.trag
+// Native browser QoL: typed HTMLElement helpers, querySelector/querySelectorAll,
+// prepend/remove, attributes, btoa/atob, URI helpers, history, and rAF.
+
+function setupPanel(panel: HTMLElement): void {
+  panel.scrollTop = 0
+  const items = panel.querySelectorAll(".item")
+
+  items.forEach((item) => {
+    const checkbox = item.querySelector("input[type=checkbox]")
+    if (checkbox) {
+      checkbox.checked = true
+      checkbox.disabled = false
+      checkbox.selectionStart = 0
+      checkbox.selectionEnd = 1
+      checkbox.value = btoa(item.textContent ?? "item")
+      item.setAttribute("data-state", "ready")
+    }
+  })
+
+  const badge = panel.querySelector(".badge")
+  if (badge) {
+    panel.prepend(badge)
+  }
+
+  const card = panel.closest(".card")
+  const parent = panel.parentElement
+  const ready = panel.getAttribute("data-ready")
+  if (card && parent && ready == "true") {
+    badge?.remove()
+  }
+}
+
+function boot(): void {
+  const panel = document.querySelector("#app")
+  if (panel) {
+    setupPanel(panel)
+  }
+
+  const token = btoa("trag")
+  const decoded = atob(token)
+  const query = encodeURIComponent(decoded)
+  history.pushState(null, "", "/play?name=#{query}")
+  document.title = decodeURIComponent(query)
+  puts(encodeURI("https://ontrag.fyi/play?name=#{query}"))
+
+  requestAnimationFrame((time: double) => {
+    puts("frame at #{time}")
+    cancelAnimationFrame(1)
+  })
+}
+
+boot()

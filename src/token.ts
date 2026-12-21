@@ -29,6 +29,8 @@ export type StringPartToken = StringTextPartToken | StringExprPartToken;
 
 export const KEYWORDS = [
   "as",
+  "async",
+  "await",
   "break",
   "case",
   "catch",
@@ -57,6 +59,7 @@ export const KEYWORDS = [
   "is",
   "jscode",
   "let",
+  "loop",
   "native",
   "new",
   "null",
@@ -143,6 +146,7 @@ export type TokenKind =
   | "identifier"
   | "number"
   | "string"
+  | "regex"
   | "eof"
   | KeywordKind
   | PunctuatorKind;
@@ -167,8 +171,12 @@ export interface Token {
   leadingNewline: boolean;
   numeric?: NumericLiteralInfo;
   string?: StringLiteralInfo;
+  /** Pattern and flags for a regex literal token. */
+  regex?: { pattern: string; flags: string };
   /** Raw JavaScript body for a `jscode { ... }` token (contents inside the braces). */
   jscode?: string;
+  /** Source language for a polyglot raw-code block. */
+  polyglot?: string;
 }
 
 export const KEYWORD_SET: ReadonlySet<string> = new Set(KEYWORDS);

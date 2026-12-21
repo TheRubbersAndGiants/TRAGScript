@@ -1,0 +1,38 @@
+// ruby_and_sorting.trag
+// Rest parameters, Ruby-style collection helpers, ranges, and deterministic sorts.
+
+function total(...scores: int[]): int {
+  var sum = 0
+  for (const score of scores) {
+    sum += score
+  }
+  return sum
+}
+
+const rawNames = [
+  "  Delta ",
+  "alpha",
+  "Charlie",
+  "beta",
+  "alpha",
+  "  Echo",
+  "charlie"
+]
+
+const cleaned = rawNames.map((name) => name.trim().downcase).uniq.compact
+const sortedNames = cleaned.alphabeticalsort()
+const [first, second] = sortedNames
+
+puts("unique names: #{sortedNames.join(", ")}")
+puts("first two: #{first}, #{second}")
+
+const scores = [42, 7, 19, 3, 25, 11, 42]
+const uniqueScores = scores.uniq.numericalsort
+const shuffled = scores.shuffle
+puts("sorted: #{uniqueScores.join(" | ")}")
+puts("quicksort first: #{scores.quicksort.first}, last: #{scores.quicksort.last}")
+puts("mergesort includes 25: #{scores.mergesort.include?(25)}")
+puts("shuffled count: #{shuffled.length}")
+const range = [1..5]
+puts("range: #{range.join(",")}")
+puts("manual total: #{total(1, 2, 3, 4, 5)}")

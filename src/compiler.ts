@@ -1,5 +1,5 @@
 import type { Program } from "./ast.ts";
-import type { SemanticInfo } from "./checker.ts";
+import type { CompileWarning, SemanticInfo } from "./checker.ts";
 import {
   compileModuleGraph,
   type ModuleHost,
@@ -16,6 +16,7 @@ export interface CompileResult {
   code: string;
   ast: Program;
   info: SemanticInfo;
+  warnings: CompileWarning[];
 }
 
 /**
@@ -28,7 +29,12 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   const result = compileModuleGraph(source, fileName, {
     moduleHost: options.moduleHost,
   });
-  return { code: result.code, ast: result.ast, info: result.info };
+  return {
+    code: result.code,
+    ast: result.ast,
+    info: result.info,
+    warnings: result.warnings,
+  };
 }
 
 export function transpile(source: string, options: CompileOptions = {}): string {

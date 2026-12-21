@@ -1,0 +1,28 @@
+// threejs_scene.trag
+// A compact Three.js scene using ambient THREE and requestAnimationFrame.
+
+const scene = new THREE.Scene()
+const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 1000)
+camera.position.z = 5
+
+const renderer = new THREE.WebGLRenderer()
+renderer.setSize(640, 360)
+document.body.appendChild(renderer.domElement)
+
+const geometry = new THREE.BoxGeometry(1, 1, 1)
+const material = new THREE.MeshStandardMaterial({ color: 0x44aa88 })
+const cube = new THREE.Mesh(geometry, material)
+scene.add(cube)
+
+const light = new THREE.DirectionalLight(0xffffff, 2)
+light.position.set(3, 4, 5)
+scene.add(light)
+
+function animate(time: double): void {
+  cube.rotation.x = time * 0.0005
+  cube.rotation.y = time * 0.001
+  renderer.render(scene, camera)
+  requestAnimationFrame((next: double) => animate(next))
+}
+
+requestAnimationFrame((time: double) => animate(time))

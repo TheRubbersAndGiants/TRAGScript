@@ -106,6 +106,8 @@ export interface VarBinding {
 export interface JsCodeStatement extends BaseNode {
   kind: "JsCode";
   code: string;
+  /** Polyglot language identifier (js, ecma, jscript, ts, flow, assembly, coffee, as). */
+  language?: string;
 }
 
 export interface VarDeclStatement extends BaseNode {
@@ -158,6 +160,8 @@ export interface Parameter {
   name: string;
   typeAnnotation?: TypeNode;
   defaultValue?: Expression;
+  /** True for a rest parameter (`...args`). */
+  rest?: boolean;
   /** Present for AS4 constructor parameter properties (`var`/`const`/`let`). */
   propertyKind?: DeclarationKind;
   span: SourceSpan;
@@ -170,6 +174,7 @@ export interface FunctionDeclaration extends BaseNode {
   returnType?: TypeNode;
   body: BlockStatement;
   exported?: boolean;
+  async?: boolean;
 }
 
 export interface FieldDeclaration extends BaseNode {
@@ -199,6 +204,7 @@ export interface MethodDeclaration extends BaseNode {
   body: BlockStatement;
   static?: boolean;
   visibility?: Visibility;
+  async?: boolean;
 }
 
 export interface ClassDeclaration extends BaseNode {
@@ -228,6 +234,8 @@ export interface WhileStatement extends BaseNode {
   kind: "While";
   test: Expression;
   body: BlockStatement;
+  /** True when written as `loop { ... }` rather than `while (...)`. */
+  loop?: boolean;
 }
 
 export interface ForInStatement extends BaseNode {
@@ -367,6 +375,18 @@ export interface NullLiteral extends BaseNode {
   kind: "NullLiteral";
 }
 
+export interface RegexLiteral extends BaseNode {
+  kind: "RegexLiteral";
+  pattern: string;
+  flags: string;
+  raw: string;
+}
+
+export interface AwaitExpression extends BaseNode {
+  kind: "AwaitExpression";
+  argument: Expression;
+}
+
 export interface Identifier extends BaseNode {
   kind: "Identifier";
   name: string;
@@ -426,6 +446,7 @@ export interface FunctionExpression extends BaseNode {
   body: BlockStatement;
   /** Present for concise arrow bodies such as `x => x * 2`. */
   expressionBody?: Expression;
+  async?: boolean;
 }
 
 export type UnaryOperator = "+" | "-" | "!" | "~";
@@ -506,6 +527,8 @@ export type Expression =
   | InterpolatedString
   | BooleanLiteral
   | NullLiteral
+  | RegexLiteral
+  | AwaitExpression
   | Identifier
   | ThisExpression
   | SuperExpression

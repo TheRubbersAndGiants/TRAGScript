@@ -1,6 +1,8 @@
 import type {
   ArrayLiteral,
   AssignmentStatement,
+  AwaitExpression,
+  RegexLiteral,
   BindingPattern,
   BlockStatement,
   CallExpression,
@@ -51,6 +53,7 @@ import {
   joinTypes,
   numericLUB,
   objectType,
+  typesEqual,
   type FunctionType,
   type InstanceType,
   type NumericLiteralValue,
@@ -61,7 +64,7 @@ import {
 } from "./types.ts";
 import type { SourceLocation, SourceSpan } from "./token.ts";
 
-export type BuiltinName = "trace" | "puts" | "print";
+export type BuiltinName = "trace" | "puts" | "print" | "sleep" | "wait";
 export type CollectionHelperName =
   | "each"
   | "forEach"
@@ -187,6 +190,18 @@ export type CallTarget =
   | { kind: "arrayAlias"; name: ArrayAliasName }
   | { kind: "jsIntrinsic" };
 
+export interface CompileWarning {
+  line: number;
+  column: number;
+  message: string;
+  code: "INFINITE_LOOP" | "POTENTIALLY_MALICIOUS";
+}
+
+export type AsyncFunctionNode =
+  | FunctionDeclaration
+  | FunctionExpression
+  | MethodDeclaration;
+
 export interface SemanticInfo {
   expressionTypes: Map<Expression, Type>;
   bindingTypes: Map<VarBinding, Type>;
@@ -195,10 +210,13 @@ export interface SemanticInfo {
   callTargets: Map<CallExpression, CallTarget>;
   memberTargets: Map<MemberExpression, MemberTarget>;
   functionReturnTypes: Map<FunctionDeclaration, Type>;
+  warnings: CompileWarning[];
+  asyncFunctions: Set<AsyncFunctionNode>;
+  asyncCalls: Set<CallExpression>;
 }
 
 export type ExportedBinding =
-  | { kind: "variable"; name: string; type: Type }
+  | { kind: "variable"; name: string; type: Type; isAsync?: boolean }
   | {
       kind: "function";
       name: string;
@@ -206,6 +224,8 @@ export type ExportedBinding =
       minArgs: number;
       returnType: Type;
       paramNames?: string[];
+      rest?: boolean;
+      isAsync?: boolean;
     }
   | { kind: "class"; name: string; info: ClassInfo };
 
@@ -217,6 +237,8 @@ export interface ModuleInterface {
   classes: ReadonlyMap<string, ClassInfo>;
   /** External package/builtin module (e.g. "three", "node:fs"); exports treated as dynamic. */
   external?: boolean;
+  /** Static safety warnings collected while checking this module and its dependencies. */
+  warnings?: CompileWarning[];
 }
 
 export type ResolvedModuleImports = ReadonlyMap<ImportDeclaration, ModuleInterface>;
@@ -269,6 +291,17 @@ export const BROWSER_GLOBAL_NAMES = [
   "exports",
   "Bun",
   "Deno",
+  // v0.5.0 browser/native QoL globals
+  "Function",
+  "btoa",
+  "atob",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "history",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
 ] as const;
 
 function browserEventFields(): Map<string, Type> {
@@ -306,11 +339,26 @@ function browserTypeForName(name: string): Type | undefined {
         new Map<string, Type>([
           ["innerHTML", STRING],
           ["textContent", STRING],
+          ["value", DYNAMIC],
+          ["checked", BOOL],
+          ["disabled", BOOL],
+          ["selectionStart", INT],
+          ["selectionEnd", INT],
+          ["scrollTop", DOUBLE],
+          ["scrollHeight", DOUBLE],
           ["addEventListener", functionType([STRING, DYNAMIC, DYNAMIC], VOID, 2)],
           ["removeEventListener", functionType([STRING, DYNAMIC, DYNAMIC], VOID, 2)],
           ["appendChild", functionType([DYNAMIC], VOID)],
           ["focus", functionType([], VOID)],
           ["click", functionType([], VOID)],
+          ["querySelector", functionType([STRING], DYNAMIC, 1)],
+          ["querySelectorAll", functionType([STRING], arrayType(DYNAMIC), 1)],
+          ["prepend", functionType([DYNAMIC], VOID, 0)],
+          ["remove", functionType([], VOID, 0)],
+          ["setAttribute", functionType([STRING, STRING], VOID, 2)],
+          ["getAttribute", functionType([STRING], DYNAMIC, 1)],
+          ["closest", functionType([STRING], DYNAMIC, 1)],
+          ["parentElement", DYNAMIC],
           ["style", DYNAMIC],
           ["classList", DYNAMIC],
         ]),
@@ -431,6 +479,8 @@ interface VariableSymbol {
   type: Type;
   mutable: boolean;
   immutableReason?: "const" | "parameter" | "loop" | "import";
+  /** Async callable identity when this binding holds a function value. */
+  asyncCallable?: AsyncCallable;
 }
 
 interface CallableSignature {
@@ -438,6 +488,7 @@ interface CallableSignature {
   minArgs: number;
   returnType: Type;
   paramNames?: string[];
+  rest?: boolean;
 }
 
 interface FunctionSymbol {
@@ -446,10 +497,13 @@ interface FunctionSymbol {
   params: Type[];
   minArgs: number;
   paramNames?: string[];
+  rest?: boolean;
   /** Undefined while the return type of an unannotated function is being inferred. */
   returnType: Type | undefined;
   builtin?: BuiltinName;
   declaration?: FunctionDeclaration;
+  isAsync?: boolean;
+  asyncCallable?: AsyncCallable;
 }
 
 interface ClassSymbol {
@@ -508,6 +562,12 @@ interface FieldInfo {
   parameter?: Parameter;
   owner: ClassInfo;
   visibility: "public" | "private" | "protected" | "internal";
+  asyncCallable?: AsyncCallable;
+}
+
+interface AsyncCallable {
+  isAsync: boolean;
+  callees: AsyncCallable[];
 }
 
 interface MethodInfo {
@@ -516,6 +576,7 @@ interface MethodInfo {
   declaration: MethodDeclaration;
   owner: ClassInfo;
   visibility: "public" | "private" | "protected" | "internal";
+  asyncCallable?: AsyncCallable;
 }
 
 interface ConstructorInfo {
@@ -549,6 +610,7 @@ interface CallableContext {
   explicitReturnType?: Type;
   inferredReturnTypes: Type[];
   sawBareReturn: boolean;
+  asyncCallable?: AsyncCallable;
 }
 
 type ThisContextKind = "method" | "constructor" | "field";
@@ -580,6 +642,16 @@ function createBuiltinScope(): Scope {
       name,
       params: [],
       minArgs: 0,
+      returnType: VOID,
+      builtin: name,
+    });
+  }
+  for (const name of ["sleep", "wait"] as const) {
+    scope.define({
+      kind: "function",
+      name,
+      params: [DOUBLE],
+      minArgs: 1,
       returnType: VOID,
       builtin: name,
     });
@@ -618,6 +690,12 @@ function numericLiteralOf(expr: Expression | undefined): NumericLiteralValue | u
 function statementDefinitelyReturns(statement: Statement): boolean {
   if (statement.kind === "Return" || statement.kind === "Throw") return true;
   if (statement.kind === "Block") return blockDefinitelyReturns(statement);
+  if (statement.kind === "While") {
+    const infinite =
+      statement.loop === true ||
+      (statement.test.kind === "BooleanLiteral" && statement.test.value === true);
+    return infinite && blockDefinitelyReturns(statement.body);
+  }
   if (statement.kind === "If") {
     return (
       statement.alternate !== undefined &&
@@ -697,7 +775,17 @@ export class TypeChecker {
     callTargets: new Map(),
     memberTargets: new Map(),
     functionReturnTypes: new Map(),
+    warnings: [],
+    asyncFunctions: new Set(),
+    asyncCalls: new Set(),
   };
+  private readonly asyncCallables: AsyncCallable[] = [];
+  private readonly asyncByNode = new Map<AsyncFunctionNode, AsyncCallable>();
+  private readonly asyncByFunctionTypes: Array<{
+    type: FunctionType;
+    callable: AsyncCallable;
+  }> = [];
+  private readonly asyncCallTargets = new Map<CallExpression, AsyncCallable>();
   private readonly diagnostics: Diagnostic[] = [];
   private readonly functionStack: CallableContext[] = [];
   private readonly thisStack: Array<ThisContext | undefined> = [];
@@ -740,6 +828,9 @@ export class TypeChecker {
       }
     }
 
+    this.finalizeAsyncAnalysis();
+    this.collectStaticWarnings(program.body);
+
     if (this.diagnostics.length > 0) {
       throw new CompileError(this.diagnostics);
     }
@@ -771,6 +862,7 @@ export class TypeChecker {
               kind: "variable",
               name: binding.name,
               type: symbol.type,
+              ...(symbol.asyncCallable?.isAsync ? { isAsync: true } : {}),
             });
           }
         }
@@ -784,6 +876,8 @@ export class TypeChecker {
             minArgs: symbol.minArgs,
             returnType: symbol.returnType,
             paramNames: paramNamesOf(statement.params),
+            rest: symbol.rest,
+            isAsync: this.info.asyncFunctions.has(statement),
           });
         }
       } else if (statement.kind === "ClassDeclaration") {
@@ -853,21 +947,34 @@ export class TypeChecker {
         }
 
         if (exported.kind === "variable") {
+          const importedCallable: AsyncCallable | undefined = exported.isAsync
+            ? { isAsync: true, callees: [] }
+            : undefined;
+          if (importedCallable) this.asyncCallables.push(importedCallable);
           scope.define({
             kind: "variable",
             name: binding.local,
             type: exported.type,
             mutable: false,
             immutableReason: "import",
+            asyncCallable: importedCallable,
           });
         } else if (exported.kind === "function") {
+          const importedCallable: AsyncCallable = {
+            isAsync: Boolean(exported.isAsync),
+            callees: [],
+          };
+          if (importedCallable.isAsync) this.asyncCallables.push(importedCallable);
           scope.define({
             kind: "function",
             name: binding.local,
             params: exported.params,
             minArgs: exported.minArgs,
             paramNames: exported.paramNames,
+            rest: exported.rest,
             returnType: exported.returnType,
+            isAsync: exported.isAsync,
+            asyncCallable: importedCallable,
           });
         } else {
           this.registerImportedClass(binding.local, exported.info);
@@ -1099,7 +1206,9 @@ export class TypeChecker {
   private minArgsOf(params: Parameter[]): number {
     let minArgs = 0;
     for (let i = 0; i < params.length; i++) {
-      if (!params[i]!.defaultValue) minArgs = i + 1;
+      const param = params[i]!;
+      if (param.rest) continue;
+      if (!param.defaultValue) minArgs = i + 1;
     }
     return minArgs;
   }
@@ -1177,10 +1286,12 @@ export class TypeChecker {
               minArgs: this.minArgsOf(member.params),
               returnType,
               paramNames: paramNamesOf(member.params),
+              rest: member.params.some((p) => p.rest),
             },
             declaration: member,
             owner: info,
             visibility: normalizeVisibility(member.visibility),
+            asyncCallable: this.createAsyncCallable(Boolean(member.async), member),
           });
           break;
         }
@@ -1209,6 +1320,7 @@ export class TypeChecker {
               minArgs: this.minArgsOf(member.params),
               returnType: VOID,
               paramNames: paramNamesOf(member.params),
+              rest: member.params.some((p) => p.rest),
             },
             declaration: member,
             owner: info,
@@ -1251,8 +1363,14 @@ export class TypeChecker {
       } else {
         type = DYNAMIC;
       }
-      this.info.parameterTypes.set(param, type);
-      types.push(type);
+      if (param.rest) {
+        const element = type.kind === "array" ? type.element : type;
+        this.info.parameterTypes.set(param, arrayType(element));
+        types.push(element);
+      } else {
+        this.info.parameterTypes.set(param, type);
+        types.push(type);
+      }
     }
     return types;
   }
@@ -1338,6 +1456,7 @@ export class TypeChecker {
 
     this.thisStack.pop();
     this.info.fieldTypes.set(member, field.type);
+    field.asyncCallable = this.asyncCallableOfExpression(member.initializer, scope);
   }
 
   private checkConstructorMember(
@@ -1392,6 +1511,7 @@ export class TypeChecker {
       explicitReturnType: VOID,
       inferredReturnTypes: [],
       sawBareReturn: false,
+      asyncCallable: this.createAsyncCallable(false),
     };
 
     const savedLoopDepth = this.loopDepth;
@@ -1430,6 +1550,7 @@ export class TypeChecker {
       explicitReturnType,
       inferredReturnTypes: [],
       sawBareReturn: false,
+      asyncCallable: method.asyncCallable,
     };
 
     const savedLoopDepth = this.loopDepth;
@@ -1452,6 +1573,7 @@ export class TypeChecker {
       minArgs: paramResult.minArgs,
       returnType: finalReturnType,
       paramNames: paramNamesOf(member.params),
+      rest: paramResult.rest,
     };
 
     // Override compatibility is checked once both signatures are finalized.
@@ -1692,6 +1814,370 @@ export class TypeChecker {
         return ERROR_TYPE;
       }
     }
+  }
+
+  private createAsyncCallable(isAsync: boolean, node?: AsyncFunctionNode): AsyncCallable {
+    const callable: AsyncCallable = { isAsync, callees: [] };
+    if (isAsync || node) this.asyncCallables.push(callable);
+    if (node) this.asyncByNode.set(node, callable);
+    return callable;
+  }
+
+  private currentAsyncCallable(): AsyncCallable | undefined {
+    return this.currentFunction()?.asyncCallable;
+  }
+
+  private markCurrentAsync(): void {
+    const current = this.currentAsyncCallable();
+    if (current) current.isAsync = true;
+  }
+
+  private registerAsyncFunctionType(type: FunctionType, callable: AsyncCallable): void {
+    this.asyncByFunctionTypes.push({ type, callable });
+  }
+
+  private asyncCallableOfExpression(
+    expr: Expression | undefined,
+    scope: Scope,
+  ): AsyncCallable | undefined {
+    if (!expr) return undefined;
+    switch (expr.kind) {
+      case "FunctionExpression":
+        return this.asyncByNode.get(expr);
+      case "Identifier": {
+        const symbol = scope.lookup(expr.name);
+        if (symbol?.kind === "variable" || symbol?.kind === "function") {
+          return symbol.asyncCallable;
+        }
+        return undefined;
+      }
+      case "ConditionalExpression":
+        return (
+          this.asyncCallableOfExpression(expr.consequent, scope) ??
+          this.asyncCallableOfExpression(expr.alternate, scope)
+        );
+      case "AwaitExpression":
+        return this.asyncCallableOfExpression(expr.argument, scope);
+      default:
+        return this.lookupAsyncFunctionType(this.info.expressionTypes.get(expr));
+    }
+  }
+
+  private lookupAsyncFunctionType(type: Type | undefined): AsyncCallable | undefined {
+    if (!type || type.kind !== "function") return undefined;
+    let fallback: AsyncCallable | undefined;
+    for (let i = this.asyncByFunctionTypes.length - 1; i >= 0; i--) {
+      const entry = this.asyncByFunctionTypes[i]!;
+      if (!typesEqual(entry.type, type)) continue;
+      if (entry.callable.isAsync) return entry.callable;
+      fallback ??= entry.callable;
+    }
+    return fallback;
+  }
+
+  private recordAsyncCall(expr: CallExpression, callee: AsyncCallable | undefined): void {
+    if (!callee) return;
+    if (!this.asyncCallTargets.has(expr)) {
+      const current = this.currentAsyncCallable();
+      if (current) {
+        current.callees.push(callee);
+        if (callee.isAsync) current.isAsync = true;
+      }
+      this.asyncCallTargets.set(expr, callee);
+    }
+  }
+
+  private finalizeAsyncAnalysis(): void {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const callable of this.asyncCallables) {
+        if (!callable.isAsync && callable.callees.some((callee) => callee.isAsync)) {
+          callable.isAsync = true;
+          changed = true;
+        }
+      }
+    }
+    for (const [node, callable] of this.asyncByNode) {
+      if (callable.isAsync) this.info.asyncFunctions.add(node);
+    }
+    for (const [expr, callable] of this.asyncCallTargets) {
+      if (callable.isAsync) this.info.asyncCalls.add(expr);
+    }
+  }
+
+  private addWarning(
+    location: SourceLocation,
+    code: CompileWarning["code"],
+    message: string,
+  ): void {
+    this.info.warnings.push({
+      line: location.line,
+      column: location.column,
+      message,
+      code,
+    });
+  }
+
+  private staticMaliciousMessage =
+    "Warning: This code may be malicious (detected destructive filesystem or shell call)";
+
+  private collectStaticWarnings(body: Statement[]): void {
+    const malicious = new RegExp(
+      String.raw`(?:\bos\.(?:remove|unlink|rmdir|system)\b|\b(?:rmSync|unlinkSync|rmdirSync|execSync|spawnSync)\b|\bfs\.(?:rm|unlink)\b|\bchild_process\b|\bBun\.spawn\b|\bDeno\.remove\b)`,
+    );
+    const maliciousPaths = [
+      "os.remove",
+      "os.unlink",
+      "os.rmdir",
+      "os.system",
+      "rmSync",
+      "unlinkSync",
+      "rmdirSync",
+      "fs.rm",
+      "fs.unlink",
+      "child_process",
+      "execSync",
+      "spawnSync",
+      "Bun.spawn",
+      "Deno.remove",
+    ];
+    const maliciousSource = (text: string): boolean => malicious.test(text);
+    const memberPath = (expr: Expression): string => {
+      if (expr.kind === "Identifier") return expr.name;
+      if (expr.kind === "MemberExpression") {
+        const base = memberPath(expr.object);
+        return base ? `${base}.${expr.property}` : expr.property;
+      }
+      return "";
+    };
+    const namespaceAliases = new Map<string, string>();
+    const directAliases = new Map<string, string>();
+    const libraryName = (specifier: string): string =>
+      specifier.trim().replace(/^node:/, "");
+    const collectAliases = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        for (const item of value) collectAliases(item);
+        return;
+      }
+      const node = value as Record<string, unknown>;
+      if (node.kind === "ImportDeclaration") {
+        const specifier =
+          typeof node.specifier === "string" ? node.specifier : "";
+        const library = libraryName(specifier);
+        if (library === "fs" || library === "os") {
+          const bindings = (node.bindings as Array<Record<string, unknown>> | undefined) ?? [];
+          for (const binding of bindings) {
+            const local = typeof binding.local === "string" ? binding.local : "";
+            if (!local) continue;
+            if (binding.kind === "namespace") {
+              namespaceAliases.set(local, library);
+            } else if (binding.kind === "named" && typeof binding.imported === "string") {
+              directAliases.set(local, `${library}.${binding.imported}`);
+            }
+          }
+        }
+      }
+      if (node.kind === "VarDecl") {
+        const bindings = (node.bindings as Array<Record<string, unknown>> | undefined) ?? [];
+        for (const binding of bindings) {
+          const initializer = binding.initializer as Record<string, unknown> | undefined;
+          if (
+            initializer?.kind === "CallExpression" &&
+            (initializer.callee as Record<string, unknown> | undefined)?.kind === "Identifier" &&
+            (initializer.callee as Record<string, unknown>).name === "require"
+          ) {
+            const first = (initializer.args as Array<Record<string, unknown>> | undefined)?.[0];
+            if (first?.kind === "StringLiteral" && typeof first.value === "string") {
+              const library = libraryName(first.value);
+              if (
+                (library === "fs" || library === "os") &&
+                typeof binding.name === "string"
+              ) {
+                namespaceAliases.set(binding.name, library);
+              }
+            }
+          }
+        }
+      }
+      for (const child of Object.values(node)) collectAliases(child);
+    };
+    for (const statement of body) collectAliases(statement);
+    const resolveAliasPath = (rawPath: string): string => {
+      if (rawPath === "") return rawPath;
+      const parts = rawPath.split(".");
+      const root = parts[0]!;
+      if (parts.length === 1) return directAliases.get(root) ?? root;
+      const mappedRoot = namespaceAliases.get(root) ?? root;
+      return [mappedRoot, ...parts.slice(1)].join(".");
+    };
+    const visited = new Set<unknown>();
+    const warnMalicious = (location: SourceLocation): void => {
+      if (
+        this.info.warnings.some(
+          (warning) =>
+            warning.code === "POTENTIALLY_MALICIOUS" &&
+            warning.line === location.line &&
+            warning.column === location.column,
+        )
+      ) {
+        return;
+      }
+      this.addWarning(
+        location,
+        "POTENTIALLY_MALICIOUS",
+        this.staticMaliciousMessage,
+      );
+    };
+
+    const walk = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      if (visited.has(value)) return;
+      visited.add(value);
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item);
+        return;
+      }
+      const node = value as Record<string, unknown>;
+      const kind = node.kind;
+      if (kind === "JsCode") {
+        const code = typeof node.code === "string" ? node.code : "";
+        if (maliciousSource(code)) {
+          const span = node.span as SourceSpan | undefined;
+          if (span) warnMalicious(span.start);
+        }
+      }
+      if (kind === "ImportDeclaration") {
+        const specifier = typeof node.specifier === "string" ? node.specifier : "";
+        if (specifier.includes("child_process")) {
+          const span = node.span as SourceSpan | undefined;
+          if (span) warnMalicious(span.start);
+        }
+      }
+      if (kind === "CallExpression") {
+        const callee = node.callee as Expression | undefined;
+        const path = resolveAliasPath(callee ? memberPath(callee) : "");
+        const importArg = (node.args as Expression[] | undefined)?.[0];
+        const literal =
+          importArg?.kind === "StringLiteral"
+            ? importArg.value
+            : importArg?.kind === "InterpolatedString"
+              ? importArg.parts
+                  .map((part) => (part.kind === "text" ? part.value : ""))
+                  .join("")
+              : "";
+        const suspicious =
+          maliciousPaths.some(
+            (target) =>
+              path === target ||
+              path.endsWith(`.${target}`) ||
+              (target.includes(".") && path.endsWith(target)),
+          ) || (path === "require" && literal.includes("child_process"));
+        if (suspicious) {
+          const span = node.span as SourceSpan | undefined;
+          if (span) warnMalicious(span.start);
+        }
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (
+          key === "span" ||
+          key === "propertySpan" ||
+          key === "variableSpan" ||
+          key === "specifierSpan"
+        ) {
+          continue;
+        }
+        walk(child);
+      }
+    };
+    for (const statement of body) walk(statement);
+
+    const INFINITE_MESSAGE =
+      "Potential infinite loop detected (no break, return, or sleep/wait)";
+    const checkBody = (
+      body: BlockStatement,
+      allowBreak: boolean,
+    ): { terminating: boolean } => {
+      let terminating = false;
+      const walkStmt = (value: unknown, breakAllowed: boolean): void => {
+        if (terminating || value === null || typeof value !== "object") return;
+        if (Array.isArray(value)) {
+          for (const item of value) walkStmt(item, breakAllowed);
+          return;
+        }
+        const node = value as Record<string, unknown>;
+        const kind = node.kind;
+        if (
+          kind === "FunctionDeclaration" ||
+          kind === "FunctionExpression" ||
+          kind === "ClassDeclaration"
+        ) {
+          return;
+        }
+        if (kind === "Return" || kind === "Throw" || kind === "AwaitExpression") {
+          terminating = true;
+          return;
+        }
+        if (kind === "Break") {
+          if (breakAllowed) terminating = true;
+          return;
+        }
+        if (kind === "CallExpression") {
+          if (this.info.asyncCalls.has(value as CallExpression)) {
+            terminating = true;
+            return;
+          }
+          const callee = node.callee as Expression | undefined;
+          if (
+            callee?.kind === "Identifier" &&
+            (callee.name === "sleep" || callee.name === "wait")
+          ) {
+            terminating = true;
+            return;
+          }
+        }
+        const nextBreakAllowed =
+          breakAllowed &&
+          kind !== "While" &&
+          kind !== "ForIn" &&
+          kind !== "ForOf";
+        for (const [key, child] of Object.entries(node)) {
+          if (key === "span") continue;
+          walkStmt(child, nextBreakAllowed);
+        }
+      };
+      for (const statement of body.statements) walkStmt(statement, allowBreak);
+      return { terminating };
+    };
+
+    const findLoops = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        for (const item of value) findLoops(item);
+        return;
+      }
+      const node = value as Record<string, unknown>;
+      if (node.kind === "While") {
+        const test = node.test as Expression | undefined;
+        const isInfinite =
+          node.loop === true ||
+          (test?.kind === "BooleanLiteral" && test.value === true);
+        if (isInfinite) {
+          const body = node.body as BlockStatement;
+          const span = node.span as SourceSpan;
+          const { terminating } = checkBody(body, true);
+          if (!terminating) {
+            this.addWarning(span.start, "INFINITE_LOOP", INFINITE_MESSAGE);
+          }
+        }
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (key === "span") continue;
+        findLoops(child);
+      }
+    };
+    for (const statement of body) findLoops(statement);
   }
 
   // -------------------------------------------------------------------------
@@ -1975,6 +2461,7 @@ export class TypeChecker {
         type: bindingType,
         mutable: statement.declarationKind === "var",
         immutableReason: statement.declarationKind === "const" ? "const" : undefined,
+        asyncCallable: this.asyncCallableOfExpression(binding.initializer, scope),
       });
     }
   }
@@ -2175,11 +2662,12 @@ export class TypeChecker {
     params: Parameter[],
     outerScope: Scope,
     contextualTypes?: Array<Type | undefined>,
-  ): { scope: Scope; types: Type[]; minArgs: number } {
+  ): { scope: Scope; types: Type[]; minArgs: number; rest: boolean } {
     const scope = new Scope(outerScope);
     const types: Type[] = [];
     const seen = new Set<string>();
     let minArgs = 0;
+    let hasRest = false;
 
     for (let i = 0; i < params.length; i++) {
       const param = params[i]!;
@@ -2200,6 +2688,7 @@ export class TypeChecker {
       }
 
       if (!type) type = DYNAMIC;
+      if (param.rest) hasRest = true;
 
       if (param.defaultValue) {
         if (!defaultAlreadyChecked) {
@@ -2215,12 +2704,17 @@ export class TypeChecker {
             );
           }
         }
-      } else {
+      } else if (!param.rest) {
         minArgs = i + 1;
       }
 
-      this.info.parameterTypes.set(param, type);
-      types.push(type);
+      const bindingType = param.rest
+        ? type.kind === "array"
+          ? type
+          : arrayType(type)
+        : type;
+      this.info.parameterTypes.set(param, bindingType);
+      types.push(param.rest && type.kind === "array" ? type.element : type);
 
       if (seen.has(param.name)) {
         this.addError(param.span.start, `Duplicate parameter name '${param.name}'`);
@@ -2231,13 +2725,14 @@ export class TypeChecker {
       scope.define({
         kind: "variable",
         name: param.name,
-        type,
+        type: bindingType,
         mutable: false,
         immutableReason: "parameter",
+        asyncCallable: this.asyncCallableOfExpression(param.defaultValue, scope),
       });
     }
 
-    return { scope, types, minArgs };
+    return { scope, types, minArgs, rest: hasRest };
   }
 
   private checkFunctionDeclaration(declaration: FunctionDeclaration, scope: Scope): void {
@@ -2254,14 +2749,21 @@ export class TypeChecker {
     this.thisStack.push(undefined);
     const paramResult = this.checkParameters(declaration.params, scope);
 
+    const declarationCallable = this.createAsyncCallable(
+      Boolean(declaration.async),
+      declaration,
+    );
     const symbol: FunctionSymbol = {
       kind: "function",
       name: declaration.name,
       params: paramResult.types,
       minArgs: paramResult.minArgs,
       paramNames: paramNamesOf(declaration.params),
+      rest: paramResult.rest,
       returnType: explicitReturnType,
       declaration,
+      isAsync: Boolean(declaration.async),
+      asyncCallable: declarationCallable,
     };
 
     if (!scope.hasCurrent(declaration.name)) {
@@ -2274,6 +2776,7 @@ export class TypeChecker {
       explicitReturnType,
       inferredReturnTypes: [],
       sawBareReturn: false,
+      asyncCallable: declarationCallable,
     };
 
     this.loopDepth = 0;
@@ -2312,12 +2815,17 @@ export class TypeChecker {
       ? this.resolveTypeNode(expr.returnType, "return")
       : undefined;
 
+    const expressionCallable = this.createAsyncCallable(
+      Boolean(expr.async),
+      expr,
+    );
     const context: CallableContext = {
       kind: expr.expressionBody ? "arrow" : "anonymous",
       name: "",
       explicitReturnType,
       inferredReturnTypes: [],
       sawBareReturn: false,
+      asyncCallable: expressionCallable,
     };
 
     this.functionStack.push(context);
@@ -2365,7 +2873,14 @@ export class TypeChecker {
       expr.span,
       true,
     );
-    return functionType(paramResult.types, returnType, paramResult.minArgs);
+    const fnType = functionType(
+      paramResult.types,
+      returnType,
+      paramResult.minArgs,
+      paramResult.rest,
+    );
+    this.registerAsyncFunctionType(fnType, expressionCallable);
+    return fnType;
   }
 
   private callableLabel(context: CallableContext): string {
@@ -2551,14 +3066,20 @@ export class TypeChecker {
     argumentTarget: string,
     span: SourceSpan,
   ): Type {
+    const restIndex = signature.rest ? signature.params.length - 1 : -1;
     const argTypes: Type[] = [];
     for (let i = 0; i < args.length; i++) {
-      const expected = i < signature.params.length ? signature.params[i] : undefined;
+      let expected: Type | undefined;
+      if (restIndex >= 0 && i >= restIndex) {
+        expected = signature.params[restIndex];
+      } else if (i < signature.params.length) {
+        expected = signature.params[i];
+      }
       argTypes.push(this.checkValueExpression(args[i]!, scope, expected));
     }
 
     const minArgs = signature.minArgs;
-    const maxArgs = signature.params.length;
+    const maxArgs = restIndex >= 0 ? Number.POSITIVE_INFINITY : signature.params.length;
     if (args.length < minArgs || args.length > maxArgs) {
       const detail =
         signature.params.length === 0
@@ -2584,10 +3105,13 @@ export class TypeChecker {
       }
     }
 
-    const compared = Math.min(argTypes.length, signature.params.length);
+    const compared = restIndex >= 0 ? argTypes.length : Math.min(argTypes.length, signature.params.length);
     for (let i = 0; i < compared; i++) {
       const argType = argTypes[i]!;
-      const paramType = signature.params[i]!;
+      const paramType =
+        restIndex >= 0 && i >= restIndex
+          ? signature.params[restIndex]!
+          : signature.params[i]!;
       if (argType.kind === "error" || paramType.kind === "error") continue;
       const argExpr = args[i]!;
       if (!isAssignable(argType, paramType, numericLiteralOf(argExpr))) {
@@ -2625,6 +3149,7 @@ export class TypeChecker {
         params: type.params,
         minArgs: type.minArgs,
         returnType: type.returnType,
+        rest: type.rest,
       },
       expr.args,
       scope,
@@ -2723,8 +3248,10 @@ export class TypeChecker {
       method.signature.params,
       method.signature.returnType,
       method.signature.minArgs,
+      method.signature.rest,
     );
     this.info.expressionTypes.set(callee, functionValue);
+    this.recordAsyncCall(expr, method.asyncCallable);
     return this.checkCallArguments(
       method.signature,
       expr.args,
@@ -2750,8 +3277,10 @@ export class TypeChecker {
           staticMethod.signature.params,
           staticMethod.signature.returnType,
           staticMethod.signature.minArgs,
+          staticMethod.signature.rest,
         ),
       );
+      this.recordAsyncCall(expr, staticMethod.asyncCallable);
       return this.checkCallArguments(
         staticMethod.signature,
         expr.args,
@@ -2768,6 +3297,7 @@ export class TypeChecker {
         callee,
         functionType([], staticField.type, 0),
       );
+      this.recordAsyncCall(expr, staticField.asyncCallable);
       return this.checkMemberValueCall(
         staticField.type,
         expr,
@@ -2860,6 +3390,7 @@ export class TypeChecker {
           callee,
           functionType([], field.type, 0),
         );
+        this.recordAsyncCall(expr, field.asyncCallable);
         return this.checkMemberValueCall(
           field.type,
           expr,
@@ -2878,8 +3409,10 @@ export class TypeChecker {
             method.signature.params,
             method.signature.returnType,
             method.signature.minArgs,
+            method.signature.rest,
           ),
         );
+        this.recordAsyncCall(expr, method.asyncCallable);
         return this.checkCallArguments(
           method.signature,
           expr.args,
@@ -2904,8 +3437,10 @@ export class TypeChecker {
               staticMethod.signature.params,
               staticMethod.signature.returnType,
               staticMethod.signature.minArgs,
+              staticMethod.signature.rest,
             ),
           );
+          this.recordAsyncCall(expr, staticMethod.asyncCallable);
           return this.checkCallArguments(
             staticMethod.signature,
             expr.args,
@@ -2926,6 +3461,7 @@ export class TypeChecker {
             callee,
             functionType([], staticField.type, 0),
           );
+          this.recordAsyncCall(expr, staticField.asyncCallable);
           return this.checkMemberValueCall(
             staticField.type,
             expr,
@@ -3134,14 +3670,19 @@ export class TypeChecker {
     if (exported.kind === "function") {
       this.info.expressionTypes.set(
         callee,
-        functionType(exported.params, exported.returnType, exported.minArgs),
+        functionType(exported.params, exported.returnType, exported.minArgs, exported.rest),
       );
+      if (exported.isAsync) {
+        this.info.asyncCalls.add(expr);
+        this.markCurrentAsync();
+      }
       return this.checkCallArguments(
         {
           params: exported.params,
           minArgs: exported.minArgs,
           returnType: exported.returnType,
           paramNames: exported.paramNames,
+          rest: exported.rest,
         },
         expr.args,
         scope,
@@ -3152,6 +3693,10 @@ export class TypeChecker {
     }
 
     this.info.expressionTypes.set(callee, exported.type);
+    if (exported.kind === "variable" && exported.isAsync) {
+      this.info.asyncCalls.add(expr);
+      this.markCurrentAsync();
+    }
     return this.checkValueCallable(
       exported.type,
       expr,
@@ -3180,11 +3725,13 @@ export class TypeChecker {
       this.addError(location.start, `'${description}' is not callable`);
       return ERROR_TYPE;
     }
+    this.recordAsyncCall(expr, this.lookupAsyncFunctionType(memberType));
     return this.checkCallArguments(
       {
         params: memberType.params,
         minArgs: memberType.minArgs,
         returnType: memberType.returnType,
+        rest: memberType.rest,
       },
       expr.args,
       scope,
@@ -3558,6 +4105,28 @@ export class TypeChecker {
 
       if (symbol.kind === "function") {
         if (symbol.builtin) {
+          if (symbol.builtin === "sleep" || symbol.builtin === "wait") {
+            this.info.callTargets.set(expr, {
+              kind: "builtin",
+              name: symbol.builtin,
+            });
+            const result = this.checkCallArguments(
+              {
+                params: symbol.params,
+                minArgs: symbol.minArgs,
+                returnType: VOID,
+                rest: symbol.rest,
+              },
+              expr.args,
+              scope,
+              `Built-in '${symbol.builtin}'`,
+              `'${symbol.builtin}'`,
+              expr.span,
+            );
+            this.info.asyncCalls.add(expr);
+            this.markCurrentAsync();
+            return result;
+          }
           this.checkUntypedArguments(expr.args, scope);
           this.info.callTargets.set(expr, {
             kind: "builtin",
@@ -3576,12 +4145,14 @@ export class TypeChecker {
         }
 
         this.info.callTargets.set(expr, { kind: "function", name });
+        this.recordAsyncCall(expr, symbol.asyncCallable);
         return this.checkCallArguments(
           {
             params: symbol.params,
             minArgs: symbol.minArgs,
             returnType: symbol.returnType,
             paramNames: symbol.paramNames,
+            rest: symbol.rest,
           },
           expr.args,
           scope,
@@ -3592,10 +4163,15 @@ export class TypeChecker {
       }
 
       this.info.expressionTypes.set(callee, symbol.type);
+      this.recordAsyncCall(
+        expr,
+        symbol.asyncCallable ?? this.lookupAsyncFunctionType(symbol.type),
+      );
       return this.checkValueCallable(symbol.type, expr, scope, `'${name}'`);
     }
 
     const calleeType = this.checkValueExpression(callee, scope);
+    this.recordAsyncCall(expr, this.lookupAsyncFunctionType(calleeType));
     return this.checkValueCallable(calleeType, expr, scope, "Expression");
   }
 
@@ -3662,6 +4238,18 @@ export class TypeChecker {
 
       case "NullLiteral":
         return this.recordExpression(expr, NULL);
+
+      case "RegexLiteral":
+        return this.recordExpression(expr, DYNAMIC);
+
+      case "AwaitExpression": {
+        this.markCurrentAsync();
+        const argumentType = this.checkExpression(expr.argument, scope);
+        return this.recordExpression(
+          expr,
+          argumentType.kind === "void" ? DYNAMIC : argumentType,
+        );
+      }
 
       case "Identifier": {
         const symbol = scope.lookup(expr.name);
@@ -4460,6 +5048,13 @@ export class TypeChecker {
           statement.span.start,
           `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,
         );
+      }
+      if (statement.target.kind === "Identifier") {
+        const symbol = scope.lookup(statement.target.name);
+        if (symbol?.kind === "variable") {
+          const callable = this.asyncCallableOfExpression(statement.value, scope);
+          if (callable) symbol.asyncCallable = callable;
+        }
       }
       return;
     }

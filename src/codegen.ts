@@ -27,6 +27,8 @@ import type {
   WhileStatement,
 } from "./ast.ts";
 import type { SemanticInfo } from "./checker.ts";
+import { CompileError } from "./diagnostics.ts";
+import { transformPolyglot } from "./polyglot.ts";
 import { DYNAMIC, type Type } from "./types.ts";
 
 const PRECEDENCE = {
@@ -106,6 +108,7 @@ export function rewriteModuleSpecifier(specifier: string): string {
 }
 
 export type TragHelperName =
+  | "sleep"
   | "range"
   | "shuffle"
   | "quicksort"
@@ -119,6 +122,7 @@ export type TragHelperName =
   | "countsort";
 
 const HELPER_ORDER: readonly TragHelperName[] = [
+  "sleep",
   "range",
   "shuffle",
   "quicksort",
@@ -181,6 +185,11 @@ const ARRAY_CALL_ZERO = new Set<string>([
 
 function helperText(key: TragHelperName, name: string): string {
   const lines: Record<TragHelperName, string[]> = {
+    sleep: [
+      `function ${name}(seconds) {`,
+      "  return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000));",
+      "}",
+    ],
     range: [
       `function ${name}(start, end, inclusive) {`,
       "  const result = [];",
@@ -380,6 +389,7 @@ function helperText(key: TragHelperName, name: string): string {
 
 export interface CodeGeneratorOptions {
   indent?: string;
+  fileName?: string;
 }
 
 function escapeTemplateText(text: string): string {
@@ -443,6 +453,7 @@ function escapeTemplateText(text: string): string {
 export class CodeGenerator {
   private readonly info: SemanticInfo;
   private readonly indentUnit: string;
+  private readonly fileName: string;
   private readonly usedNames = new Set<string>();
   private loopTempCounter = 0;
   private readonly helperNames = new Map<TragHelperName, string>();
@@ -451,6 +462,7 @@ export class CodeGenerator {
   constructor(info: SemanticInfo, options: CodeGeneratorOptions = {}) {
     this.info = info;
     this.indentUnit = options.indent ?? "  ";
+    this.fileName = options.fileName ?? "<input>";
   }
 
   generate(program: Program): string {
@@ -670,8 +682,26 @@ export class CodeGenerator {
       case "VarDecl":
         return this.emitVarDecl(statement, level);
       case "JsCode": {
-        const trimmed = statement.code.trim();
-        return trimmed === "" ? "" : `${this.indent(level)}${trimmed}`;
+        let code: string;
+        try {
+          code = transformPolyglot(statement.language, statement.code);
+        } catch (error) {
+          throw new CompileError({
+            file: this.fileName,
+            line: statement.span.start.line,
+            column: statement.span.start.column,
+            message: `Polyglot block compilation failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            phase: "codegen",
+          });
+        }
+        const trimmed = code.replace(/^\s+|\s+$/g, "");
+        if (trimmed === "") return "";
+        return trimmed
+          .split(/\r?\n/)
+          .map((line) => `${this.indent(level)}${line}`)
+          .join("\n");
       }
       case "AmbientDeclaration":
         return "";
@@ -789,9 +819,10 @@ export class CodeGenerator {
   private emitParameterList(params: Parameter[], level: number): string {
     return params
       .map((param) => {
-        if (!param.defaultValue) return param.name;
+        const name = param.rest ? `...${param.name}` : param.name;
+        if (!param.defaultValue) return name;
         const value = this.emitExpression(param.defaultValue, 0, level);
-        return `${param.name} = ${value}`;
+        return `${name} = ${value}`;
       })
       .join(", ");
   }
@@ -805,7 +836,9 @@ export class CodeGenerator {
   private emitFunctionDeclaration(declaration: FunctionDeclaration, level: number): string {
     const params = this.emitParameterList(declaration.params, level);
     const prefix = declaration.exported ? "export " : "";
-    const header = `${this.indent(level)}${prefix}function ${declaration.name}(${params})`;
+    const asyncPrefix =
+      this.info.asyncFunctions.has(declaration) || declaration.async ? "async " : "";
+    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${declaration.name}(${params})`;
     return `${header}${this.emitBodyAfterHeader(declaration.body, level)}`;
   }
 
@@ -846,7 +879,9 @@ export class CodeGenerator {
   private emitMethodDeclaration(method: MethodDeclaration, level: number): string {
     const params = this.emitParameterList(method.params, level);
     const prefix = method.static ? "static " : "";
-    const header = `${this.indent(level)}${prefix}${propertyKey(method.name)}(${params})`;
+    const asyncPrefix =
+      this.info.asyncFunctions.has(method) || method.async ? "async " : "";
+    const header = `${this.indent(level)}${prefix}${asyncPrefix}${propertyKey(method.name)}(${params})`;
     return `${header}${this.emitBodyAfterHeader(method.body, level)}`;
   }
 
@@ -1016,6 +1051,24 @@ export class CodeGenerator {
       case "NullLiteral":
         return { code: "null", precedence: PRECEDENCE.PRIMARY };
 
+      case "RegexLiteral":
+        return { code: expr.raw, precedence: PRECEDENCE.PRIMARY };
+
+      case "AwaitExpression": {
+        let argument: string;
+        if (
+          expr.argument.kind === "CallExpression" &&
+          this.info.asyncCalls.has(expr.argument)
+        ) {
+          const call = this.emitCallExpression(expr.argument, level);
+          argument =
+            call.precedence < PRECEDENCE.UNARY ? `(${call.code})` : call.code;
+        } else {
+          argument = this.emitExpression(expr.argument, PRECEDENCE.UNARY, level);
+        }
+        return { code: `await ${argument}`, precedence: PRECEDENCE.UNARY };
+      }
+
       case "Identifier":
         return { code: expr.name, precedence: PRECEDENCE.PRIMARY };
 
@@ -1163,8 +1216,16 @@ export class CodeGenerator {
         };
       }
 
-      case "CallExpression":
-        return this.emitCallExpression(expr, level);
+      case "CallExpression": {
+        const result = this.emitCallExpression(expr, level);
+        if (this.info.asyncCalls.has(expr)) {
+          return {
+            code: `await ${result.code}`,
+            precedence: PRECEDENCE.UNARY,
+          };
+        }
+        return result;
+      }
 
       case "NewExpression": {
         const args = expr.args
@@ -1182,10 +1243,15 @@ export class CodeGenerator {
     expr: FunctionExpression,
     level: number,
   ): { code: string; precedence: number } {
-    const singleBare = expr.params.length === 1 && !expr.params[0]!.defaultValue;
+    const singleBare =
+      expr.params.length === 1 &&
+      !expr.params[0]!.defaultValue &&
+      !expr.params[0]!.rest;
     const params = singleBare
       ? expr.params[0]!.name
       : `(${this.emitParameterList(expr.params, level)})`;
+    const asyncPrefix =
+      this.info.asyncFunctions.has(expr) || expr.async ? "async " : "";
 
     if (expr.expressionBody) {
       let body = this.emitExpression(expr.expressionBody, 0, level);
@@ -1193,7 +1259,7 @@ export class CodeGenerator {
         body = `(${body})`;
       }
       return {
-        code: `${params} => ${body}`,
+        code: `${asyncPrefix}${params} => ${body}`,
         precedence: PRECEDENCE.ARROW,
       };
     }
@@ -1201,13 +1267,13 @@ export class CodeGenerator {
     const lines = this.emitStatementLines(expr.body.statements, level + 1);
     if (lines.length === 0) {
       return {
-        code: `${params} => {}`,
+        code: `${asyncPrefix}${params} => {}`,
         precedence: PRECEDENCE.ARROW,
       };
     }
 
     return {
-      code: `${params} => {\n${lines.join("\n")}\n${this.indent(level)}}`,
+      code: `${asyncPrefix}${params} => {\n${lines.join("\n")}\n${this.indent(level)}}`,
       precedence: PRECEDENCE.ARROW,
     };
   }
@@ -1228,6 +1294,12 @@ export class CodeGenerator {
     }
 
     if (target?.kind === "builtin") {
+      if (target.name === "sleep" || target.name === "wait") {
+        return {
+          code: `${this.ensureHelper("sleep")}(${args})`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      }
       return {
         code: `console.log(${args})`,
         precedence: PRECEDENCE.POSTFIX,

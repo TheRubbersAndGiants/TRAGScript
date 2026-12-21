@@ -1,0 +1,26 @@
+// loop_and_sleep.trag
+// `loop { ... }` repeats forever until `break`/`return`; `sleep` and `wait`
+// lower to an awaited timer helper and auto-async every caller.
+
+function countdown(from: int): void {
+  var remaining = from
+  loop {
+    if remaining <= 0 {
+      break
+    }
+    puts("T-minus #{remaining}")
+    remaining -= 1
+    if remaining == 1 {
+      sleep(0.01)
+    } else {
+      wait(0.001)
+    }
+  }
+}
+
+function launch(): void {
+  countdown(4)
+  puts("Liftoff!")
+}
+
+launch()

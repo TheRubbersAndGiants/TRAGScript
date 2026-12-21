@@ -1,0 +1,65 @@
+// polyglot.trag
+// Raw polyglot blocks are transformed to JavaScript at compile time:
+// jscode, ecmacode, jscriptcode, tscode, flowcode, assemblycode, coffeecode, ascode.
+
+jscode {
+  console.log("raw jscode block");
+}
+
+ecmacode {
+  const base = 40;
+  console.log("ecmacode", base + 2);
+}
+
+jscriptcode {
+  WScript.Echo("jscriptcode");
+}
+
+tscode {
+  interface Point {
+    x: number;
+    y: number;
+  }
+  const point: Point = { x: 3, y: 4 };
+  console.log("tscode", point.x + point.y);
+}
+
+flowcode {
+  // @flow
+  function flowMultiply(a: number, b: number): number {
+    return a * b;
+  }
+  console.log("flowcode", flowMultiply(6, 7));
+}
+
+assemblycode {
+  function wasmAdd(a: i32, b: i32): i32 {
+    return a + b;
+  }
+  console.log("assemblycode", wasmAdd(20, 22));
+}
+
+coffeecode {
+  ###
+  CoffeeScript block comment with a } brace
+  ###
+  square = (x) -> x * x
+  cube = (x) -> square(x) * x
+  console.log "coffeecode", cube(3)
+}
+
+ascode {
+  package {
+    import flash.display.Sprite;
+    public class Main extends Sprite {
+      public var count:int = 0;
+      public function Main(start:int = 2) {
+        count = start;
+        trace(getCount());
+      }
+      public function getCount():int {
+        return count;
+      }
+    }
+  }
+}
