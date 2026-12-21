@@ -403,7 +403,7 @@ describe("parser", () => {
     expect(numsInit?.kind).toBe("ArrayLiteral");
     const objInit = (program.body[1] as VarDeclStatement).bindings[0]!.initializer as ObjectLiteral;
     expect(objInit.kind).toBe("ObjectLiteral");
-    expect(objInit.properties.map((property) => property.key)).toEqual(["key", "other-key"]);
+    expect(objInit.properties.map((property: any) => property.key)).toEqual(["key", "other-key"]);
     const firstInit = (program.body[2] as VarDeclStatement).bindings[0]!.initializer;
     expect(firstInit?.kind).toBe("IndexExpression");
     const fieldInit = (program.body[3] as VarDeclStatement).bindings[0]!.initializer;
@@ -470,13 +470,15 @@ describe("parser", () => {
 
   test("reports unsupported later-phase constructs", () => {
     expect(parseError("switch (x) {}").message).toContain("'switch' statements are not supported in Phase 2");
-    expect(parseError("interface Foo {}").message).toContain("'interface' declarations are not supported in Phase 2");
-    expect(parseError("defer cleanup()").message).toContain("'defer' statements are not supported in Phase 2");
+    // v0.6.0: interface/enum/defer are supported.
+    expect(() => parseSource("interface Foo { fn bar(): int }")).not.toThrow();
+    expect(() => parseSource("enum Color { Red, Green }")).not.toThrow();
+    expect(() => parseSource("function f() { defer cleanup() }")).not.toThrow();
   });
 
   test("reports syntax errors for malformed expressions and declarations", () => {
     expect(parseError("const x = ").message).toContain("Expected an expression");
-    expect(parseError("function (x) {}").message).toContain("Expected function name");
+    expect(parseError("function (x) {}").message).toContain("Expected name");
     expect(parseError("const x = (1 + 2").message).toContain("Expected ')'");
     expect(parseError("const x = 1 ? 2").message).toContain("Expected ':'");
   });

@@ -26,6 +26,7 @@ const PUNCTUATORS: PunctuatorKind[] = (
     ":",
     "?.",
     "??",
+    "??=",
     "?",
     "@",
     "+",
@@ -41,6 +42,7 @@ const PUNCTUATORS: PunctuatorKind[] = (
     "%=",
     "<<=",
     ">>=",
+    ">>>",
     "&=",
     "^=",
     "|=",
@@ -58,6 +60,7 @@ const PUNCTUATORS: PunctuatorKind[] = (
     "||",
     "!",
     "&",
+    "|>",
     "|",
     "^",
     "~",
@@ -71,12 +74,10 @@ const PUNCTUATORS: PunctuatorKind[] = (
 
 const HEX_DIGITS = /^[0-9a-fA-F]$/;
 
-/** Ruby-style word aliases normalized to their operator token kinds. */
-const WORD_OPERATOR_ALIASES: Readonly<Record<string, TokenKind>> = {
-  and: "&&",
-  or: "||",
-  not: "!",
-};
+/** Ruby-style word aliases normalized to their operator token kinds.
+ *  NOTE: we keep this empty; contextual operators (and/or/not/is/isnt/gains/loses/etc.)
+ *  are parsed as identifiers so they can also be used as property names after '.'/'?.'. */
+const WORD_OPERATOR_ALIASES: Readonly<Record<string, TokenKind>> = {};
 
 /** Polyglot raw-code block keywords mapped to their language identifier. */
 const POLYGLOT_LANGUAGES: Readonly<Record<string, string>> = {
@@ -736,42 +737,115 @@ export class Lexer {
     const startIndex = this.index;
     let isFloat = false;
     let isHex = false;
+    let isBinary = false;
+    let isOctal = false;
+
+    const scanDigits = (pred: (ch: string) => boolean): boolean => {
+      let saw = false;
+      while (!this.atEnd()) {
+        const ch = this.peek();
+        if (pred(ch)) {
+          saw = true;
+          this.advance();
+          continue;
+        }
+        if (ch === "_" && pred(this.peek(1))) {
+          this.advance(); // underscore separator
+          continue;
+        }
+        break;
+      }
+      return saw;
+    };
 
     if (this.peek() === "0" && (this.peek(1) === "x" || this.peek(1) === "X")) {
       isHex = true;
       this.advance();
       this.advance();
-      const hexStart = this.index;
-      while (!this.atEnd() && HEX_DIGITS.test(this.peek())) {
-        this.advance();
-      }
-      if (this.index === hexStart) {
+      if (!scanDigits((ch) => HEX_DIGITS.test(ch))) {
         this.fail(start, "Invalid hexadecimal literal");
+      }
+    } else if (this.peek() === "0" && (this.peek(1) === "b" || this.peek(1) === "B")) {
+      isBinary = true;
+      this.advance();
+      this.advance();
+      if (!scanDigits((ch) => ch === "0" || ch === "1")) {
+        this.fail(start, "Invalid binary literal");
+      }
+    } else if (this.peek() === "0" && (this.peek(1) === "o" || this.peek(1) === "O")) {
+      isOctal = true;
+      this.advance();
+      this.advance();
+      if (!scanDigits((ch) => ch >= "0" && ch <= "7")) {
+        this.fail(start, "Invalid octal literal");
       }
     } else {
       if (this.peek() === ".") {
         isFloat = true;
         this.advance();
-        while (isDigit(this.peek())) this.advance();
+        scanDigits(isDigit);
       } else {
-        while (isDigit(this.peek())) this.advance();
+        scanDigits(isDigit);
         // A "." followed by another "." starts a range (`1..5`, `1...5`),
         // so it must not be consumed as a decimal point.
         if (this.peek() === "." && this.peek(1) !== ".") {
-          isFloat = true;
-          this.advance();
-          while (isDigit(this.peek())) this.advance();
+          if (isDigit(this.peek(1))) {
+            isFloat = true;
+            this.advance();
+            scanDigits(isDigit);
+          } else if (!isIdentifierStart(this.peek(1)) && this.peek(1) !== "_") {
+            // trailing-dot float literal like `1.` (but not `5.times` / `1._x`)
+            isFloat = true;
+            this.advance();
+          }
         }
       }
 
       if (this.peek() === "e" || this.peek() === "E") {
+        // exponent only for decimal literals
+        const save = { index: this.index, offset: this.offset, line: this.line, column: this.column, lastWasCR: this.lastWasCR };
         isFloat = true;
         this.advance();
         if (this.peek() === "+" || this.peek() === "-") this.advance();
         if (!isDigit(this.peek())) {
-          this.fail(start, "Invalid exponent in numeric literal");
+          // not an exponent (could be something else) - restore
+          this.index = save.index; this.offset = save.offset; this.line = save.line; this.column = save.column; this.lastWasCR = save.lastWasCR;
+          isFloat = this.source.slice(startIndex, this.index).includes(".");
+        } else {
+          scanDigits(isDigit);
         }
-        while (isDigit(this.peek())) this.advance();
+      }
+    }
+
+    // Duration literal suffix: 500ms or 2s (only for non-hex/binary/octal, non-float-exponent weirdness is fine)
+    if (!isHex && !isBinary && !isOctal) {
+      if (this.peek() === "m" && this.peek(1) === "s" && !isIdentifierPart(this.peek(2))) {
+        this.advance();
+        this.advance();
+        const rawNum = this.source.slice(startIndex, this.index - 2).replace(/_/g, "");
+        const value = Number(rawNum) / 1000;
+        const numeric: NumericLiteralInfo & { value?: number } = { isFloat: true, isHex: false, value };
+        return {
+          kind: "number",
+          lexeme: String(value),
+          span: { start, end: this.location() },
+          leadingNewline: sawNewline,
+          numeric,
+        };
+      }
+      if (this.peek() === "s" && !isIdentifierPart(this.peek(1))) {
+        // avoid stealing `super` etc? 's' followed by non-ident is fine; but could conflict with identifiers starting with s - no, we only get here when scanning a number.
+        this.advance();
+        const rawNum = this.source.slice(startIndex, this.index - 1).replace(/_/g, "");
+        const value = Number(rawNum);
+        const numeric: NumericLiteralInfo & { value?: number } = { isFloat: true, isHex: false, value };
+        return {
+          kind: "number",
+          lexeme: String(value),
+          span: { start, end: this.location() },
+          leadingNewline: sawNewline,
+          numeric,
+        };
       }
     }
 
@@ -780,10 +854,26 @@ export class Lexer {
     }
 
     const raw = this.source.slice(startIndex, this.index);
-    const numeric: NumericLiteralInfo = { isFloat, isHex };
+    const normalized = raw.replace(/_/g, "");
+    // Normalize binary/octal to decimal lexeme for JS emission/Number() but keep isHex for existing behavior.
+    let lexeme = raw;
+    let numeric: NumericLiteralInfo & { value?: number } = { isFloat, isHex };
+    if (isBinary || isOctal) {
+      const value = Number(normalized);
+      lexeme = String(value);
+      numeric = { isFloat: false, isHex: false, value };
+    } else if (isHex) {
+      const value = Number(normalized);
+      numeric = { isFloat: false, isHex: true, value };
+      lexeme = raw.replace(/_/g, "");
+    } else {
+      const value = Number(normalized);
+      lexeme = normalized;
+      numeric = { isFloat, isHex: false, value };
+    }
     return {
       kind: "number",
-      lexeme: raw,
+      lexeme,
       span: { start, end: this.location() },
       leadingNewline: sawNewline,
       numeric,
@@ -793,7 +883,14 @@ export class Lexer {
   private scanString(start: SourceLocation, sawNewline: boolean): Token {
     const quote = this.peek() as '"' | "'";
     const startIndex = this.index;
-    this.advance(); // opening quote
+    const isTriple = this.peek(1) === quote && this.peek(2) === quote;
+    if (isTriple) {
+      this.advance();
+      this.advance();
+      this.advance();
+    } else {
+      this.advance(); // opening quote
+    }
 
     const parts: StringPartToken[] = [];
     let text = "";
@@ -808,9 +905,16 @@ export class Lexer {
     while (!this.atEnd()) {
       const ch = this.peek();
 
-      if (ch === quote) {
-        this.advance();
+      if (isTriple ? (ch === quote && this.peek(1) === quote && this.peek(2) === quote) : ch === quote) {
+        if (isTriple) {
+          this.advance();
+          this.advance();
+          this.advance();
+        } else {
+          this.advance();
+        }
         flushText();
+        if (isTriple) this.dedentTripleStringParts(parts);
         const info: StringLiteralInfo = { quote, parts };
         return {
           kind: "string",
@@ -821,7 +925,7 @@ export class Lexer {
         };
       }
 
-      if (isLineTerminator(ch)) {
+      if (!isTriple && isLineTerminator(ch)) {
         this.fail(start, "Unterminated string literal");
       }
 
@@ -843,11 +947,73 @@ export class Lexer {
         continue;
       }
 
-      text += ch;
-      this.advance();
+      text += this.advance();
     }
 
     this.fail(start, "Unterminated string literal");
+  }
+
+  private dedentTripleStringParts(parts: StringPartToken[]): void {
+    // Collect raw text to compute common indent.
+    let raw = "";
+    for (const p of parts) raw += p.kind === "text" ? p.value : "\u0000";
+    raw = raw.replace(/^\r?\n/, "");
+    const lines = raw.split(/\r?\n/);
+    const indents = lines
+      .filter((l, i) => (i === 0 ? l.trim().length > 0 : true))
+      .filter((l) => l.trim().length > 0)
+      .map((l) => l.match(/^[ \t]*/)?.[0].length ?? 0);
+    const minIndent = indents.length > 0 ? Math.min(...indents) : 0;
+    if (minIndent === 0 && !raw.startsWith("\n") && !raw.startsWith("\r\n")) return;
+
+    // Rebuild text parts with dedent applied.
+    let full = "";
+    for (const p of parts) full += p.kind === "text" ? p.value : "\u0001";
+    full = full.replace(/^\r?\n/, "");
+    const dedented = full
+      .split(/\r?\n/)
+      .map((l) => l.slice(Math.min(minIndent, l.match(/^[ \t]*/)?.[0].length ?? 0)))
+      .join("\n");
+    // Map back into parts (only text parts; placeholders stay).
+    let i = 0;
+    for (const p of parts) {
+      if (p.kind === "text") {
+        let out = "";
+        for (let k = 0; k < p.value.length && i < dedented.length; k++) {
+          const ch = dedented[i++];
+          // when dedented collapsed CRLF/newline normalization, consume \n
+          out += ch;
+        }
+        // but simpler: rebuild from positions
+        p.value = out;
+      } else {
+        // placeholder char
+        if (dedented[i] === "\u0001") i++;
+      }
+    }
+    // Simpler/safer fallback: rebuild a single text part when no expr parts.
+    if (!parts.some((p) => p.kind === "expr")) {
+      parts.length = 0;
+      parts.push({ kind: "text", value: dedented });
+      return;
+    }
+    // For mixed text+expr, do a more careful reconstruction.
+    const rebuilt: StringPartToken[] = [];
+    let cursor = 0;
+    for (const p of parts) {
+      if (p.kind === "expr") {
+        if (cursor < dedented.length && dedented[cursor] === "\u0001") cursor++;
+        rebuilt.push(p);
+      } else {
+        let out = "";
+        while (cursor < dedented.length && dedented[cursor] !== "\u0001") {
+          out += dedented[cursor++];
+        }
+        if (out.length > 0) rebuilt.push({ kind: "text", value: out });
+      }
+    }
+    parts.length = 0;
+    parts.push(...rebuilt);
   }
 
   /** Reads an escape sequence starting at '\' and returns the decoded text. */

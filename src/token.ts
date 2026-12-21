@@ -39,7 +39,6 @@ export const KEYWORDS = [
   "continue",
   "def",
   "default",
-  "defer",
   "do",
   "else",
   "elsif",
@@ -102,6 +101,7 @@ export type PunctuatorKind =
   | "?"
   | "?."
   | "??"
+  | "??="
   | "@"
   | "+"
   | "-"
@@ -134,10 +134,12 @@ export type PunctuatorKind =
   | "!"
   | "&"
   | "|"
+  | "|>"
   | "^"
   | "~"
   | "<<"
   | ">>"
+  | ">>>"
   | "++"
   | "--"
   | "=>";
@@ -156,6 +158,8 @@ export interface NumericLiteralInfo {
   isFloat: boolean;
   /** True for 0x / 0X literals. */
   isHex: boolean;
+  /** Parsed numeric value (used for separators/duration/binary/octal normalization). */
+  value?: number;
 }
 
 export interface StringLiteralInfo {

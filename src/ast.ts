@@ -212,11 +212,78 @@ export interface ClassDeclaration extends BaseNode {
   name: string;
   superClass?: string;
   superClassSpan?: SourceSpan;
+  implementsNames?: string[];
+  typeParams?: string[];
   members: ClassMember[];
   exported?: boolean;
 }
 
-export type ClassMember = FieldDeclaration | ConstructorDeclaration | MethodDeclaration;
+export interface AccessorDeclaration extends BaseNode {
+  kind: "AccessorDeclaration";
+  accessor: "get" | "set";
+  name: string;
+  params: Parameter[];
+  returnType?: TypeNode;
+  body: BlockStatement;
+  static?: boolean;
+  visibility?: Visibility;
+}
+
+export type ClassMember = FieldDeclaration | ConstructorDeclaration | MethodDeclaration | AccessorDeclaration;
+
+export interface InterfaceMethodSignature extends BaseNode {
+  kind: "InterfaceMethodSignature";
+  name: string;
+  params: Parameter[];
+  returnType?: TypeNode;
+}
+
+export interface InterfaceDeclaration extends BaseNode {
+  kind: "InterfaceDeclaration";
+  name: string;
+  typeParams?: string[];
+  methods: InterfaceMethodSignature[];
+  exported?: boolean;
+}
+
+export interface TypeAliasDeclaration extends BaseNode {
+  kind: "TypeAliasDeclaration";
+  name: string;
+  typeParams?: string[];
+  type: TypeNode;
+  exported?: boolean;
+}
+
+export interface EnumVariant extends BaseNode {
+  name: string;
+  fields: Parameter[]; // empty for unit variant
+}
+
+export interface EnumDeclaration extends BaseNode {
+  kind: "EnumDeclaration";
+  name: string;
+  variants: EnumVariant[];
+  exported?: boolean;
+}
+
+export interface StructField extends BaseNode {
+  name: string;
+  typeAnnotation?: TypeNode;
+}
+
+export interface StructDeclaration extends BaseNode {
+  kind: "StructDeclaration";
+  name: string;
+  typeParams?: string[];
+  fields: StructField[];
+  exported?: boolean;
+}
+
+export interface ImplDeclaration extends BaseNode {
+  kind: "ImplDeclaration";
+  name: string;
+  methods: MethodDeclaration[];
+}
 
 export interface BlockStatement extends BaseNode {
   kind: "Block";
@@ -301,7 +368,10 @@ export type AssignmentOperator =
   | ">>="
   | "&="
   | "^="
-  | "|=";
+  | "|="
+  | "??="
+  | "||="
+  | "&&=";
 
 export interface AssignmentStatement extends BaseNode {
   kind: "Assignment";
@@ -315,6 +385,17 @@ export interface ExpressionStatement extends BaseNode {
   expression: Expression;
 }
 
+export interface GuardStatement extends BaseNode {
+  kind: "Guard";
+  test: Expression;
+  elseBlock: BlockStatement;
+}
+
+export interface DeferStatement extends BaseNode {
+  kind: "Defer";
+  body: BlockStatement;
+}
+
 export type Statement =
   | VarDeclStatement
   | JsCodeStatement
@@ -322,6 +403,11 @@ export type Statement =
   | ImportDeclaration
   | FunctionDeclaration
   | ClassDeclaration
+  | InterfaceDeclaration
+  | TypeAliasDeclaration
+  | EnumDeclaration
+  | StructDeclaration
+  | ImplDeclaration
   | BlockStatement
   | IfStatement
   | WhileStatement
@@ -333,7 +419,9 @@ export type Statement =
   | TryStatement
   | ThrowStatement
   | AssignmentStatement
-  | ExpressionStatement;
+  | ExpressionStatement
+  | GuardStatement
+  | DeferStatement;
 
 // ---------------------------------------------------------------------------
 // Expressions
@@ -423,20 +511,35 @@ export interface RangeExpression extends BaseNode {
   inclusive: boolean;
 }
 
+export interface SpreadExpression extends BaseNode {
+  kind: "SpreadExpression";
+  argument: Expression;
+}
+
 export interface ArrayLiteral extends BaseNode {
   kind: "ArrayLiteral";
   elements: Expression[];
 }
 
 export interface ObjectLiteralProperty {
+  kind?: "property";
   key: string;
   value: Expression;
+  shorthand?: boolean;
   span: SourceSpan;
 }
 
+export interface ObjectSpreadProperty {
+  kind: "spread";
+  argument: Expression;
+  span: SourceSpan;
+}
+
+export type ObjectLiteralMember = ObjectLiteralProperty | ObjectSpreadProperty;
+
 export interface ObjectLiteral extends BaseNode {
   kind: "ObjectLiteral";
-  properties: ObjectLiteralProperty[];
+  properties: ObjectLiteralMember[];
 }
 
 export interface FunctionExpression extends BaseNode {
@@ -477,6 +580,7 @@ export type BinaryOperator =
   | "%"
   | "<<"
   | ">>"
+  | ">>>"
   | "<"
   | "<="
   | ">"
@@ -490,7 +594,11 @@ export type BinaryOperator =
   | "|"
   | "&&"
   | "||"
-  | "??";
+  | "??"
+  | "xor"
+  | "nand"
+  | "nor"
+  | "xnor";
 
 export interface BinaryExpression extends BaseNode {
   kind: "BinaryExpression";
@@ -515,11 +623,35 @@ export interface CallExpression extends BaseNode {
 
 export interface NewExpression extends BaseNode {
   kind: "NewExpression";
-  callee: Identifier;
+  callee: Expression;
   args: Expression[];
 }
 
 export type AssignmentTarget = Identifier | MemberExpression | IndexExpression;
+
+export interface MatchCase extends BaseNode {
+  pattern: Expression; // Identifier, CallExpression (variant destructure), literal, or wildcard Identifier '_'
+  guard?: Expression;
+  body: Expression | BlockStatement;
+}
+
+export interface MatchExpression extends BaseNode {
+  kind: "MatchExpression";
+  value: Expression;
+  cases: MatchCase[];
+}
+
+export interface IfExpression extends BaseNode {
+  kind: "IfExpression";
+  test: Expression;
+  consequent: Expression | BlockStatement;
+  alternate: Expression | BlockStatement;
+}
+
+export interface TryExpression extends BaseNode {
+  kind: "TryExpression"; // postfix ? try-prop
+  argument: Expression;
+}
 
 export type Expression =
   | NumberLiteral
@@ -544,4 +676,8 @@ export type Expression =
   | BinaryExpression
   | ConditionalExpression
   | CallExpression
-  | NewExpression;
+  | NewExpression
+  | MatchExpression
+  | IfExpression
+  | TryExpression
+  | SpreadExpression;

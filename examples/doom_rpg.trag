@@ -1,0 +1,41 @@
+// Tiny DOOM-style RPG demo logic in TRAGScript v0.6.0
+enum EnemyState { Idle, Hunting, Dead }
+
+fn blocked?(x: int, z: int): bool {
+  const map = [
+    [1,1,1,1,1],
+    [1,0,0,0,1],
+    [1,0,1,0,1],
+    [1,0,0,0,1],
+    [1,1,1,1,1]
+  ]
+  for r in 0...map.length {
+    const row = map[r]
+    for c in 0...row.length {
+      if r is z and c is x {
+        return row[c] is 1
+      }
+    }
+  }
+  return false
+}
+
+class Player {
+  var hp: int = 100
+  var ammo: int = 10
+  fn damage(amount: int): void {
+    this.hp loses amount
+    if this.hp < 0 { this.hp = 0 }
+  }
+}
+
+const player = new Player()
+var state = EnemyState.Idle
+if blocked?(1, 1) is not true {
+  state = EnemyState.Hunting
+}
+player.damage(10)
+player.ammo loses 1
+trace(player.hp)
+trace(player.ammo)
+trace(state.tag)

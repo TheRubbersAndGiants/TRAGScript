@@ -1,0 +1,73 @@
+// TRAGScript v0.6.0 feature tour
+type Score = int
+
+enum State { Idle, Moving(x: int, y: int) }
+
+struct Point {
+  x: int
+  y: int
+}
+
+impl Point {
+  fn sum(): int {
+    return this.x + this.y
+  }
+}
+
+interface Named {
+  fn name(): String
+}
+
+class Person implements Named {
+  private var _name: String = "trag"
+  get name(): String { return this._name }
+  set name(v: String) { this._name = v }
+  fn name(): String { return this._name }
+}
+
+fn blocked?(x: int): bool {
+  return x is 0
+}
+
+fn add1(x: int): int { return x + 1 }
+
+const p = new Point(2, 3)
+trace(p.sum())
+
+var hp: int = 10
+var score: Score = 0
+if hp is 10 and not blocked?(1) {
+  score gains 5
+}
+unless blocked?(2) {
+  score gains 1
+}
+hp loses 2
+
+const nums = [1, 2, 3] + [4]
+const total = nums.sum
+const msg = """
+  hello
+    trag
+"""
+const piped = 5 |> add1
+const b64 = base64("hi")
+const h = hex("hi")
+const hashed = sha256("abc")
+trace(msg)
+trace(piped)
+trace(b64)
+trace(h)
+trace(total)
+trace(score)
+trace(hp)
+
+const s = match State.Moving(1, 2) {
+  case Idle => "idle"
+  case Moving(x, y) => "moving"
+  else => "other"
+}
+trace(s)
+
+3.times { score gains 1 }
+trace(score)

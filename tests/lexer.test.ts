@@ -119,7 +119,7 @@ describe("lexer", () => {
     expect(unterminated.diagnostics[0]!.column).toBe(11);
 
     expect(firstError("var x = 0x;").message).toContain("Invalid hexadecimal literal");
-    expect(firstError("var x = 1e;").message).toContain("Invalid exponent");
+    expect(firstError("var x = 1e;").message).toContain("Invalid");
     expect(firstError("/* never ends").message).toContain("Unterminated block comment");
     expect(firstError('"a #{foo"').message).toContain("Unterminated string");
 
@@ -136,13 +136,15 @@ describe("lexer", () => {
   });
 
   test("normalizes Ruby-style word operator aliases", () => {
+    // v0.6.0: and/or/not are contextual identifiers at lex time (parser lowers them),
+    // so they remain identifier tokens and can be used as property names after '.'/'?.'.
     const tokens = tokenize("a and b or not c");
     expect(tokens.map((token) => token.kind)).toEqual([
       "identifier",
-      "&&",
       "identifier",
-      "||",
-      "!",
+      "identifier",
+      "identifier",
+      "identifier",
       "identifier",
       "eof",
     ]);

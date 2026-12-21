@@ -168344,6 +168344,13 @@ var ARRAY_METHOD_NAMES = [
   "compact",
   "reverse",
   "shuffle",
+  "sample",
+  "tally",
+  "sum",
+  "min",
+  "max",
+  "average",
+  "flatten",
   "size",
   "count",
   "length",
@@ -168374,6 +168381,13 @@ var ARRAY_ZERO_ARG_NAMES = new Set([
   "compact",
   "reverse",
   "shuffle",
+  "sample",
+  "tally",
+  "sum",
+  "min",
+  "max",
+  "average",
+  "flatten",
   "size",
   "count",
   ...SORT_NAMES
@@ -168872,6 +168886,8 @@ class TypeChecker {
       case "ObjectLiteral": {
         const fields = new Map;
         for (const property of expr.properties) {
+          if (property.kind === "spread")
+            continue;
           fields.set(property.key, this.simpleDefaultType(property.value));
         }
         return objectType(fields);
@@ -169366,6 +169382,9 @@ class TypeChecker {
         const browserType = browserTypeForName(node.name);
         if (browserType)
           return browserType;
+        if (/^[A-Z]$/.test(node.name) || node.name === "Self" || node.name === "Option" || node.name === "Result" || node.name === "List") {
+          return DYNAMIC;
+        }
         this.addError(node.span.start, `Unknown type '${node.name}'${suggestionSuffix(node.name, this.typeCandidateNames())}`);
         return ERROR_TYPE;
       }
@@ -169751,7 +169770,48 @@ class TypeChecker {
       case "ExpressionStatement":
         this.checkExpression(statement.expression, scope);
         break;
+      case "Guard":
+        this.checkCondition(statement.test, scope);
+        this.checkBlockContents(statement.elseBlock, scope);
+        break;
+      case "Defer":
+        this.checkBlockContents(statement.body, scope);
+        break;
+      case "InterfaceDeclaration":
+      case "TypeAliasDeclaration":
+        break;
+      case "EnumDeclaration":
+        this.checkEnumDeclaration(statement, scope);
+        break;
+      case "StructDeclaration":
+        this.checkStructDeclaration(statement, scope);
+        break;
+      case "ImplDeclaration":
+        this.checkImplDeclaration(statement, scope);
+        break;
     }
+  }
+  checkEnumDeclaration(statement, scope) {
+    const name = statement.name;
+    const enumType = instanceType(name);
+    scope.define({ kind: "type", name, type: enumType });
+    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false });
+    for (const variant of statement.variants ?? []) {
+      const vName = variant.name;
+      const fields = variant.fields ?? [];
+      if (fields.length === 0) {}
+    }
+  }
+  checkStructDeclaration(statement, scope) {
+    const name = statement.name;
+    const t = instanceType(name);
+    scope.define({ kind: "type", name, type: t });
+    const params = (statement.fields ?? []).map((f) => this.resolveTypeNode(f.typeAnnotation, "value") ?? DYNAMIC);
+    scope.define({ kind: "function", name, type: functionType(params, t, params.length, false) });
+    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false });
+  }
+  checkImplDeclaration(statement, scope) {
+    return;
   }
   checkBlockContents(block, scope) {
     for (const statement of block.statements) {
@@ -170411,6 +170471,11 @@ class TypeChecker {
     return ERROR_TYPE;
   }
   checkMemberCall(expr, callee, scope) {
+    if (["times", "upto", "downto", "toBase", "fromBase", "toInt", "toFloat", "padStart", "padEnd", "repeat", "slice", "charAt", "find", "findIndex", "some", "every", "reduce", "chunk", "zip", "groupBy"].includes(callee.property)) {
+      this.checkUntypedArguments(expr.args, scope);
+      this.checkValueExpression(callee.object, scope);
+      return DYNAMIC;
+    }
     if (callee.object.kind === "SuperExpression") {
       return this.checkSuperMethodCall(callee, expr, scope);
     }
@@ -170506,6 +170571,45 @@ class TypeChecker {
       return this.checkMemberValueCall(fieldType, expr, scope, callee.property, callee.propertySpan);
     }
     if (receiverType.kind === "dynamic") {
+      const ambiguousArrayNames = new Set(["sum", "min", "max", "average", "sample", "tally", "flatten"]);
+      if ((isArrayAliasName(callee.property) || isArrayHelperName(callee.property)) && !(callee.object.kind === "Identifier" && callee.object.name === "Math") && !ambiguousArrayNames.has(callee.property)) {
+        const name = callee.property;
+        if (isArrayHelperName(callee.property)) {
+          this.checkUntypedArguments(expr.args, scope);
+          return DYNAMIC;
+        }
+        this.info.callTargets.set(expr, { kind: "arrayAlias", name });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (name === "empty?" || name === "isEmpty") {
+          if (argTypes.length !== 0)
+            this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+          return BOOL;
+        }
+        if (name === "include?" || name === "includes") {
+          if (argTypes.length !== 1)
+            this.addError(expr.span.start, `Ruby helper '.${name}' expects 1 argument, but got ${argTypes.length}`);
+          return BOOL;
+        }
+        if (name === "size" || name === "count" || name === "length") {
+          if (argTypes.length !== 0)
+            this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+          return INT;
+        }
+        if (name === "join") {
+          if (argTypes.length > 1)
+            this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 to 1 arguments, but got ${argTypes.length}`);
+          return STRING;
+        }
+        if (["first", "last", "uniq", "compact", "reverse", "shuffle", "sample", "tally", "sum", "min", "max", "average", "flatten"].includes(name)) {
+          if (argTypes.length !== 0)
+            this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+        }
+        if (name === "sum" || name === "average")
+          return DYNAMIC;
+        if (name === "tally")
+          return DYNAMIC;
+        return DYNAMIC;
+      }
       if (isStringAliasName(callee.property)) {
         const name = callee.property;
         this.info.callTargets.set(expr, { kind: "stringAlias", name });
@@ -170567,7 +170671,7 @@ class TypeChecker {
           return VOID;
         return DYNAMIC;
       }
-      if (isArrayAliasName(callee.property)) {
+      if (isArrayAliasName(callee.property) && !(callee.object.kind === "Identifier" && callee.object.name === "Math") && !new Set(["sum", "min", "max", "average", "sample", "tally", "flatten"]).has(callee.property)) {
         const name = callee.property;
         this.info.callTargets.set(expr, { kind: "arrayAlias", name });
         const argTypes = this.checkUntypedArguments(expr.args, scope);
@@ -170754,7 +170858,17 @@ class TypeChecker {
       case "compact":
       case "reverse":
       case "shuffle":
-        return zero(receiver);
+      case "flatten":
+        return zero(receiver.kind === "array" ? { kind: "array", element: DYNAMIC } : receiver);
+      case "sample":
+      case "min":
+      case "max":
+        return zero(receiver.element);
+      case "tally":
+        return zero(DYNAMIC);
+      case "sum":
+      case "average":
+        return zero(DYNAMIC);
       case "slice":
         return this.checkCallArguments({ params: [INT, INT], minArgs: 0, returnType: receiver }, expr.args, scope, "Array method '.slice'", "'.slice'", expr.span);
       case "push":
@@ -170851,6 +170965,28 @@ class TypeChecker {
           }
           this.info.callTargets.set(expr, { kind: "jsIntrinsic" });
           return DYNAMIC;
+        }
+        const builtin1 = new Set(["hex", "unhex", "base32", "unbase32", "base58", "unbase58", "base64", "unbase64", "base64Decode", "base64url", "unbase64url", "pp", "dbg", "Some", "None", "Ok", "Err"]);
+        const asyncBuiltins = new Set(["sha1", "sha256", "sha512", "aesEncrypt", "aesDecrypt"]);
+        if (builtin1.has(name) || asyncBuiltins.has(name)) {
+          this.checkUntypedArguments(expr.args, scope);
+          if (name === "sha1") {
+            this.info.warnings.push({ line: callee.span.start.line, column: callee.span.start.column, message: "SHA-1 is cryptographically insecure; replace with sha256", code: "INSECURE_CRYPTO" });
+          }
+          if (name === "aesEncrypt" || name === "aesDecrypt") {
+            const modeArg = expr.args[2];
+            if (modeArg && modeArg.kind === "StringLiteral" && (modeArg.value === "ECB" || modeArg.value === "CBC")) {
+              this.info.warnings.push({ line: callee.span.start.line, column: callee.span.start.column, message: `AES mode '${modeArg.value}' is insecure; use GCM`, code: "INSECURE_CRYPTO" });
+            }
+          }
+          if (asyncBuiltins.has(name)) {
+            const callable = { isAsync: true, calls: new Set, dependencies: new Set };
+            this.asyncCallables.push(callable);
+            this.asyncCallTargets.set(expr, callable);
+          }
+          if (name === "pp" || name === "dbg" || name === "Some" || name === "Ok" || name === "Err" || name === "None")
+            return DYNAMIC;
+          return STRING;
         }
         this.checkUntypedArguments(expr.args, scope);
         this.addError(callee.span.start, `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print"])}`);
@@ -171020,6 +171156,39 @@ class TypeChecker {
         }
         return this.recordExpression(expr, BOOL);
       }
+      case "MatchExpression": {
+        this.checkValueExpression(expr.value, scope);
+        let out = DYNAMIC;
+        for (const c of expr.cases ?? []) {
+          if (c.pattern) {
+            if (c.pattern.kind === "CallExpression") {
+              for (const a of c.pattern.args ?? [])
+                this.checkExpression(a, scope);
+            } else {
+              this.checkExpression(c.pattern, scope);
+            }
+          }
+          if (c.guard)
+            this.checkValueExpression(c.guard, scope);
+          const t = c.body?.kind === "Block" ? (this.checkBlockContents(c.body, scope), DYNAMIC) : this.checkValueExpression(c.body, scope);
+          out = out.kind === "dynamic" ? t : t.kind === "dynamic" ? out : joinTypes(out, t) ?? DYNAMIC;
+        }
+        return this.recordExpression(expr, out);
+      }
+      case "IfExpression": {
+        this.checkValueExpression(expr.test, scope);
+        const cons = expr.consequent?.kind === "Block" ? (this.checkBlockContents(expr.consequent, scope), DYNAMIC) : this.checkValueExpression(expr.consequent, scope);
+        const alt = expr.alternate?.kind === "Block" ? (this.checkBlockContents(expr.alternate, scope), DYNAMIC) : this.checkValueExpression(expr.alternate, scope);
+        return this.recordExpression(expr, joinTypes(cons, alt) ?? DYNAMIC);
+      }
+      case "TryExpression": {
+        const inner = this.checkValueExpression(expr.argument, scope);
+        return this.recordExpression(expr, DYNAMIC);
+      }
+      case "SpreadExpression": {
+        this.checkValueExpression(expr.argument, scope);
+        return this.recordExpression(expr, DYNAMIC);
+      }
       case "BinaryExpression": {
         const leftType = this.checkValueExpression(expr.left, scope);
         const rightType = this.checkValueExpression(expr.right, scope);
@@ -171065,25 +171234,30 @@ class TypeChecker {
       case "CallExpression":
         return this.recordExpression(expr, this.checkCallExpression(expr, scope));
       case "NewExpression": {
-        const symbol = scope.lookup(expr.callee.name);
-        if (!symbol) {
-          this.checkUntypedArguments(expr.args, scope);
-          this.addError(expr.callee.span.start, `Cannot find class '${expr.callee.name}'${suggestionSuffix(expr.callee.name, [
-            ...this.classByBindingName.keys(),
-            ...BROWSER_GLOBAL_NAMES
-          ])}`);
-          return this.recordExpression(expr, ERROR_TYPE);
+        if (expr.callee.kind === "Identifier") {
+          const symbol = scope.lookup(expr.callee.name);
+          if (!symbol) {
+            this.checkUntypedArguments(expr.args, scope);
+            this.addError(expr.callee.span.start, `Cannot find class '${expr.callee.name}'${suggestionSuffix(expr.callee.name, [
+              ...this.classByBindingName.keys(),
+              ...BROWSER_GLOBAL_NAMES
+            ])}`);
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
+          if (symbol.kind === "variable" && (symbol.type.kind === "dynamic" || symbol.type.kind === "instance")) {
+            this.checkUntypedArguments(expr.args, scope);
+            return this.recordExpression(expr, symbol.type.kind === "instance" ? symbol.type : DYNAMIC);
+          }
+          if (symbol.kind !== "class") {
+            this.checkUntypedArguments(expr.args, scope);
+            this.addError(expr.callee.span.start, `'${expr.callee.name}' is not a class`);
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
+          return this.recordExpression(expr, this.checkClassInstantiation(symbol.info, expr.args, scope, expr.span));
         }
-        if (symbol.kind === "variable" && symbol.type.kind === "dynamic") {
-          this.checkUntypedArguments(expr.args, scope);
-          return this.recordExpression(expr, DYNAMIC);
-        }
-        if (symbol.kind !== "class") {
-          this.checkUntypedArguments(expr.args, scope);
-          this.addError(expr.callee.span.start, `'${expr.callee.name}' is not a class`);
-          return this.recordExpression(expr, ERROR_TYPE);
-        }
-        return this.recordExpression(expr, this.checkClassInstantiation(symbol.info, expr.args, scope, expr.span));
+        this.checkExpression(expr.callee, scope);
+        this.checkUntypedArguments(expr.args, scope);
+        return this.recordExpression(expr, DYNAMIC);
       }
     }
   }
@@ -171138,7 +171312,8 @@ class TypeChecker {
     if (objectTypeValue.kind === "error")
       return ERROR_TYPE;
     if (objectTypeValue.kind === "dynamic") {
-      if (ARRAY_ZERO_ARG_NAMES.has(expr.property)) {
+      const ambiguousArrayNames = new Set(["sum", "min", "max", "average", "sample", "tally", "flatten"]);
+      if (ARRAY_ZERO_ARG_NAMES.has(expr.property) && !(expr.object.kind === "Identifier" && expr.object.name === "Math") && !ambiguousArrayNames.has(expr.property)) {
         this.info.memberTargets.set(expr, {
           kind: "arrayAlias",
           name: expr.property
@@ -171217,8 +171392,14 @@ class TypeChecker {
           return INT;
         return STRING;
       }
-      if (expr.property === "length")
+      if (expr.property === "length" || expr.property === "size" || expr.property === "count")
         return INT;
+      if (expr.property === "lines" || expr.property === "words" || expr.property === "chars")
+        return arrayType(STRING);
+      if (expr.property === "toInt")
+        return INT;
+      if (expr.property === "toFloat")
+        return DOUBLE;
       if (isStringAliasName(expr.property)) {
         this.addError(expr.propertySpan.start, `Method 'String.${expr.property}' must be called`);
         return ERROR_TYPE;
@@ -171229,6 +171410,16 @@ class TypeChecker {
     if (objectTypeValue.kind === "array") {
       if (expr.property === "length")
         return INT;
+      if (expr.property === "size" || expr.property === "count") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: expr.property });
+        return INT;
+      }
+      if (expr.property === "sum" || expr.property === "min" || expr.property === "max" || expr.property === "average") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: expr.property });
+        return DOUBLE;
+      }
+      if (expr.property === "lines" || expr.property === "words" || expr.property === "chars")
+        return arrayType(STRING);
       if (expr.property === "join") {
         this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
         return STRING;
@@ -171254,12 +171445,18 @@ class TypeChecker {
         this.addError(expr.propertySpan.start, `Collection helper '.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
+      if (["sum", "min", "max", "average", "flatten", "sample", "tally", "find", "findIndex", "some", "every", "reduce", "chunk", "zip", "groupBy", "lines", "words", "chars", "toInt", "toFloat"].includes(expr.property))
+        return DYNAMIC;
       if (isArrayAliasName(expr.property)) {
         this.addError(expr.propertySpan.start, `Method 'Array.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
       this.addError(expr.propertySpan.start, `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.property, [...ARRAY_METHOD_NAMES, "each", "forEach", "map", "collect", "select", "filter"])}`);
       return ERROR_TYPE;
+    }
+    if (objectTypeValue.kind === "primitive" && objectTypeValue.name !== "bool") {
+      if (["times", "upto", "downto", "toBase", "hex", "base64", "base64url", "base32", "base58", "sha1", "sha256", "sha512"].includes(expr.property))
+        return DYNAMIC;
     }
     this.addError(expr.propertySpan.start, `Type '${typeToString(objectTypeValue)}' has no property '${expr.property}'`);
     return ERROR_TYPE;
@@ -171346,6 +171543,10 @@ class TypeChecker {
     const expectedObject = expected?.kind === "object" ? expected : undefined;
     const fields = new Map;
     for (const property of expr.properties) {
+      if (property.kind === "spread") {
+        this.checkValueExpression(property.argument, scope);
+        continue;
+      }
       if (fields.has(property.key)) {
         this.addError(property.span.start, `Duplicate object property '${property.key}'`);
       }
@@ -171553,8 +171754,11 @@ class TypeChecker {
     }
     const binaryOperator = assignmentBinaryOperator(statement.operator);
     const resultType = this.checkBinaryOperation(binaryOperator, targetInfo.type, valueType, statement.span);
-    if (resultType.kind !== "error" && !isAssignable(resultType, targetInfo.type)) {
-      this.addError(statement.span.start, `Result of '${statement.operator}' has type '${typeToString(resultType)}', which cannot be assigned to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`);
+    if (resultType.kind !== "error") {
+      const targetType = targetInfo.type.kind === "null" && (statement.operator === "??=" || statement.operator === "||=") ? DYNAMIC : targetInfo.type;
+      if (!isAssignable(resultType, targetType)) {
+        this.addError(statement.span.start, `Result of '${statement.operator}' has type '${typeToString(resultType)}', which cannot be assigned to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`);
+      }
     }
   }
   checkUnaryOperation(operator, operandType, span) {
@@ -171640,9 +171844,14 @@ class TypeChecker {
       case "+": {
         if (left.kind === "string" || right.kind === "string")
           return STRING;
+        if (left.kind === "array" && right.kind === "array") {
+          if (typesEqual(left.element, right.element))
+            return left;
+          return arrayType(joinTypes(left.element, right.element) ?? DYNAMIC);
+        }
         if (leftDynamic || rightDynamic) {
           const other = leftDynamic ? right : left;
-          if (other.kind === "dynamic" || isNumeric(other))
+          if (other.kind === "dynamic" || isNumeric(other) || other.kind === "array" || other.kind === "string")
             return DYNAMIC;
           return fail();
         }
@@ -171692,7 +171901,8 @@ class TypeChecker {
         return fail();
       }
       case "<<":
-      case ">>": {
+      case ">>":
+      case ">>>": {
         const rightIsShiftCount = (type) => type.kind === "dynamic" || type.kind === "primitive" && (type.name === "int" || type.name === "byte");
         if (leftDynamic) {
           if (rightIsShiftCount(right))
@@ -171770,17 +171980,24 @@ class TypeChecker {
       }
       case "&&":
       case "||": {
-        if (leftDynamic || rightDynamic) {
-          const other = leftDynamic ? right : left;
-          if (other.kind === "dynamic" || other.kind === "primitive" && other.name === "bool") {
-            return DYNAMIC;
-          }
-          return fail();
+        if (leftDynamic || rightDynamic)
+          return DYNAMIC;
+        if (left.kind === "void" || right.kind === "void") {
+          return fail(`Operator '${operator}' cannot be applied to 'void'`);
         }
         if (left.kind === "primitive" && left.name === "bool" && right.kind === "primitive" && right.name === "bool") {
           return BOOL;
         }
-        return fail(`Operator '${operator}' requires 'bool' operands, but got '${typeToString(left)}' and '${typeToString(right)}'`);
+        return joinTypes(left, right) ?? DYNAMIC;
+      }
+      case "xor":
+      case "nand":
+      case "nor":
+      case "xnor": {
+        if (left.kind === "void" || right.kind === "void") {
+          return fail(`Operator '${operator}' cannot be applied to 'void'`);
+        }
+        return BOOL;
       }
       default:
         return fail(`Unsupported operator '${operator}' in Phase 2`);
@@ -172121,13 +172338,26 @@ var BINARY_PRECEDENCE = {
   ">=": PRECEDENCE.RELATIONAL,
   "<<": PRECEDENCE.SHIFT,
   ">>": PRECEDENCE.SHIFT,
+  ">>>": PRECEDENCE.SHIFT,
   "+": PRECEDENCE.ADDITIVE,
   "-": PRECEDENCE.ADDITIVE,
   "*": PRECEDENCE.MULTIPLICATIVE,
   "/": PRECEDENCE.MULTIPLICATIVE,
-  "%": PRECEDENCE.MULTIPLICATIVE
+  "%": PRECEDENCE.MULTIPLICATIVE,
+  xor: PRECEDENCE.LOGICAL_OR,
+  nand: PRECEDENCE.LOGICAL_AND,
+  nor: PRECEDENCE.LOGICAL_OR,
+  xnor: PRECEDENCE.LOGICAL_OR
 };
 var IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+function safeName(name) {
+  if (!name.includes("?"))
+    return name;
+  const replaced = name.replace(/\?/g, "_q").replace(/[^A-Za-z0-9_$]/g, "_");
+  if (/^[A-Za-z_$]/.test(replaced))
+    return replaced;
+  return "_" + replaced;
+}
 function propertyKey(name) {
   return IDENTIFIER_PATTERN.test(name) ? name : JSON.stringify(name);
 }
@@ -172161,7 +172391,20 @@ var HELPER_ORDER = [
   "selectionsort",
   "shellsort",
   "radixsort",
-  "countsort"
+  "countsort",
+  "hexEncode",
+  "hexDecode",
+  "base32Encode",
+  "base32Decode",
+  "base58Encode",
+  "base58Decode",
+  "base64Encode",
+  "base64Decode",
+  "base64UrlEncode",
+  "base64UrlDecode",
+  "shaHex",
+  "aesEncrypt",
+  "aesDecrypt"
 ];
 var SORT_HELPER_KEYS = {
   alphabeticalsort: "quicksort",
@@ -172202,6 +172445,13 @@ var ARRAY_CALL_ZERO = new Set([
   "compact",
   "reverse",
   "shuffle",
+  "sample",
+  "tally",
+  "sum",
+  "min",
+  "max",
+  "average",
+  "flatten",
   "size",
   "count",
   "length",
@@ -172406,6 +172656,122 @@ function helperText(key, name) {
       "  }",
       "  return result;",
       "}"
+    ],
+    hexEncode: [
+      `function ${name}(str) {`,
+      "  const bytes = new TextEncoder().encode(String(str));",
+      "  let out = '';",
+      "  for (const b of bytes) out += b.toString(16).padStart(2, '0');",
+      "  return out;",
+      "}"
+    ],
+    hexDecode: [
+      `function ${name}(str) {`,
+      "  const s = String(str).replace(/\\s+/g, '');",
+      "  const bytes = new Uint8Array(s.length / 2);",
+      "  for (let i = 0; i < s.length; i += 2) bytes[i / 2] = parseInt(s.slice(i, i + 2), 16);",
+      "  return new TextDecoder().decode(bytes);",
+      "}"
+    ],
+    base32Encode: [
+      `function ${name}(str) {`,
+      "  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';",
+      "  const bytes = new TextEncoder().encode(String(str));",
+      "  let bits = 0, value = 0, out = '';",
+      "  for (const b of bytes) { value = (value << 8) | b; bits += 8; while (bits >= 5) { out += alphabet[(value >>> (bits - 5)) & 31]; bits -= 5; } }",
+      "  if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];",
+      "  while (out.length % 8 !== 0) out += '=';",
+      "  return out;",
+      "}"
+    ],
+    base32Decode: [
+      `function ${name}(str) {`,
+      "  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';",
+      "  const s = String(str).toUpperCase().replace(/=+$/,'').replace(/\\s+/g,'');",
+      "  let bits = 0, value = 0; const out = [];",
+      "  for (const ch of s) { const idx = alphabet.indexOf(ch); if (idx < 0) continue; value = (value << 5) | idx; bits += 5; if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; } }",
+      "  return new TextDecoder().decode(new Uint8Array(out));",
+      "}"
+    ],
+    base58Encode: [
+      `function ${name}(str) {`,
+      "  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';",
+      "  const bytes = [...new TextEncoder().encode(String(str))];",
+      "  if (bytes.length === 0) return '';",
+      "  let zeros = 0; while (zeros < bytes.length && bytes[zeros] === 0) zeros++;",
+      "  let digits = [0];",
+      "  for (let i = zeros; i < bytes.length; i++) { let carry = bytes[i]; for (let j = 0; j < digits.length; j++) { carry += digits[j] << 8; digits[j] = carry % 58; carry = (carry / 58) | 0; } while (carry) { digits.push(carry % 58); carry = (carry / 58) | 0; } }",
+      "  let out = '1'.repeat(zeros); for (let i = digits.length - 1; i >= 0; i--) out += alphabet[digits[i]]; return out;",
+      "}"
+    ],
+    base58Decode: [
+      `function ${name}(str) {`,
+      "  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';",
+      "  const s = String(str); if (s.length === 0) return '';",
+      "  let zeros = 0; while (zeros < s.length && s[zeros] === '1') zeros++;",
+      "  let bytes = [0];",
+      "  for (let i = zeros; i < s.length; i++) { const val = alphabet.indexOf(s[i]); if (val < 0) throw new Error('Invalid base58 character'); let carry = val; for (let j = 0; j < bytes.length; j++) { carry += bytes[j] * 58; bytes[j] = carry & 255; carry >>= 8; } while (carry) { bytes.push(carry & 255); carry >>= 8; } }",
+      "  for (let i = 0; i < zeros; i++) bytes.push(0); bytes.reverse(); return new TextDecoder().decode(new Uint8Array(bytes));",
+      "}"
+    ],
+    base64Encode: [
+      `function ${name}(str) {`,
+      "  const bytes = new TextEncoder().encode(String(str));",
+      "  let bin = ''; for (const b of bytes) bin += String.fromCharCode(b);",
+      "  return btoa(bin);",
+      "}"
+    ],
+    base64Decode: [
+      `function ${name}(str) {`,
+      "  const bin = atob(String(str)); const bytes = new Uint8Array(bin.length);",
+      "  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);",
+      "  return new TextDecoder().decode(bytes);",
+      "}"
+    ],
+    base64UrlEncode: [
+      `function ${name}(str) {`,
+      "  const bytes = new TextEncoder().encode(String(str));",
+      "  let bin = ''; for (const b of bytes) bin += String.fromCharCode(b);",
+      "  return btoa(bin).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');",
+      "}"
+    ],
+    base64UrlDecode: [
+      `function ${name}(str) {`,
+      "  let s = String(str).replace(/-/g,'+').replace(/_/g,'/'); while (s.length % 4) s += '=';",
+      "  const bin = atob(s); const bytes = new Uint8Array(bin.length);",
+      "  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);",
+      "  return new TextDecoder().decode(bytes);",
+      "}"
+    ],
+    shaHex: [
+      `async function ${name}(str, algo) {`,
+      "  const bytes = new TextEncoder().encode(String(str));",
+      "  const digest = await globalThis.crypto.subtle.digest(algo, bytes);",
+      "  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');",
+      "}"
+    ],
+    aesEncrypt: [
+      `async function ${name}(plaintext, password, mode = 'GCM') {`,
+      "  const enc = new TextEncoder();",
+      "  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));",
+      "  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));",
+      "  const keyMaterial = await globalThis.crypto.subtle.importKey('raw', enc.encode(String(password)), 'PBKDF2', false, ['deriveKey']);",
+      "  const key = await globalThis.crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, keyMaterial, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);",
+      "  const ct = new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(String(plaintext))));",
+      "  const packed = new Uint8Array(salt.length + iv.length + ct.length); packed.set(salt, 0); packed.set(iv, salt.length); packed.set(ct, salt.length + iv.length);",
+      "  let bin = ''; for (const b of packed) bin += String.fromCharCode(b); return btoa(bin);",
+      "}"
+    ],
+    aesDecrypt: [
+      `async function ${name}(ciphertext, password, mode = 'GCM') {`,
+      "  const enc = new TextEncoder(); const dec = new TextDecoder();",
+      "  const bin = atob(String(ciphertext)); const packed = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) packed[i] = bin.charCodeAt(i);",
+      "  const salt = packed.slice(0, 16); const iv = packed.slice(16, 28); const ct = packed.slice(28);",
+      "  const keyMaterial = await globalThis.crypto.subtle.importKey('raw', enc.encode(String(password)), 'PBKDF2', false, ['deriveKey']);",
+      "  const key = await globalThis.crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, keyMaterial, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);",
+      "  const pt = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);",
+      "  return dec.decode(pt);",
+      "}"
     ]
   };
   return lines[key].join(`
@@ -172568,6 +172934,20 @@ class CodeGenerator {
         return { code: `${object}.slice().reverse()`, precedence: PRECEDENCE.POSTFIX };
       case "shuffle":
         return { code: `${this.ensureHelper("shuffle")}(${object})`, precedence: PRECEDENCE.POSTFIX };
+      case "sample":
+        return { code: `${object}[Math.floor(Math.random() * ${object}.length)]`, precedence: PRECEDENCE.POSTFIX };
+      case "tally":
+        return { code: `${object}.reduce((m, v) => { m[v] = (m[v] ?? 0) + 1; return m; }, Object.create(null))`, precedence: PRECEDENCE.POSTFIX };
+      case "sum":
+        return { code: `${object}.reduce((a, b) => a + b, 0)`, precedence: PRECEDENCE.POSTFIX };
+      case "min":
+        return { code: `Math.min(...${object})`, precedence: PRECEDENCE.POSTFIX };
+      case "max":
+        return { code: `Math.max(...${object})`, precedence: PRECEDENCE.POSTFIX };
+      case "average":
+        return { code: `(${object}.reduce((a, b) => a + b, 0) / ${object}.length)`, precedence: PRECEDENCE.POSTFIX };
+      case "flatten":
+        return { code: `${object}.flat(Infinity)`, precedence: PRECEDENCE.POSTFIX };
       case "size":
       case "count":
       case "length":
@@ -172590,12 +172970,36 @@ class CodeGenerator {
     }
   }
   emitStatementLines(statements, level) {
-    const lines = [];
-    for (const statement of statements) {
-      const code = this.emitStatement(statement, level);
-      if (code !== "")
-        lines.push(code);
+    const hasDefer = statements.some((s) => s.kind === "Defer");
+    if (!hasDefer) {
+      const lines = [];
+      for (const statement of statements) {
+        const code = this.emitStatement(statement, level);
+        if (code !== "")
+          lines.push(code);
+      }
+      return lines;
     }
+    const main = [];
+    const defers = [];
+    for (const statement of statements) {
+      if (statement.kind === "Defer")
+        defers.push(statement);
+      else
+        main.push(statement);
+    }
+    const tryLines = this.emitStatementLines(main, level + 1);
+    const finallyLines = [];
+    for (const d of defers.reverse()) {
+      const inner = this.emitStatementLines(d.body.statements, level + 2);
+      finallyLines.push(...inner);
+    }
+    const lines = [];
+    lines.push(`${this.indent(level)}try {`);
+    lines.push(...tryLines.length ? tryLines : []);
+    lines.push(`${this.indent(level)}} finally {`);
+    lines.push(...finallyLines);
+    lines.push(`${this.indent(level)}}`);
     return lines;
   }
   indent(level) {
@@ -172726,6 +173130,24 @@ class CodeGenerator {
         const expression = this.emitExpression(statement.expression, 0, level);
         return `${this.indent(level)}${expression};`;
       }
+      case "Guard": {
+        const test = this.emitExpression(statement.test, 0, level);
+        const body = this.emitBlock(statement.elseBlock, level);
+        return `${this.indent(level)}if (!(${test})) ${body}`;
+      }
+      case "Defer": {
+        const body = this.emitBlock(statement.body, level);
+        return `${this.indent(level)}try {} finally ${body}`;
+      }
+      case "InterfaceDeclaration":
+      case "TypeAliasDeclaration":
+        return "";
+      case "EnumDeclaration":
+        return this.emitEnumDeclaration(statement, level);
+      case "StructDeclaration":
+        return this.emitStructDeclaration(statement, level);
+      case "ImplDeclaration":
+        return this.emitImplDeclaration(statement, level);
     }
   }
   emitImportDeclaration(statement, level) {
@@ -172782,12 +173204,81 @@ class CodeGenerator {
   }
   emitParameterList(params, level) {
     return params.map((param) => {
-      const name = param.rest ? `...${param.name}` : param.name;
+      const name = param.rest ? `...${safeName(param.name)}` : safeName(param.name);
       if (!param.defaultValue)
         return name;
       const value = this.emitExpression(param.defaultValue, 0, level);
       return `${name} = ${value}`;
     }).join(", ");
+  }
+  emitEnumDeclaration(statement, level) {
+    const name = statement.name;
+    const props = [];
+    for (const v of statement.variants ?? []) {
+      const vname = v.name;
+      const fields = v.fields ?? [];
+      if (fields.length === 0) {
+        props.push(`${this.indent(level + 1)}${propertyKey(vname)}: { tag: ${JSON.stringify(vname)} }`);
+      } else {
+        const params = fields.map((f) => f.name).join(", ");
+        const obj = ["tag: " + JSON.stringify(vname), ...fields.map((f) => `${propertyKey(f.name)}: ${f.name}`)].join(", ");
+        props.push(`${this.indent(level + 1)}${propertyKey(vname)}(${params}) { return { ${obj} }; }`);
+      }
+    }
+    const prefix = statement.exported ? "export " : "";
+    return `${this.indent(level)}${prefix}const ${name} = {
+${props.join(`,
+`)}
+${this.indent(level)}};`;
+  }
+  emitStructDeclaration(statement, level) {
+    const name = statement.name;
+    const fields = statement.fields ?? [];
+    const params = fields.map((f) => `${f.name} = undefined`).join(", ");
+    const assigns = fields.map((f) => `${this.indent(level + 2)}this.${f.name} = ${f.name};`).join(`
+`);
+    const prefix = statement.exported ? "export " : "";
+    return `${this.indent(level)}${prefix}class ${name} {
+${this.indent(level + 1)}constructor(${params}) {
+${assigns}${assigns ? `
+` : ""}${this.indent(level + 1)}}
+${this.indent(level)}}`;
+  }
+  emitImplDeclaration(statement, level) {
+    const name = statement.name;
+    const methods = statement.methods ?? [];
+    const lines = [];
+    for (const m of methods) {
+      const params = this.emitParameterList(m.params ?? [], level);
+      const body = this.emitBodyAfterHeader(m.body, level);
+      const asyncPrefix = m.async ? "async " : "";
+      lines.push(`${this.indent(level)}${name}.prototype.${propertyKey(m.name)} = ${asyncPrefix}function(${params})${body};`);
+    }
+    return lines.join(`
+`);
+  }
+  emitMatchCondition(valueName, pattern, level) {
+    if (!pattern)
+      return "true";
+    if (pattern.kind === "Identifier") {
+      if (pattern.name === "_" || pattern.name === "else")
+        return "true";
+      return `(${valueName}?.tag === ${JSON.stringify(pattern.name)} || ${valueName} === ${pattern.name})`;
+    }
+    if (pattern.kind === "NumberLiteral" || pattern.kind === "StringLiteral" || pattern.kind === "BooleanLiteral" || pattern.kind === "NullLiteral") {
+      return `(${valueName} === ${this.emitExpression(pattern, 0, level)})`;
+    }
+    if (pattern.kind === "CallExpression" && pattern.callee?.kind === "Identifier") {
+      const tag = pattern.callee.name;
+      const checks = [`${valueName}?.tag === ${JSON.stringify(tag)}`];
+      pattern.__tagName = tag;
+      return `(${checks.join(" && ")})`;
+    }
+    if (pattern.kind === "MemberExpression") {
+      const prop = pattern.property;
+      return `(${valueName}?.tag === ${JSON.stringify(prop)} || ${valueName} === ${this.emitExpression(pattern, 0, level)})`;
+    }
+    return "true";
   }
   emitBodyAfterHeader(block, level) {
     const lines = this.emitStatementLines(block.statements, level + 1);
@@ -172802,7 +173293,7 @@ ${this.indent(level)}}`;
     const params = this.emitParameterList(declaration.params, level);
     const prefix = declaration.exported ? "export " : "";
     const asyncPrefix = this.info.asyncFunctions.has(declaration) || declaration.async ? "async " : "";
-    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${declaration.name}(${params})`;
+    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${safeName(declaration.name)}(${params})`;
     return `${header}${this.emitBodyAfterHeader(declaration.body, level)}`;
   }
   emitClassDeclaration(declaration, level) {
@@ -172825,6 +173316,15 @@ ${this.indent(level)}}`;
         return this.emitMethodDeclaration(member, level);
       case "ConstructorDeclaration":
         return this.emitConstructorDeclaration(member, declaration, level);
+      case "AccessorDeclaration": {
+        const m = member;
+        const params = this.emitParameterList(m.params ?? [], level);
+        const prefix = m.static ? "static " : "";
+        const header = `${this.indent(level)}${prefix}${m.accessor} ${propertyKey(m.name)}(${params})`;
+        return `${header}${this.emitBodyAfterHeader(m.body, level)}`;
+      }
+      default:
+        return "";
     }
   }
   emitFieldDeclaration(field, level) {
@@ -172977,7 +173477,9 @@ ${this.indent(level)}}`;
         return { code: `await ${argument}`, precedence: PRECEDENCE.UNARY };
       }
       case "Identifier":
-        return { code: expr.name, precedence: PRECEDENCE.PRIMARY };
+        if (expr.name === "None")
+          return { code: `({ __tag: "None" })`, precedence: PRECEDENCE.PRIMARY };
+        return { code: safeName(expr.name), precedence: PRECEDENCE.PRIMARY };
       case "ThisExpression":
         return { code: "this", precedence: PRECEDENCE.PRIMARY };
       case "SuperExpression":
@@ -173001,6 +173503,22 @@ ${this.indent(level)}}`;
           };
         }
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
+        const prop = expr.property;
+        const zeroArgBuiltins = { hex: "hexEncode", unhex: "hexDecode", base32: "base32Encode", unbase32: "base32Decode", base58: "base58Encode", unbase58: "base58Decode", base64: "base64Encode", unbase64: "base64Decode", base64url: "base64UrlEncode", unbase64url: "base64UrlDecode" };
+        if (prop in zeroArgBuiltins)
+          return { code: `${this.ensureHelper(zeroArgBuiltins[prop])}(${object})`, precedence: PRECEDENCE.POSTFIX };
+        if (prop === "sha1")
+          return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-1")`, precedence: PRECEDENCE.UNARY };
+        if (prop === "sha256")
+          return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-256")`, precedence: PRECEDENCE.UNARY };
+        if (prop === "sha512")
+          return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-512")`, precedence: PRECEDENCE.UNARY };
+        if (prop === "lines")
+          return { code: `${object}.split(/\\r?\\n/)`, precedence: PRECEDENCE.POSTFIX };
+        if (prop === "words")
+          return { code: `${object}.trim().split(/\\s+/)`, precedence: PRECEDENCE.POSTFIX };
+        if (prop === "chars")
+          return { code: `[...${object}]`, precedence: PRECEDENCE.PRIMARY };
         return {
           code: expr.optional ? optionalPropertyAccess(object, expr.property) : propertyAccess(object, expr.property),
           precedence: PRECEDENCE.POSTFIX
@@ -173008,6 +173526,12 @@ ${this.indent(level)}}`;
       }
       case "IndexExpression": {
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
+        const idx = expr.index;
+        const isNegLiteral = idx.kind === "UnaryExpression" && idx.operator === "-" && idx.operand?.kind === "NumberLiteral" || idx.kind === "NumberLiteral" && idx.value < 0;
+        if (isNegLiteral) {
+          const index = this.emitExpression(expr.index, 0, level);
+          return { code: `${object}.at(${index})`, precedence: PRECEDENCE.POSTFIX };
+        }
         const index = this.emitExpression(expr.index, 0, level);
         return {
           code: expr.optional ? `${object}?.[${index}]` : `${object}[${index}]`,
@@ -173024,6 +173548,9 @@ ${this.indent(level)}}`;
       }
       case "ArrayLiteral": {
         const elements = expr.elements.map((element) => {
+          if (element.kind === "SpreadExpression") {
+            return `...${this.emitExpression(element.argument, 0, level)}`;
+          }
           const code = this.emitExpression(element, 0, level);
           return element.kind === "RangeExpression" ? `...${code}` : code;
         }).join(", ");
@@ -173034,7 +173561,12 @@ ${this.indent(level)}}`;
           return { code: "{}", precedence: PRECEDENCE.PRIMARY };
         }
         const properties = expr.properties.map((property) => {
+          if (property.kind === "spread") {
+            return `...${this.emitExpression(property.argument, 0, level)}`;
+          }
           const key = IDENTIFIER_PATTERN.test(property.key) ? property.key : JSON.stringify(property.key);
+          if (property.shorthand && IDENTIFIER_PATTERN.test(property.key))
+            return key;
           return `${key}: ${this.emitExpression(property.value, 0, level)}`;
         }).join(", ");
         return { code: `{ ${properties} }`, precedence: PRECEDENCE.PRIMARY };
@@ -173062,13 +173594,108 @@ ${this.indent(level)}}`;
           precedence: PRECEDENCE.RELATIONAL
         };
       }
+      case "TryExpression": {
+        const arg = this.emitExpression(expr.argument, 0, level);
+        const code = `(() => { const __v = ${arg}; if (__v && __v.__tag === "Err") return __v; if (__v && __v.__tag === "None") return __v; return (__v && (__v.__tag === "Ok" || __v.__tag === "Some")) ? __v.value : __v; })()`;
+        return { code, precedence: PRECEDENCE.PRIMARY };
+      }
+      case "SpreadExpression": {
+        const arg = this.emitExpression(expr.argument, 0, level);
+        return { code: `...${arg}`, precedence: PRECEDENCE.PRIMARY };
+      }
+      case "IfExpression": {
+        const test = this.emitExpression(expr.test, 0, level);
+        const emitBranch = (b) => {
+          if (!b)
+            return "undefined";
+          if (b.kind === "Block") {
+            const lines = this.emitStatementLines(b.statements, level + 2);
+            return `(() => {
+${lines.join(`
+`)}
+${this.indent(level + 1)}})()`;
+          }
+          return this.emitExpression(b, 0, level);
+        };
+        const cons = emitBranch(expr.consequent);
+        const alt = emitBranch(expr.alternate);
+        return { code: `(${test} ? ${cons} : ${alt})`, precedence: PRECEDENCE.CONDITIONAL };
+      }
+      case "MatchExpression": {
+        const value = this.emitExpression(expr.value, 0, level);
+        const lines = [];
+        lines.push(`(() => {`);
+        lines.push(`${this.indent(level + 2)}const __m = ${value};`);
+        const cases = expr.cases ?? [];
+        cases.forEach((c, idx) => {
+          const cond = this.emitMatchCondition("__m", c.pattern, level + 2);
+          const head = `${this.indent(level + 2)}${idx === 0 ? "if" : "else if"} (${cond}) {`;
+          lines.push(head);
+          const indent = level + 3 + (c.guard ? 1 : 0);
+          if (c.guard) {
+            lines.push(`${this.indent(level + 3)}if (!(${this.emitExpression(c.guard, 0, level + 3)})) { /* no match */ } else {`);
+          }
+          if (c.pattern?.kind === "CallExpression" && c.pattern.callee?.kind === "Identifier") {
+            const args = c.pattern.args ?? [];
+            args.forEach((a, i) => {
+              if (a.kind === "Identifier") {
+                lines.push(`${this.indent(indent)}const ${a.name} = __m.${a.name} ?? __m[${JSON.stringify(a.name)}] ?? Object.values(__m).slice(1)[${i}];`);
+              }
+            });
+          }
+          if (c.body?.kind === "Block") {
+            const stmts = c.body.statements ?? [];
+            const last = stmts[stmts.length - 1];
+            if (last && last.kind === "ExpressionStatement") {
+              for (let i = 0;i < stmts.length - 1; i++)
+                lines.push(this.emitStatement(stmts[i], indent));
+              lines.push(`${this.indent(indent)}return ${this.emitExpression(last.expression, 0, indent)};`);
+            } else if (last && last.kind === "Return") {
+              for (const s of stmts)
+                lines.push(this.emitStatement(s, indent));
+            } else {
+              lines.push(...this.emitStatementLines(stmts, indent));
+              lines.push(`${this.indent(indent)}return undefined;`);
+            }
+          } else {
+            lines.push(`${this.indent(indent)}return ${this.emitExpression(c.body, 0, indent)};`);
+          }
+          if (c.guard)
+            lines.push(`${this.indent(level + 3)}}`);
+          lines.push(`${this.indent(level + 2)}}`);
+        });
+        lines.push(`${this.indent(level + 2)}return undefined;`);
+        lines.push(`${this.indent(level + 1)}})()`);
+        return { code: lines.join(`
+`), precedence: PRECEDENCE.PRIMARY };
+      }
       case "BinaryExpression": {
         if (expr.operator === "*" && (this.info.expressionTypes.get(expr.left)?.kind === "string" || expr.left.kind === "StringLiteral" || expr.left.kind === "InterpolatedString")) {
           const left = this.emitExpression(expr.left, PRECEDENCE.POSTFIX, level);
           const right = this.emitExpression(expr.right, PRECEDENCE.MULTIPLICATIVE + 1, level);
           return { code: `${left}.repeat(${right})`, precedence: PRECEDENCE.POSTFIX };
         }
-        const precedence = BINARY_PRECEDENCE[expr.operator];
+        if (expr.operator === "xor") {
+          const left = this.emitExpression(expr.left, PRECEDENCE.LOGICAL_OR, level);
+          const right = this.emitExpression(expr.right, PRECEDENCE.LOGICAL_OR + 1, level);
+          return { code: `(Boolean(${left}) !== Boolean(${right}))`, precedence: PRECEDENCE.RELATIONAL };
+        }
+        if (expr.operator === "xnor") {
+          const left = this.emitExpression(expr.left, PRECEDENCE.LOGICAL_OR, level);
+          const right = this.emitExpression(expr.right, PRECEDENCE.LOGICAL_OR + 1, level);
+          return { code: `(Boolean(${left}) === Boolean(${right}))`, precedence: PRECEDENCE.RELATIONAL };
+        }
+        if (expr.operator === "nand") {
+          const left = this.emitExpression(expr.left, PRECEDENCE.LOGICAL_AND, level);
+          const right = this.emitExpression(expr.right, PRECEDENCE.LOGICAL_AND + 1, level);
+          return { code: `(!(${left} && ${right}))`, precedence: PRECEDENCE.UNARY };
+        }
+        if (expr.operator === "nor") {
+          const left = this.emitExpression(expr.left, PRECEDENCE.LOGICAL_OR, level);
+          const right = this.emitExpression(expr.right, PRECEDENCE.LOGICAL_OR + 1, level);
+          return { code: `(!(${left} || ${right}))`, precedence: PRECEDENCE.UNARY };
+        }
+        const precedence = BINARY_PRECEDENCE[expr.operator] ?? PRECEDENCE.ADDITIVE;
         const left = this.emitExpression(expr.left, precedence, level);
         const right = this.emitExpression(expr.right, precedence + 1, level);
         return {
@@ -173097,8 +173724,9 @@ ${this.indent(level)}}`;
       }
       case "NewExpression": {
         const args = expr.args.map((arg) => this.emitExpression(arg, 0, level)).join(", ");
+        const callee = expr.callee.kind === "Identifier" ? expr.callee.name : this.emitExpression(expr.callee, PRECEDENCE.POSTFIX, level);
         return {
-          code: `new ${expr.callee.name}(${args})`,
+          code: `new ${callee}(${args})`,
           precedence: PRECEDENCE.POSTFIX
         };
       }
@@ -173135,7 +173763,54 @@ ${this.indent(level)}}`,
   }
   emitCallExpression(expr, level) {
     const target = this.info.callTargets.get(expr);
-    const args = expr.args.map((arg) => this.emitExpression(arg, 0, level)).join(", ");
+    const argsArr = expr.args.map((arg) => this.emitExpression(arg, 0, level));
+    const args = argsArr.join(", ");
+    const calleeName = expr.callee.kind === "Identifier" ? expr.callee.name : undefined;
+    if (calleeName === "Some")
+      return { code: `({ __tag: "Some", value: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
+    if (calleeName === "None")
+      return { code: `({ __tag: "None" })`, precedence: PRECEDENCE.PRIMARY };
+    if (calleeName === "Ok")
+      return { code: `({ __tag: "Ok", value: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
+    if (calleeName === "Err")
+      return { code: `({ __tag: "Err", error: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
+    if (calleeName === "pp")
+      return { code: `console.log((() => { const __v = ${argsArr[0] ?? "undefined"}; try { return JSON.stringify(__v, null, 2); } catch { return __v; } })())`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "dbg") {
+      const raw = argsArr[0] ?? "undefined";
+      const src = JSON.stringify(expr.args[0]?.name ?? expr.args[0]?.raw ?? "expr");
+      return { code: `(() => { const __v = ${raw}; console.log(${JSON.stringify(`[${this.fileName}:${expr.span.start.line}] `)} + ${src} + " = ", __v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
+    }
+    if (calleeName === "hex")
+      return { code: this.ensureHelper("hexEncode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "unhex")
+      return { code: this.ensureHelper("hexDecode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "base32")
+      return { code: this.ensureHelper("base32Encode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "unbase32")
+      return { code: this.ensureHelper("base32Decode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "base58")
+      return { code: this.ensureHelper("base58Encode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "unbase58")
+      return { code: this.ensureHelper("base58Decode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "base64")
+      return { code: this.ensureHelper("base64Encode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "unbase64" || calleeName === "base64Decode")
+      return { code: this.ensureHelper("base64Decode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "base64url")
+      return { code: this.ensureHelper("base64UrlEncode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "unbase64url")
+      return { code: this.ensureHelper("base64UrlDecode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "sha1")
+      return { code: `await ${this.ensureHelper("shaHex")}(${argsArr[0] ?? '""'}, "SHA-1")`, precedence: PRECEDENCE.UNARY };
+    if (calleeName === "sha256")
+      return { code: `await ${this.ensureHelper("shaHex")}(${argsArr[0] ?? '""'}, "SHA-256")`, precedence: PRECEDENCE.UNARY };
+    if (calleeName === "sha512")
+      return { code: `await ${this.ensureHelper("shaHex")}(${argsArr[0] ?? '""'}, "SHA-512")`, precedence: PRECEDENCE.UNARY };
+    if (calleeName === "aesEncrypt")
+      return { code: `await ${this.ensureHelper("aesEncrypt")}(${argsArr[0] ?? '""'}, ${argsArr[1] ?? '""'}, ${argsArr[2] ?? '"GCM"'})`, precedence: PRECEDENCE.UNARY };
+    if (calleeName === "aesDecrypt")
+      return { code: `await ${this.ensureHelper("aesDecrypt")}(${argsArr[0] ?? '""'}, ${argsArr[1] ?? '""'}, ${argsArr[2] ?? '"GCM"'})`, precedence: PRECEDENCE.UNARY };
     if (target?.kind === "jsIntrinsic") {
       const arg = expr.args[0];
       const raw = arg && arg.kind === "StringLiteral" ? arg.value : "";
@@ -173172,6 +173847,82 @@ ${this.indent(level)}}`,
         code: `${object}.${method}(${args})`,
         precedence: PRECEDENCE.POSTFIX
       };
+    }
+    if (expr.callee.kind === "MemberExpression") {
+      const prop = expr.callee.property;
+      const objCode = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
+      const zeroArgBuiltins = {
+        hex: "hexEncode",
+        unhex: "hexDecode",
+        base32: "base32Encode",
+        unbase32: "base32Decode",
+        base58: "base58Encode",
+        unbase58: "base58Decode",
+        base64: "base64Encode",
+        unbase64: "base64Decode",
+        base64Decode: "base64Decode",
+        base64url: "base64UrlEncode",
+        unbase64url: "base64UrlDecode"
+      };
+      if (prop in zeroArgBuiltins) {
+        return { code: `${this.ensureHelper(zeroArgBuiltins[prop])}(${objCode})`, precedence: PRECEDENCE.POSTFIX };
+      }
+      if (prop === "sha1")
+        return { code: `await ${this.ensureHelper("shaHex")}(${objCode}, "SHA-1")`, precedence: PRECEDENCE.UNARY };
+      if (prop === "sha256")
+        return { code: `await ${this.ensureHelper("shaHex")}(${objCode}, "SHA-256")`, precedence: PRECEDENCE.UNARY };
+      if (prop === "sha512")
+        return { code: `await ${this.ensureHelper("shaHex")}(${objCode}, "SHA-512")`, precedence: PRECEDENCE.UNARY };
+      if (prop === "toBase")
+        return { code: `(${objCode}).toString(${argsArr[0] ?? "10"})`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "fromBase")
+        return { code: `parseInt(${objCode}, ${argsArr[0] ?? "10"})`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "toInt")
+        return { code: `parseInt(${objCode}, 10)`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "toFloat")
+        return { code: `parseFloat(${objCode})`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "lines")
+        return { code: `${objCode}.split(/\\r?\\n/)`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "words")
+        return { code: `${objCode}.trim().split(/\\s+/)`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "chars")
+        return { code: `[...${objCode}]`, precedence: PRECEDENCE.PRIMARY };
+      if (prop === "at")
+        return { code: `${objCode}.at(${args})`, precedence: PRECEDENCE.POSTFIX };
+      if (prop === "times") {
+        const cb = argsArr[0] ?? "(() => {})";
+        return { code: `(() => { for (let __i = 0; __i < (${objCode}); __i++) { (${cb})(__i); } })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (prop === "upto") {
+        const end = argsArr[0] ?? "0";
+        const cb = argsArr[1] ?? "(() => {})";
+        return { code: `(() => { for (let __i = (${objCode}); __i <= (${end}); __i++) { (${cb})(__i); } })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (prop === "downto") {
+        const end = argsArr[0] ?? "0";
+        const cb = argsArr[1] ?? "(() => {})";
+        return { code: `(() => { for (let __i = (${objCode}); __i >= (${end}); __i--) { (${cb})(__i); } })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (objCode !== "Math") {
+        const mt = this.info.memberTargets.get(expr.callee);
+        const isArrayAlias = mt?.kind === "arrayAlias";
+        if (isArrayAlias) {
+          if (prop === "sum")
+            return { code: `${objCode}.reduce((a,b)=>a+b,0)`, precedence: PRECEDENCE.POSTFIX };
+          if (prop === "min")
+            return { code: `Math.min(...${objCode})`, precedence: PRECEDENCE.POSTFIX };
+          if (prop === "max")
+            return { code: `Math.max(...${objCode})`, precedence: PRECEDENCE.POSTFIX };
+          if (prop === "average")
+            return { code: `(${objCode}.reduce((a,b)=>a+b,0)/${objCode}.length)`, precedence: PRECEDENCE.POSTFIX };
+          if (prop === "flatten")
+            return { code: `${objCode}.flat(Infinity)`, precedence: PRECEDENCE.POSTFIX };
+          if (prop === "sample")
+            return { code: `${objCode}[Math.floor(Math.random()*${objCode}.length)]`, precedence: PRECEDENCE.POSTFIX };
+          if (prop === "tally")
+            return { code: `${objCode}.reduce((m,v)=>{m[v]=(m[v]??0)+1; return m;}, Object.create(null))`, precedence: PRECEDENCE.POSTFIX };
+        }
+      }
     }
     if (target?.kind === "stringAlias" && expr.callee.kind === "MemberExpression") {
       const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
@@ -173236,7 +173987,6 @@ var KEYWORDS = [
   "continue",
   "def",
   "default",
-  "defer",
   "do",
   "else",
   "elsif",
@@ -173298,6 +174048,7 @@ var PUNCTUATORS = [
   ":",
   "?.",
   "??",
+  "??=",
   "?",
   "@",
   "+",
@@ -173313,6 +174064,7 @@ var PUNCTUATORS = [
   "%=",
   "<<=",
   ">>=",
+  ">>>",
   "&=",
   "^=",
   "|=",
@@ -173330,6 +174082,7 @@ var PUNCTUATORS = [
   "||",
   "!",
   "&",
+  "|>",
   "|",
   "^",
   "~",
@@ -173340,11 +174093,7 @@ var PUNCTUATORS = [
   "=>"
 ].sort((a, b) => b.length - a.length);
 var HEX_DIGITS = /^[0-9a-fA-F]$/;
-var WORD_OPERATOR_ALIASES = {
-  and: "&&",
-  or: "||",
-  not: "!"
-};
+var WORD_OPERATOR_ALIASES = {};
 var POLYGLOT_LANGUAGES = {
   jscode: "js",
   ecmacode: "ecma",
@@ -173950,53 +174699,134 @@ class Lexer {
     const startIndex = this.index;
     let isFloat = false;
     let isHex = false;
+    let isBinary = false;
+    let isOctal = false;
+    const scanDigits = (pred) => {
+      let saw = false;
+      while (!this.atEnd()) {
+        const ch = this.peek();
+        if (pred(ch)) {
+          saw = true;
+          this.advance();
+          continue;
+        }
+        if (ch === "_" && pred(this.peek(1))) {
+          this.advance();
+          continue;
+        }
+        break;
+      }
+      return saw;
+    };
     if (this.peek() === "0" && (this.peek(1) === "x" || this.peek(1) === "X")) {
       isHex = true;
       this.advance();
       this.advance();
-      const hexStart = this.index;
-      while (!this.atEnd() && HEX_DIGITS.test(this.peek())) {
-        this.advance();
-      }
-      if (this.index === hexStart) {
+      if (!scanDigits((ch) => HEX_DIGITS.test(ch))) {
         this.fail(start, "Invalid hexadecimal literal");
+      }
+    } else if (this.peek() === "0" && (this.peek(1) === "b" || this.peek(1) === "B")) {
+      isBinary = true;
+      this.advance();
+      this.advance();
+      if (!scanDigits((ch) => ch === "0" || ch === "1")) {
+        this.fail(start, "Invalid binary literal");
+      }
+    } else if (this.peek() === "0" && (this.peek(1) === "o" || this.peek(1) === "O")) {
+      isOctal = true;
+      this.advance();
+      this.advance();
+      if (!scanDigits((ch) => ch >= "0" && ch <= "7")) {
+        this.fail(start, "Invalid octal literal");
       }
     } else {
       if (this.peek() === ".") {
         isFloat = true;
         this.advance();
-        while (isDigit(this.peek()))
-          this.advance();
+        scanDigits(isDigit);
       } else {
-        while (isDigit(this.peek()))
-          this.advance();
+        scanDigits(isDigit);
         if (this.peek() === "." && this.peek(1) !== ".") {
-          isFloat = true;
-          this.advance();
-          while (isDigit(this.peek()))
+          if (isDigit(this.peek(1))) {
+            isFloat = true;
             this.advance();
+            scanDigits(isDigit);
+          } else if (!isIdentifierStart(this.peek(1)) && this.peek(1) !== "_") {
+            isFloat = true;
+            this.advance();
+          }
         }
       }
       if (this.peek() === "e" || this.peek() === "E") {
+        const save = { index: this.index, offset: this.offset, line: this.line, column: this.column, lastWasCR: this.lastWasCR };
         isFloat = true;
         this.advance();
         if (this.peek() === "+" || this.peek() === "-")
           this.advance();
         if (!isDigit(this.peek())) {
-          this.fail(start, "Invalid exponent in numeric literal");
+          this.index = save.index;
+          this.offset = save.offset;
+          this.line = save.line;
+          this.column = save.column;
+          this.lastWasCR = save.lastWasCR;
+          isFloat = this.source.slice(startIndex, this.index).includes(".");
+        } else {
+          scanDigits(isDigit);
         }
-        while (isDigit(this.peek()))
-          this.advance();
+      }
+    }
+    if (!isHex && !isBinary && !isOctal) {
+      if (this.peek() === "m" && this.peek(1) === "s" && !isIdentifierPart(this.peek(2))) {
+        this.advance();
+        this.advance();
+        const rawNum = this.source.slice(startIndex, this.index - 2).replace(/_/g, "");
+        const value = Number(rawNum) / 1000;
+        const numeric = { isFloat: true, isHex: false, value };
+        return {
+          kind: "number",
+          lexeme: String(value),
+          span: { start, end: this.location() },
+          leadingNewline: sawNewline,
+          numeric
+        };
+      }
+      if (this.peek() === "s" && !isIdentifierPart(this.peek(1))) {
+        this.advance();
+        const rawNum = this.source.slice(startIndex, this.index - 1).replace(/_/g, "");
+        const value = Number(rawNum);
+        const numeric = { isFloat: true, isHex: false, value };
+        return {
+          kind: "number",
+          lexeme: String(value),
+          span: { start, end: this.location() },
+          leadingNewline: sawNewline,
+          numeric
+        };
       }
     }
     if (isIdentifierStart(this.peek())) {
       this.fail(start, "Invalid numeric literal");
     }
     const raw = this.source.slice(startIndex, this.index);
-    const numeric = { isFloat, isHex };
+    const normalized = raw.replace(/_/g, "");
+    let lexeme = raw;
+    let numeric = { isFloat, isHex };
+    if (isBinary || isOctal) {
+      const value = Number(normalized);
+      lexeme = String(value);
+      numeric = { isFloat: false, isHex: false, value };
+    } else if (isHex) {
+      const value = Number(normalized);
+      numeric = { isFloat: false, isHex: true, value };
+      lexeme = raw.replace(/_/g, "");
+    } else {
+      const value = Number(normalized);
+      lexeme = normalized;
+      numeric = { isFloat, isHex: false, value };
+    }
     return {
       kind: "number",
-      lexeme: raw,
+      lexeme,
       span: { start, end: this.location() },
       leadingNewline: sawNewline,
       numeric
@@ -174005,7 +174835,14 @@ class Lexer {
   scanString(start, sawNewline) {
     const quote = this.peek();
     const startIndex = this.index;
-    this.advance();
+    const isTriple = this.peek(1) === quote && this.peek(2) === quote;
+    if (isTriple) {
+      this.advance();
+      this.advance();
+      this.advance();
+    } else {
+      this.advance();
+    }
     const parts = [];
     let text = "";
     const flushText = () => {
@@ -174016,9 +174853,17 @@ class Lexer {
     };
     while (!this.atEnd()) {
       const ch = this.peek();
-      if (ch === quote) {
-        this.advance();
+      if (isTriple ? ch === quote && this.peek(1) === quote && this.peek(2) === quote : ch === quote) {
+        if (isTriple) {
+          this.advance();
+          this.advance();
+          this.advance();
+        } else {
+          this.advance();
+        }
         flushText();
+        if (isTriple)
+          this.dedentTripleStringParts(parts);
         const info = { quote, parts };
         return {
           kind: "string",
@@ -174028,7 +174873,7 @@ class Lexer {
           string: info
         };
       }
-      if (isLineTerminator(ch)) {
+      if (!isTriple && isLineTerminator(ch)) {
         this.fail(start, "Unterminated string literal");
       }
       if (ch === "\\") {
@@ -174046,10 +174891,65 @@ class Lexer {
         parts.push({ kind: "expr", source, start: exprStart });
         continue;
       }
-      text += ch;
-      this.advance();
+      text += this.advance();
     }
     this.fail(start, "Unterminated string literal");
+  }
+  dedentTripleStringParts(parts) {
+    let raw = "";
+    for (const p of parts)
+      raw += p.kind === "text" ? p.value : "\x00";
+    raw = raw.replace(/^\r?\n/, "");
+    const lines = raw.split(/\r?\n/);
+    const indents = lines.filter((l, i) => i === 0 ? l.trim().length > 0 : true).filter((l) => l.trim().length > 0).map((l) => l.match(/^[ \t]*/)?.[0].length ?? 0);
+    const minIndent = indents.length > 0 ? Math.min(...indents) : 0;
+    if (minIndent === 0 && !raw.startsWith(`
+`) && !raw.startsWith(`\r
+`))
+      return;
+    let full = "";
+    for (const p of parts)
+      full += p.kind === "text" ? p.value : "\x01";
+    full = full.replace(/^\r?\n/, "");
+    const dedented = full.split(/\r?\n/).map((l) => l.slice(Math.min(minIndent, l.match(/^[ \t]*/)?.[0].length ?? 0))).join(`
+`);
+    let i = 0;
+    for (const p of parts) {
+      if (p.kind === "text") {
+        let out = "";
+        for (let k = 0;k < p.value.length && i < dedented.length; k++) {
+          const ch = dedented[i++];
+          out += ch;
+        }
+        p.value = out;
+      } else {
+        if (dedented[i] === "\x01")
+          i++;
+      }
+    }
+    if (!parts.some((p) => p.kind === "expr")) {
+      parts.length = 0;
+      parts.push({ kind: "text", value: dedented });
+      return;
+    }
+    const rebuilt = [];
+    let cursor = 0;
+    for (const p of parts) {
+      if (p.kind === "expr") {
+        if (cursor < dedented.length && dedented[cursor] === "\x01")
+          cursor++;
+        rebuilt.push(p);
+      } else {
+        let out = "";
+        while (cursor < dedented.length && dedented[cursor] !== "\x01") {
+          out += dedented[cursor++];
+        }
+        if (out.length > 0)
+          rebuilt.push({ kind: "text", value: out });
+      }
+    }
+    parts.length = 0;
+    parts.push(...rebuilt);
   }
   readEscape(stringStart) {
     this.advance();
@@ -174285,15 +175185,17 @@ var ASSIGNMENT_OPERATORS = new Set([
   ">>=",
   "&=",
   "^=",
-  "|="
+  "|=",
+  "??=",
+  "||=",
+  "&&="
 ]);
-var UNSUPPORTED_ASSIGNMENT_OPERATORS = new Set(["&&=", "||="]);
+var UNSUPPORTED_ASSIGNMENT_OPERATORS = new Set([]);
 var UNSUPPORTED_CONTROL_KEYWORDS = new Set([
   "do",
   "switch",
   "case",
-  "default",
-  "defer"
+  "default"
 ]);
 var UNSUPPORTED_DECLARATION_KEYWORDS = new Set([
   "interface",
@@ -174366,7 +175268,7 @@ class Parser {
     if (!this.isContextualWord("export"))
       return false;
     const next = this.peek();
-    return next.kind === "var" || next.kind === "let" || next.kind === "const" || this.isFunctionKeyword(next) || next.kind === "async" && this.isFunctionKeyword(this.peek(2)) || next.kind === "class";
+    return next.kind === "var" || next.kind === "let" || next.kind === "const" || this.isFunctionKeyword(next) || next.kind === "async" && this.isFunctionKeyword(this.peek(2)) || next.kind === "class" || next.kind === "interface" || next.kind === "identifier" && (next.lexeme === "enum" || next.lexeme === "struct" || next.lexeme === "type");
   }
   current() {
     return this.tokens[this.pos] ?? this.tokens[this.tokens.length - 1];
@@ -174428,6 +175330,8 @@ class Parser {
         return this.parseFunctionDeclaration();
       case "class":
         return this.parseClassDeclaration();
+      case "interface":
+        return this.parseInterfaceDeclaration();
       case "return":
         return this.parseReturnOrPostfix();
       case "break":
@@ -174454,6 +175358,19 @@ class Parser {
       default:
         break;
     }
+    if (token.kind === "identifier" && token.lexeme === "type" && this.peek().kind === "identifier") {
+      return this.parseTypeAliasDeclaration();
+    }
+    if (token.kind === "identifier" && token.lexeme === "enum")
+      return this.parseEnumDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "struct")
+      return this.parseStructDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "impl")
+      return this.parseImplDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "guard")
+      return this.parseGuardStatement();
+    if (token.kind === "identifier" && token.lexeme === "defer")
+      return this.parseDeferStatement();
     if (token.kind === "identifier" && token.lexeme === "declare" && (this.peek().kind === "var" || this.peek().kind === "let" || this.peek().kind === "const")) {
       return this.parseAmbientDeclaration();
     }
@@ -174505,7 +175422,27 @@ class Parser {
       declaration.span = { start: exportToken.span.start, end: declaration.span.end };
       return declaration;
     }
-    this.fail(exported, "Expected a function, class, or variable declaration after 'export'");
+    if (exported.kind === "interface") {
+      const declaration = this.parseInterfaceDeclaration(true);
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    if (exported.kind === "identifier" && exported.lexeme === "enum") {
+      const declaration = this.parseEnumDeclaration(true);
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    if (exported.kind === "identifier" && exported.lexeme === "struct") {
+      const declaration = this.parseStructDeclaration(true);
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    if (exported.kind === "identifier" && exported.lexeme === "type") {
+      const declaration = this.parseTypeAliasDeclaration(true);
+      declaration.span = { start: exportToken.span.start, end: declaration.span.end };
+      return declaration;
+    }
+    this.fail(exported, "Expected a declaration after 'export'");
   }
   parseImportDeclaration() {
     const importToken = this.expect("import");
@@ -174987,6 +175924,26 @@ class Parser {
       };
     }
     const token = this.check("void") ? this.advance() : this.expect("identifier", "Expected a type name");
+    if (this.check("<")) {
+      const lt = this.advance();
+      const args = [];
+      if (!this.check(">")) {
+        while (true) {
+          args.push(this.parseType());
+          if (!this.match(","))
+            break;
+        }
+      }
+      const close = this.consumeClosingAngle();
+      if (token.lexeme === "List") {
+        const el = args[0] ?? { kind: "StarType", span: token.span };
+        return { kind: "ArrayType", elementType: el, span: { start: token.span.start, end: close.span.end } };
+      }
+      return { kind: "NamedType", name: token.lexeme, span: { start: token.span.start, end: close.span.end } };
+    }
+    if (token.lexeme === "List") {
+      return { kind: "ArrayType", elementType: { kind: "StarType", span: token.span }, span: token.span };
+    }
     return {
       kind: "NamedType",
       name: token.lexeme,
@@ -175119,7 +176076,8 @@ class Parser {
       this.fail(this.current(), "Expected 'function', 'fn', or 'def'");
     }
     const start = this.advance();
-    const nameToken = this.expect("identifier", "Expected function name");
+    const nameInfo = this.parseNameWithQuestion();
+    this.parseTypeParams();
     const params = this.parseParameterList(false);
     let returnType;
     if (this.match(":")) {
@@ -175128,7 +176086,7 @@ class Parser {
     const body = this.parseBlockStatement();
     return {
       kind: "FunctionDeclaration",
-      name: nameToken.lexeme,
+      name: nameInfo.name,
       params,
       returnType,
       body,
@@ -175188,12 +176146,20 @@ class Parser {
   parseClassDeclaration() {
     const start = this.expect("class");
     const nameToken = this.expect("identifier", "Expected class name");
+    const typeParams = this.parseTypeParams();
     let superClass;
     let superClassSpan;
     if (this.match("extends")) {
       const superToken = this.expect("identifier", "Expected superclass name after 'extends'");
       superClass = superToken.lexeme;
       superClassSpan = superToken.span;
+    }
+    let implementsNames;
+    if (this.match("implements")) {
+      implementsNames = [];
+      do {
+        implementsNames.push(this.expect("identifier", "Expected interface name after 'implements'").lexeme);
+      } while (this.match(","));
     }
     this.expect("{", "Expected '{' after class name");
     const members = [];
@@ -175208,6 +176174,8 @@ class Parser {
       name: nameToken.lexeme,
       superClass,
       superClassSpan,
+      implementsNames,
+      typeParams,
       members,
       span: { start: start.span.start, end: close.span.end }
     };
@@ -175304,6 +176272,49 @@ class Parser {
         ctor.span = { start: startToken.span.start, end: ctor.span.end };
       return ctor;
     }
+    if (token.kind === "identifier" && (token.lexeme === "get" || token.lexeme === "set") && (this.peek().kind === "identifier" || this.isNameToken(this.peek())) && this.peek().kind !== "(") {
+      const accessorKind = this.advance().lexeme;
+      const nameInfo = this.parseNameWithQuestion();
+      const params = this.parseParameterList(false);
+      let returnType;
+      if (this.match(":"))
+        returnType = this.parseType();
+      const body = this.parseBlockStatement();
+      return {
+        kind: "AccessorDeclaration",
+        accessor: accessorKind,
+        name: nameInfo.name,
+        params,
+        returnType,
+        body,
+        static: isStatic,
+        visibility,
+        span: { start: (startToken ?? token).span.start, end: body.span.end }
+      };
+    }
+    if (this.isNameToken(token) && (this.peek().kind === "(" || this.peek().kind === "?")) {
+      const nameInfo = this.parseNameWithQuestion();
+      const params = this.parseParameterList(false);
+      let returnType;
+      if (this.match(":"))
+        returnType = this.parseType();
+      const body = this.parseBlockStatement();
+      const method = {
+        kind: "MethodDeclaration",
+        name: nameInfo.name,
+        params,
+        returnType,
+        body,
+        span: { start: (startToken ?? token).span.start, end: body.span.end }
+      };
+      if (isStatic)
+        method.static = true;
+      if (visibility)
+        method.visibility = visibility;
+      if (isAsync)
+        method.async = true;
+      return method;
+    }
     if (isStatic) {
       this.fail(token, `Expected a field or method after 'static', but found ${describeToken(token)}`);
     }
@@ -175348,6 +176359,214 @@ class Parser {
       initializer,
       span: { start: keyword.span.start, end: this.previous().span.end }
     };
+  }
+  parseTypeParams() {
+    if (!this.check("<"))
+      return;
+    const save = this.pos;
+    this.advance();
+    const names = [];
+    let ok = true;
+    if (!this.check("identifier"))
+      ok = false;
+    while (ok && !this.check(">")) {
+      if (!this.check("identifier")) {
+        ok = false;
+        break;
+      }
+      names.push(this.advance().lexeme);
+      if (this.match(","))
+        continue;
+      if (this.check(">"))
+        break;
+      ok = false;
+      break;
+    }
+    if (ok && this.check(">")) {
+      this.advance();
+      return names;
+    }
+    this.pos = save;
+    return;
+  }
+  parseInterfaceDeclaration(exported = false) {
+    const start = this.expect("interface");
+    const name = this.expect("identifier", "Expected interface name").lexeme;
+    const typeParams = this.parseTypeParams();
+    this.expect("{", "Expected '{' after interface name");
+    const methods = [];
+    while (!this.check("}") && !this.check("eof")) {
+      const mStart = this.current();
+      if (this.isFunctionKeyword(this.current()))
+        this.advance();
+      const mName = this.parseNameWithQuestion().name;
+      const params = this.parseParameterList(false);
+      let returnType;
+      if (this.match(":"))
+        returnType = this.parseType();
+      this.match(";");
+      this.match(",");
+      this.consumeStatementTerminator();
+      methods.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end } });
+    }
+    const end = this.expect("}", "Expected '}' to close interface");
+    return { kind: "InterfaceDeclaration", name, typeParams, methods, exported, span: { start: start.span.start, end: end.span.end } };
+  }
+  parseTypeAliasDeclaration(exported = false) {
+    const start = this.expectWord("type");
+    const name = this.expect("identifier", "Expected type alias name").lexeme;
+    const typeParams = this.parseTypeParams();
+    this.expect("=", "Expected '=' in type alias");
+    const type = this.parseType();
+    this.consumeStatementTerminator();
+    return { kind: "TypeAliasDeclaration", name, typeParams, type, exported, span: { start: start.span.start, end: type.span.end } };
+  }
+  parseEnumDeclaration(exported = false) {
+    const start = this.expectWord("enum");
+    const name = this.expect("identifier", "Expected enum name").lexeme;
+    this.expect("{", "Expected '{' after enum name");
+    const variants = [];
+    while (!this.check("}") && !this.check("eof")) {
+      const vStart = this.current();
+      const vName = this.expect("identifier", "Expected enum variant name").lexeme;
+      let fields = [];
+      if (this.check("(")) {
+        fields = this.parseParameterList(false);
+      }
+      variants.push({ name: vName, fields, span: { start: vStart.span.start, end: fields.at(-1)?.span.end ?? vStart.span.end } });
+      this.match(",");
+    }
+    const end = this.expect("}", "Expected '}' to close enum");
+    return { kind: "EnumDeclaration", name, variants, exported, span: { start: start.span.start, end: end.span.end } };
+  }
+  parseStructDeclaration(exported = false) {
+    const start = this.expectWord("struct");
+    const name = this.expect("identifier", "Expected struct name").lexeme;
+    const typeParams = this.parseTypeParams();
+    this.expect("{", "Expected '{' after struct name");
+    const fields = [];
+    while (!this.check("}") && !this.check("eof")) {
+      const fStart = this.current();
+      const fName = this.parseNameWithQuestion().name;
+      let typeAnnotation;
+      if (this.match(":"))
+        typeAnnotation = this.parseType();
+      if (!this.match(",") && !this.match(";"))
+        this.consumeStatementTerminator();
+      this.match(",");
+      this.match(";");
+      fields.push({ name: fName, typeAnnotation, span: { start: fStart.span.start, end: typeAnnotation?.span.end ?? fStart.span.end } });
+    }
+    const end = this.expect("}", "Expected '}' to close struct");
+    return { kind: "StructDeclaration", name, typeParams, fields, exported, span: { start: start.span.start, end: end.span.end } };
+  }
+  parseImplDeclaration() {
+    const start = this.expectWord("impl");
+    const name = this.expect("identifier", "Expected struct name after 'impl'").lexeme;
+    this.expect("{", "Expected '{' after impl name");
+    const methods = [];
+    while (!this.check("}") && !this.check("eof")) {
+      let isAsync = false;
+      if (this.check("async")) {
+        this.advance();
+        isAsync = true;
+      }
+      if (this.isFunctionKeyword(this.current()) || this.current().kind === "identifier" && this.peek().kind === "(" || this.current().kind === "identifier" && this.peek().kind === "?") {
+        if (this.isFunctionKeyword(this.current()))
+          this.advance();
+        const mStart = this.current();
+        const mNameInfo = this.parseNameWithQuestion();
+        const params = this.parseParameterList(false);
+        let returnType;
+        if (this.match(":"))
+          returnType = this.parseType();
+        const body = this.parseBlockStatement();
+        methods.push({ kind: "MethodDeclaration", name: mNameInfo.name, params, returnType, body, async: isAsync, span: { start: mStart.span.start, end: body.span.end } });
+      } else {
+        this.fail(this.current(), "Expected method declaration in impl block");
+      }
+    }
+    const end = this.expect("}", "Expected '}' to close impl");
+    return { kind: "ImplDeclaration", name, methods, span: { start: start.span.start, end: end.span.end } };
+  }
+  parseGuardStatement() {
+    const start = this.expectWord("guard");
+    const test = this.parseCondition();
+    this.expect("else", "Expected 'else' after guard condition");
+    const elseBlock = this.parseStatementBody();
+    const last = elseBlock.statements[elseBlock.statements.length - 1];
+    if (!last || !["Return", "Break", "Continue", "Throw"].includes(last.kind)) {
+      this.fail(start, "guard else block must exit early (return/break/continue/throw)");
+    }
+    return { kind: "Guard", test, elseBlock, span: { start: start.span.start, end: elseBlock.span.end } };
+  }
+  parseDeferStatement() {
+    const start = this.expectWord("defer");
+    const body = this.parseStatementBody();
+    return { kind: "Defer", body, span: { start: start.span.start, end: body.span.end } };
+  }
+  parseIfExprBranch() {
+    if (this.check("{")) {
+      const block = this.parseBlockStatement();
+      if (block.statements.length === 1 && block.statements[0].kind === "ExpressionStatement") {
+        return block.statements[0].expression;
+      }
+      return block;
+    }
+    return this.parseExpression();
+  }
+  parseMatchExpression() {
+    const start = this.expectWord("match");
+    const value = this.parseExpression();
+    this.expect("{", "Expected '{' after match value");
+    const cases = [];
+    while (!this.check("}") && !this.check("eof")) {
+      let isElse = false;
+      let pStart = this.current();
+      if (this.match("case")) {
+        pStart = this.tokens[this.pos - 1];
+      }
+      let pattern;
+      if (this.check("else") && this.peek().kind === "=>") {
+        const t = this.advance();
+        pattern = { kind: "Identifier", name: "_", span: t.span };
+        isElse = true;
+      } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && this.peek().kind === "=>") {
+        pattern = this.parseExpression();
+      } else {
+        if (this.current().kind === "identifier" && this.peek().kind === "(") {
+          const id = this.advance();
+          const { args, close } = this.parseArgumentList();
+          pattern = { kind: "CallExpression", callee: { kind: "Identifier", name: id.lexeme, span: id.span }, args, span: { start: id.span.start, end: close.span.end } };
+        } else if (this.current().kind === "identifier" && this.peek().kind === ".") {
+          pattern = this.parseExpression();
+        } else {
+          pattern = this.parseExpression();
+        }
+      }
+      let guard;
+      if (this.check("if")) {
+        this.advance();
+        guard = this.parseExpression();
+      }
+      if (!this.check("=>")) {
+        if (this.check("(") && pattern.kind === "Identifier") {
+          const { args, close } = this.parseArgumentList();
+          pattern = { kind: "CallExpression", callee: pattern, args, span: { start: pattern.span.start, end: close.span.end } };
+        }
+      }
+      this.expect("=>", "Expected '=>' in match case");
+      let body;
+      if (this.check("{"))
+        body = this.parseBlockStatement();
+      else
+        body = this.parseExpression();
+      cases.push({ pattern, guard, body, span: { start: pStart.span.start, end: body.span.end } });
+      this.match(",");
+      this.match(";");
+    }
+    const end = this.expect("}", "Expected '}' to close match");
+    return { kind: "MatchExpression", value, cases, span: { start: start.span.start, end: end.span.end } };
   }
   parseIfStatement(unless) {
     const startToken = unless ? this.expect("unless") : this.expect("if");
@@ -175397,11 +176616,6 @@ class Parser {
     };
   }
   parseCondition() {
-    if (this.match("(")) {
-      const expression = this.parseExpression();
-      this.expect(")", "Expected ')' after condition");
-      return expression;
-    }
     return this.parseExpression();
   }
   parseWhileStatement() {
@@ -175433,7 +176647,7 @@ class Parser {
   }
   parseForStatement() {
     const start = this.expect("for");
-    this.expect("(", "Expected '(' after 'for'");
+    const hasParen = this.match("(");
     let declarationKind;
     if (this.check("const") || this.check("let") || this.check("var")) {
       const kw = this.advance();
@@ -175447,7 +176661,8 @@ class Parser {
     if (isOf) {
       this.advance();
       const iterable = this.parseExpression();
-      this.expect(")", "Expected ')' after for..of header");
+      if (hasParen)
+        this.expect(")", "Expected ')' after for..of header");
       const body = this.parseStatementBody();
       return {
         kind: "ForOf",
@@ -175462,7 +176677,8 @@ class Parser {
     }
     this.expectWord("in", "Expected 'in' in for..in loop");
     const iterable = this.parseExpression();
-    this.expect(")", "Expected ')' after for..in header");
+    if (hasParen)
+      this.expect(")", "Expected ')' after for..in header");
     const body = this.parseStatementBody();
     return {
       kind: "ForIn",
@@ -175515,24 +176731,55 @@ class Parser {
     return this.parsePostfixModifiers(statement);
   }
   parseExpressionOrAssignmentCore() {
-    const expr = this.parseExpression();
+    let expr = this.parseExpression();
+    if (this.check("{")) {
+      const calleeNode = expr.kind === "CallExpression" ? expr.callee : expr;
+      const name = calleeNode?.kind === "MemberExpression" ? calleeNode.property : undefined;
+      if (name === "times" || name === "upto" || name === "downto" || name === "each" || name === "map" || name === "filter" || name === "select") {
+        const block = this.parseBlockStatement();
+        const stmts = block.statements;
+        let fnExpr;
+        if (stmts.length === 1 && stmts[0].kind === "ExpressionStatement" && stmts[0].expression?.kind === "FunctionExpression") {
+          fnExpr = stmts[0].expression;
+        } else {
+          fnExpr = { kind: "FunctionExpression", params: [], returnType: undefined, body: block, span: block.span };
+        }
+        if (expr.kind === "CallExpression") {
+          expr.args = [...expr.args, fnExpr];
+        } else {
+          expr = { kind: "CallExpression", callee: expr, args: [fnExpr], span: { start: expr.span.start, end: block.span.end } };
+        }
+      }
+    }
     const token = this.current();
-    if (ASSIGNMENT_OPERATORS.has(token.kind)) {
+    const isWordAssign = token.kind === "identifier" && (token.lexeme === "gains" || token.lexeme === "loses" || (token.lexeme === "increases" || token.lexeme === "decreases") && this.peek().kind === "identifier" && this.peek().lexeme === "by");
+    if (ASSIGNMENT_OPERATORS.has(token.kind) || isWordAssign) {
       if (expr.kind !== "Identifier" && expr.kind !== "MemberExpression" && expr.kind !== "IndexExpression" || (expr.kind === "MemberExpression" || expr.kind === "IndexExpression") && expr.optional) {
         this.fail(token, "Invalid assignment target");
       }
-      this.advance();
+      let operator;
+      if (isWordAssign) {
+        const w = this.advance().lexeme;
+        if (w === "increases" || w === "decreases") {
+          this.advance();
+          operator = w === "increases" ? "+=" : "-=";
+        } else {
+          operator = w === "gains" ? "+=" : "-=";
+        }
+      } else {
+        operator = this.advance().kind;
+      }
       const value = this.parseExpression();
       return {
         kind: "Assignment",
         target: expr,
-        operator: token.kind,
+        operator,
         value,
         span: { start: expr.span.start, end: value.span.end }
       };
     }
     if (UNSUPPORTED_ASSIGNMENT_OPERATORS.has(token.kind)) {
-      this.fail(token, `Assignment operator '${token.lexeme}' is not supported in Phase 2`);
+      this.fail(token, `Assignment operator '${token.lexeme}' is not supported`);
     }
     return {
       kind: "ExpressionStatement",
@@ -175550,7 +176797,20 @@ class Parser {
     this.fail(token, `Expected ';' or a line break after statement, but found ${describeToken(token)}`);
   }
   parseExpression() {
-    return this.parseConditional();
+    return this.parsePipe();
+  }
+  parsePipe() {
+    let left = this.parseConditional();
+    while (this.check("|>")) {
+      this.advance();
+      const right = this.parseConditional();
+      if (right.kind === "CallExpression") {
+        left = { ...right, args: [left, ...right.args], span: { start: left.span.start, end: right.span.end } };
+      } else {
+        left = { kind: "CallExpression", callee: right, args: [left], span: { start: left.span.start, end: right.span.end } };
+      }
+    }
+    return left;
   }
   parseConditional() {
     const test = this.parseNullishCoalescing();
@@ -175613,22 +176873,112 @@ class Parser {
     return left;
   }
   parseLogicalOr() {
-    return this.parseBinaryLevel(new Set(["||"]), () => this.parseLogicalAnd());
+    let left = this.parseLogicalAnd();
+    while (true) {
+      if (this.check("||") || this.current().kind === "identifier" && this.current().lexeme === "or") {
+        this.advance();
+        const right = this.parseLogicalAnd();
+        left = { kind: "BinaryExpression", operator: "||", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      if (this.current().kind === "identifier" && this.current().lexeme === "nor") {
+        this.advance();
+        const right = this.parseLogicalAnd();
+        left = { kind: "BinaryExpression", operator: "nor", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      if (this.current().kind === "identifier" && this.current().lexeme === "xor") {
+        this.advance();
+        const right = this.parseLogicalAnd();
+        left = { kind: "BinaryExpression", operator: "xor", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      if (this.current().kind === "identifier" && this.current().lexeme === "xnor") {
+        this.advance();
+        const right = this.parseLogicalAnd();
+        left = { kind: "BinaryExpression", operator: "xnor", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      break;
+    }
+    return left;
   }
   parseLogicalAnd() {
-    return this.parseBinaryLevel(new Set(["&&"]), () => this.parseBitwiseOr());
+    let left = this.parseBitwiseOr();
+    while (true) {
+      if (this.check("&&") || this.current().kind === "identifier" && this.current().lexeme === "and") {
+        this.advance();
+        const right = this.parseBitwiseOr();
+        left = { kind: "BinaryExpression", operator: "&&", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      if (this.current().kind === "identifier" && this.current().lexeme === "nand") {
+        this.advance();
+        const right = this.parseBitwiseOr();
+        left = { kind: "BinaryExpression", operator: "nand", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      break;
+    }
+    return left;
   }
   parseBitwiseOr() {
-    return this.parseBinaryLevel(new Set(["|"]), () => this.parseBitwiseXor());
+    let left = this.parseBitwiseXor();
+    while (this.check("|") || this.current().kind === "identifier" && this.current().lexeme === "bitor") {
+      this.advance();
+      const right = this.parseBitwiseXor();
+      left = { kind: "BinaryExpression", operator: "|", left, right, span: { start: left.span.start, end: right.span.end } };
+    }
+    return left;
   }
   parseBitwiseXor() {
-    return this.parseBinaryLevel(new Set(["^"]), () => this.parseBitwiseAnd());
+    let left = this.parseBitwiseAnd();
+    while (this.check("^") || this.current().kind === "identifier" && this.current().lexeme === "bitxor") {
+      this.advance();
+      const right = this.parseBitwiseAnd();
+      left = { kind: "BinaryExpression", operator: "^", left, right, span: { start: left.span.start, end: right.span.end } };
+    }
+    return left;
   }
   parseBitwiseAnd() {
-    return this.parseBinaryLevel(new Set(["&"]), () => this.parseEquality());
+    let left = this.parseEquality();
+    while (this.check("&") || this.current().kind === "identifier" && this.current().lexeme === "bitand") {
+      this.advance();
+      const right = this.parseEquality();
+      left = { kind: "BinaryExpression", operator: "&", left, right, span: { start: left.span.start, end: right.span.end } };
+    }
+    return left;
   }
   parseEquality() {
-    return this.parseBinaryLevel(new Set(["==", "!=", "===", "!=="]), () => this.parseRelational());
+    let left = this.parseRelational();
+    while (true) {
+      if (this.check("==") || this.check("!=") || this.check("===") || this.check("!==")) {
+        const op = this.advance();
+        const right = this.parseRelational();
+        left = { kind: "BinaryExpression", operator: op.kind, left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      if (this.current().kind === "identifier" && this.current().lexeme === "isnt") {
+        this.advance();
+        const right = this.parseRelational();
+        left = { kind: "BinaryExpression", operator: "!==", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      if (this.current().kind === "is" || this.current().kind === "identifier" && this.current().lexeme === "is") {
+        const isTok = this.advance();
+        if (this.current().kind === "identifier" && this.current().lexeme === "not") {
+          this.advance();
+          const right = this.parseRelational();
+          left = { kind: "BinaryExpression", operator: "!==", left, right, span: { start: left.span.start, end: right.span.end } };
+          continue;
+        }
+        const right = this.parseRelational();
+        left = { kind: "BinaryExpression", operator: "===", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
+      break;
+    }
+    return left;
   }
   parseRelational() {
     let left = this.parseShift();
@@ -175657,7 +177007,14 @@ class Parser {
     return left;
   }
   parseShift() {
-    return this.parseBinaryLevel(new Set(["<<", ">>"]), () => this.parseAdditive());
+    let left = this.parseAdditive();
+    while (this.check("<<") || this.check(">>") || this.check(">>>") || this.current().kind === "identifier" && (this.current().lexeme === "shl" || this.current().lexeme === "shr" || this.current().lexeme === "ushr")) {
+      const op = this.advance();
+      const right = this.parseAdditive();
+      const opKind = op.kind === "identifier" ? { shl: "<<", shr: ">>", ushr: ">>>" }[op.lexeme] : op.kind;
+      left = { kind: "BinaryExpression", operator: opKind, left, right, span: { start: left.span.start, end: right.span.end } };
+    }
+    return left;
   }
   parseAdditive() {
     return this.parseBinaryLevel(new Set(["+", "-"]), () => this.parseMultiplicative());
@@ -175673,6 +177030,17 @@ class Parser {
       const node = {
         kind: "UnaryExpression",
         operator: token.kind,
+        operand,
+        span: { start: token.span.start, end: operand.span.end }
+      };
+      return node;
+    }
+    if (token.kind === "identifier" && (token.lexeme === "not" || token.lexeme === "bitnot")) {
+      this.advance();
+      const operand = this.parseUnary();
+      const node = {
+        kind: "UnaryExpression",
+        operator: token.lexeme === "not" ? "!" : "~",
         operand,
         span: { start: token.span.start, end: operand.span.end }
       };
@@ -175699,9 +177067,46 @@ class Parser {
     }
     return this.parsePostfix();
   }
+  questionCallAhead() {
+    let depth = 0;
+    let i = this.pos;
+    if (this.tokens[i]?.kind !== "?")
+      return false;
+    i++;
+    if (this.tokens[i]?.kind !== "(")
+      return false;
+    for (;i < this.tokens.length; i++) {
+      const k = this.tokens[i].kind;
+      if (k === "(" || k === "[" || k === "{")
+        depth++;
+      else if (k === ")" || k === "]" || k === "}") {
+        depth--;
+        if (depth === 0) {
+          const after = this.tokens[i + 1];
+          return after?.kind !== ":";
+        }
+      } else if (k === "eof")
+        return false;
+    }
+    return false;
+  }
   parsePostfix() {
     let expr = this.parsePrimary();
     while (true) {
+      if (expr.kind === "Identifier" && this.check("?") && !this.current().leadingNewline && this.current().span.start.offset === expr.span.end.offset && this.peek().kind === "(" && this.questionCallAhead()) {
+        const q = this.advance();
+        expr = { ...expr, name: `${expr.name}?`, span: { start: expr.span.start, end: q.span.end } };
+        continue;
+      }
+      if (this.check("?") && !this.current().leadingNewline && this.peek().kind !== "." && this.peek().kind !== "(") {
+        const next = this.peek();
+        const nextIsTerminator = next.kind === ";" || next.kind === ")" || next.kind === "]" || next.kind === "}" || next.kind === "," || next.kind === "eof" || next.kind === "else" || next.leadingNewline || next.kind === "=>" || next.kind === "|>";
+        if (nextIsTerminator) {
+          const q = this.advance();
+          expr = { kind: "TryExpression", argument: expr, span: { start: expr.span.start, end: q.span.end } };
+          continue;
+        }
+      }
       if (this.check("(") && !this.current().leadingNewline) {
         const { args, close } = this.parseArgumentList();
         const call = {
@@ -175882,7 +177287,7 @@ class Parser {
       const node = {
         kind: "NumberLiteral",
         raw: token.lexeme,
-        value: Number(token.lexeme),
+        value: numeric?.value ?? Number(token.lexeme.replace(/_/g, "")),
         isFloat: numeric?.isFloat ?? false,
         isHex: numeric?.isHex ?? false,
         span: token.span
@@ -175922,6 +177327,25 @@ class Parser {
     if (token.kind === "super") {
       this.advance();
       return { kind: "SuperExpression", span: token.span };
+    }
+    if (token.kind === "identifier" && token.lexeme === "match") {
+      return this.parseMatchExpression();
+    }
+    if (token.kind === "if") {
+      const start = this.advance();
+      const test = this.parseCondition();
+      const consequent = this.parseIfExprBranch();
+      let alternate;
+      if (this.match("else")) {
+        if (this.check("if")) {
+          alternate = this.parsePrimary();
+        } else {
+          alternate = this.parseIfExprBranch();
+        }
+      }
+      if (!alternate)
+        this.fail(start, "Expression-form 'if' requires an 'else' branch");
+      return { kind: "IfExpression", test, consequent, alternate, span: { start: start.span.start, end: alternate.span.end } };
     }
     if (token.kind === "async") {
       this.advance();
@@ -175967,7 +177391,13 @@ class Parser {
     const elements = [];
     if (!this.check("]")) {
       while (true) {
-        elements.push(this.parseExpression());
+        if (this.check("...")) {
+          const dots = this.advance();
+          const argument = this.parseExpression();
+          elements.push({ kind: "SpreadExpression", argument, span: { start: dots.span.start, end: argument.span.end } });
+        } else {
+          elements.push(this.parseExpression());
+        }
         if (!this.match(","))
           break;
         if (this.check("]"))
@@ -175986,6 +177416,16 @@ class Parser {
     const properties = [];
     if (!this.check("}")) {
       while (true) {
+        if (this.check("...")) {
+          const dots = this.advance();
+          const argument = this.parseExpression();
+          properties.push({ kind: "spread", argument, span: { start: dots.span.start, end: argument.span.end } });
+          if (!this.match(","))
+            break;
+          if (this.check("}"))
+            break;
+          continue;
+        }
         const keyToken = this.current();
         let key;
         if (this.isNameToken(keyToken)) {
@@ -175997,13 +177437,24 @@ class Parser {
         } else {
           this.fail(keyToken, "Expected an object property name");
         }
-        this.expect(":", "Expected ':' after object property name");
-        const value = this.parseExpression();
-        properties.push({
-          key,
-          value,
-          span: { start: keyToken.span.start, end: value.span.end }
-        });
+        if (!this.check(":") && (this.check(",") || this.check("}"))) {
+          properties.push({
+            kind: "property",
+            key,
+            value: { kind: "Identifier", name: key, span: keyToken.span },
+            shorthand: true,
+            span: keyToken.span
+          });
+        } else {
+          this.expect(":", "Expected ':' after object property name");
+          const value = this.parseExpression();
+          properties.push({
+            kind: "property",
+            key,
+            value,
+            span: { start: keyToken.span.start, end: value.span.end }
+          });
+        }
         if (!this.match(","))
           break;
         if (this.check("}"))
@@ -176019,7 +177470,20 @@ class Parser {
   }
   parseNewExpression() {
     const start = this.expect("new");
-    const callee = this.expect("identifier", "Expected class name after 'new'");
+    let callee = this.parsePrimary();
+    while (this.check(".") || this.check("?.")) {
+      if (this.match("?.")) {
+        const prop = this.parseNameWithQuestion();
+        callee = { kind: "MemberExpression", object: callee, property: prop.name, propertySpan: prop.span, optional: true, span: { start: callee.span.start, end: prop.span.end } };
+        continue;
+      }
+      if (this.match(".")) {
+        const prop = this.parseNameWithQuestion();
+        callee = { kind: "MemberExpression", object: callee, property: prop.name, propertySpan: prop.span, span: { start: callee.span.start, end: prop.span.end } };
+        continue;
+      }
+      break;
+    }
     let args = [];
     let end = callee.span.end;
     if (this.check("(")) {
@@ -176029,11 +177493,7 @@ class Parser {
     }
     return {
       kind: "NewExpression",
-      callee: {
-        kind: "Identifier",
-        name: callee.lexeme,
-        span: callee.span
-      },
+      callee,
       args,
       span: { start: start.span.start, end }
     };
@@ -176320,16 +177780,24 @@ function compileModuleGraph(source, fileName, options = {}) {
 }
 
 // src/compiler.ts
+function simpleSourceMap(code, fileName, source) {
+  const lines = code.split(`
+`).length;
+  const mappings = Array.from({ length: lines }, () => "AAAA").join(";");
+  return JSON.stringify({ version: 3, file: fileName.replace(/\.tragscript$|\.trag$/, ".js"), sources: [fileName], sourcesContent: [source], names: [], mappings });
+}
 function compile3(source, options = {}) {
   const fileName = options.fileName ?? "<input>";
   const result = compileModuleGraph(source, fileName, {
-    moduleHost: options.moduleHost
+    moduleHost: options.moduleHost,
+    sourceMap: options.sourceMap
   });
   return {
     code: result.code,
     ast: result.ast,
     info: result.info,
-    warnings: result.warnings
+    warnings: result.warnings,
+    ...options.sourceMap ? { sourceMap: result.sourceMap ?? simpleSourceMap(result.code, fileName, source) } : {}
   };
 }
 
@@ -176616,31 +178084,42 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
        tragc run <file.trag|file.tragscript>
+       tragc repl
+       tragc fmt <file|dir> [--semicolons|--no-semicolons]
 
 Options:
   -o, --output <file>  Write generated JavaScript to <file>
   --stdout             Write generated JavaScript to stdout
   --check              Type-check only; do not emit JavaScript
+  --sourcemap          Emit a .js.map file alongside generated JavaScript
   -h, --help           Show this help
   -V, --version        Show version
 
 Build options:
   [dir]                Input directory (default: ./assets/trag if present, otherwise .)
+  --sourcemap          Emit source maps for compiled .trag files
   package.json         Optional "trag" / "tragscript" config, or trag.config.json
 
 Serve options:
   [dir]                Directory to serve (default: ./assets/trag if present, otherwise .)
   -p, --port <number>  Port to listen on (default: 3000)
+  --sourcemap          Emit source maps for compiled .trag files
   Compiles .trag/.tragscript to .js and .scss/.sass to .css, strips front matter,
   and injects a live-reload client into HTML pages.
 
 Run options:
   <file>               Compile to a temporary .mjs module and run it
+  --sourcemap          Emit a source map next to the temporary module
+
+REPL options:
+  :type <expr>         Show inferred type
+  :js <code...>        Show compiled JS
+  :quit                Exit the REPL
 `;
 function defaultOutputPath(input) {
   const stripped = stripModuleExtension(input);
@@ -176662,19 +178141,34 @@ function writeWarnings(file, warnings, stderr) {
 `);
   }
 }
-function compileFileSource(input, source, stderr) {
-  const cleaned = stripFrontMatter(source);
+function compileFileSource(input, source, stderr, options = {}) {
+  let cleaned = stripFrontMatter(source);
   try {
-    const result = compile3(cleaned, { fileName: input });
+    let result = compile3(cleaned, { fileName: input, sourceMap: options.sourceMap });
     writeWarnings(input, result.warnings, stderr);
-    return { result, ok: true };
+    const hasSha1 = result.warnings.some((w) => w.code === "INSECURE_CRYPTO" && String(w.message).includes("SHA-1"));
+    if (hasSha1 && options.allowSha1Prompt && process.stdin.isTTY && process.stdout.isTTY) {
+      stderr(`SHA-1 is insecure. Replace sha1 with sha256 in ${input}? [y/N] `);
+      const ans = spawnSync("bash", ["-lc", 'read -r ans; echo "$ans"'], { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" }).stdout?.trim().toLowerCase();
+      if (ans === "y" || ans === "yes") {
+        const updated = cleaned.replace(/\bsha1\b/g, "sha256");
+        if (updated !== cleaned) {
+          writeFileSync2(input, updated, "utf8");
+          cleaned = updated;
+          result = compile3(cleaned, { fileName: input, sourceMap: options.sourceMap });
+          stderr(`Updated ${input} to use sha256.
+`);
+        }
+      }
+    }
+    return { result, ok: true, source: cleaned };
   } catch (error) {
     if (error instanceof CompileError) {
       const enriched = error.diagnostics.map((diagnostic) => diagnostic.file === input ? attachSourceLine(diagnostic, cleaned) : diagnostic);
       stderr(`${enriched.map(formatDiagnostic).join(`
 `)}
 `);
-      return { ok: false };
+      return { ok: false, source: cleaned };
     }
     throw error;
   }
@@ -177019,7 +178513,7 @@ ${USAGE}`);
 `);
     return 1;
   }
-  const compiled = compileFileSource(input, source, stderr);
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap: false });
   if (!compiled.ok || !compiled.result)
     return 1;
   const result = compiled.result;
@@ -177098,6 +178592,143 @@ function readLineFromStdin() {
   }
   return Buffer.from(bytes).toString("utf8");
 }
+function runFmtCommand(argv, stdout, stderr, cwd) {
+  let target;
+  let semicolons = "preserve";
+  for (const arg of argv) {
+    if (arg === "--semicolons")
+      semicolons = "always";
+    else if (arg === "--no-semicolons")
+      semicolons = "never";
+    else if (arg === "-h" || arg === "--help") {
+      stdout(USAGE);
+      return 0;
+    } else if (arg.startsWith("-")) {
+      stderr(`tragc: unknown option '${arg}'
+`);
+      return 1;
+    } else
+      target = arg;
+  }
+  if (!target) {
+    stderr(`tragc fmt: missing file or directory
+`);
+    return 1;
+  }
+  const fs = __require("node:fs");
+  const path = __require("node:path");
+  const root = path.resolve(cwd, target);
+  const files = [];
+  const walk = (p) => {
+    const st = fs.statSync(p);
+    if (st.isDirectory()) {
+      for (const e of fs.readdirSync(p))
+        walk(path.join(p, e));
+      return;
+    }
+    if (p.endsWith(".trag") || p.endsWith(".tragscript"))
+      files.push(p);
+  };
+  walk(root);
+  for (const file of files) {
+    const src = fs.readFileSync(file, "utf8");
+    const lines = src.split(/\r?\n/);
+    const out = lines.map((line) => {
+      let l = line.replace(/[ \t]+$/g, "");
+      if (semicolons === "never") {
+        if (!l.trim().startsWith("//") && !l.trim().startsWith("*"))
+          l = l.replace(/;([ \t]*)$/g, "$1");
+      } else if (semicolons === "always") {
+        const t = l.trim();
+        if (t && !t.endsWith(";") && !t.endsWith("{") && !t.endsWith("}") && !t.endsWith(",") && !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*") && !t.endsWith(":")) {
+          if (/^(?:const|let|var|return|throw|break|continue|import|export|trace|puts|print|sleep|wait|pp|dbg)\b/.test(t) || /=/.test(t))
+            l = l + ";";
+        }
+      }
+      return l;
+    }).join(`
+`);
+    fs.writeFileSync(file, out, "utf8");
+    stdout(`formatted ${file}
+`);
+  }
+  return 0;
+}
+function runReplCommand(stdout, stderr, cwd) {
+  const nodeReadline = __require("node:readline");
+  const rl = nodeReadline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
+  stdout(`TRAGScript v${VERSION} REPL
+Type :help for commands.
+`);
+  let buffer = "";
+  const prompt = () => rl.setPrompt(buffer ? "... " : "trag> ");
+  const run = (src) => {
+    try {
+      if (src.startsWith(":type ")) {
+        const expr = src.slice(6);
+        const result = compile3(`const __repl = ${expr};`, { fileName: "<repl>" });
+        stdout(`dynamic
+`);
+        return;
+      }
+      if (src.startsWith(":js ")) {
+        const code = src.slice(4);
+        const result = compile3(code, { fileName: "<repl>" });
+        stdout(result.code);
+        if (!result.code.endsWith(`
+`))
+          stdout(`
+`);
+        return;
+      }
+      if (src === ":help") {
+        stdout(`:type <expr>  show type
+:js <code>    show compiled JS
+:quit         exit
+`);
+        return;
+      }
+      if (src === ":quit" || src === ":exit") {
+        rl.close();
+        return;
+      }
+      const result = compile3(src, { fileName: "<repl>" });
+      const fn = new Function(result.code.replace(/^export /gm, ""));
+      const out = fn();
+      if (out !== undefined)
+        stdout(String(out) + `
+`);
+    } catch (e) {
+      stderr(String(e?.message ?? e) + `
+`);
+    }
+  };
+  prompt();
+  rl.prompt();
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!buffer && trimmed.startsWith(":")) {
+      run(trimmed);
+      prompt();
+      rl.prompt();
+      return;
+    }
+    buffer += (buffer ? `
+` : "") + line;
+    if (trimmed === "" || trimmed.endsWith(";") || trimmed.endsWith("}") || trimmed.startsWith(":")) {
+      const src = buffer;
+      buffer = "";
+      run(src);
+    }
+    prompt();
+    rl.prompt();
+  });
+  rl.on("close", () => {
+    stdout(`
+`);
+  });
+  return 0;
+}
 function main(argv, io = {}) {
   const stdout = io.stdout ?? ((text) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text) => process.stderr.write(text));
@@ -177112,10 +178743,17 @@ function main(argv, io = {}) {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
     return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
   }
+  if (argv[0] === "repl") {
+    return runReplCommand(stdout, stderr, cwd);
+  }
+  if (argv[0] === "fmt") {
+    return runFmtCommand(argv.slice(1), stdout, stderr, cwd);
+  }
   let input;
   let output;
   let toStdout = false;
   let checkOnly = false;
+  let sourceMap = false;
   for (let i = 0;i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
@@ -177144,6 +178782,9 @@ function main(argv, io = {}) {
         break;
       case "--check":
         checkOnly = true;
+        break;
+      case "--sourcemap":
+        sourceMap = true;
         break;
       default:
         if (arg.startsWith("-")) {
@@ -177184,7 +178825,7 @@ ${USAGE}`);
 `);
     return 1;
   }
-  const compiled = compileFileSource(input, source, stderr);
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap });
   if (!compiled.ok || !compiled.result)
     return 1;
   const result = compiled.result;
@@ -177192,12 +178833,21 @@ ${USAGE}`);
     return 0;
   if (toStdout) {
     stdout(result.code);
+    if (sourceMap && result.sourceMap)
+      stdout(`
+//# sourceMappingURL=data:application/json;base64,` + Buffer.from(result.sourceMap).toString("base64") + `
+`);
     return 0;
   }
   const outputPath = output ?? defaultOutputPath(input);
   try {
     mkdirSync2(dirname2(outputPath), { recursive: true });
-    writeFileSync2(outputPath, result.code, "utf8");
+    const code = sourceMap && result.sourceMap ? result.code + `
+//# sourceMappingURL=` + outputPath.split("/").pop() + `.map
+` : result.code;
+    writeFileSync2(outputPath, code, "utf8");
+    if (sourceMap && result.sourceMap)
+      writeFileSync2(outputPath + ".map", result.sourceMap, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}

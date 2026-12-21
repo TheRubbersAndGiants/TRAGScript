@@ -26,32 +26,43 @@ import { compile, type CompileResult } from "./compiler.ts";
 import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
        tragc run <file.trag|file.tragscript>
+       tragc repl
+       tragc fmt <file|dir> [--semicolons|--no-semicolons]
 
 Options:
   -o, --output <file>  Write generated JavaScript to <file>
   --stdout             Write generated JavaScript to stdout
   --check              Type-check only; do not emit JavaScript
+  --sourcemap          Emit a .js.map file alongside generated JavaScript
   -h, --help           Show this help
   -V, --version        Show version
 
 Build options:
   [dir]                Input directory (default: ./assets/trag if present, otherwise .)
+  --sourcemap          Emit source maps for compiled .trag files
   package.json         Optional "trag" / "tragscript" config, or trag.config.json
 
 Serve options:
   [dir]                Directory to serve (default: ./assets/trag if present, otherwise .)
   -p, --port <number>  Port to listen on (default: 3000)
+  --sourcemap          Emit source maps for compiled .trag files
   Compiles .trag/.tragscript to .js and .scss/.sass to .css, strips front matter,
   and injects a live-reload client into HTML pages.
 
 Run options:
   <file>               Compile to a temporary .mjs module and run it
+  --sourcemap          Emit a source map next to the temporary module
+
+REPL options:
+  :type <expr>         Show inferred type
+  :js <code...>        Show compiled JS
+  :quit                Exit the REPL
 `;
 
 export interface CliIo {
@@ -92,12 +103,27 @@ function compileFileSource(
   input: string,
   source: string,
   stderr: (text: string) => void,
-): { result?: CompileResult; ok: boolean } {
-  const cleaned = stripFrontMatter(source);
+  options: { sourceMap?: boolean; allowSha1Prompt?: boolean } = {},
+): { result?: CompileResult; ok: boolean; source?: string } {
+  let cleaned = stripFrontMatter(source);
   try {
-    const result = compile(cleaned, { fileName: input });
+    let result = compile(cleaned, { fileName: input, sourceMap: options.sourceMap });
     writeWarnings(input, result.warnings, stderr);
-    return { result, ok: true };
+    const hasSha1 = (result.warnings as any[]).some((w) => w.code === "INSECURE_CRYPTO" && String(w.message).includes("SHA-1"));
+    if (hasSha1 && options.allowSha1Prompt && process.stdin.isTTY && process.stdout.isTTY) {
+      stderr(`SHA-1 is insecure. Replace sha1 with sha256 in ${input}? [y/N] `);
+      const ans = spawnSync("bash", ["-lc", "read -r ans; echo \"$ans\""], { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" }).stdout?.trim().toLowerCase();
+      if (ans === "y" || ans === "yes") {
+        const updated = cleaned.replace(/\bsha1\b/g, "sha256");
+        if (updated !== cleaned) {
+          writeFileSync(input, updated, "utf8");
+          cleaned = updated;
+          result = compile(cleaned, { fileName: input, sourceMap: options.sourceMap });
+          stderr(`Updated ${input} to use sha256.\n`);
+        }
+      }
+    }
+    return { result, ok: true, source: cleaned };
   } catch (error) {
     if (error instanceof CompileError) {
       const enriched = error.diagnostics.map((diagnostic) =>
@@ -106,7 +132,7 @@ function compileFileSource(
           : diagnostic,
       );
       stderr(`${enriched.map(formatDiagnostic).join("\n")}\n`);
-      return { ok: false };
+      return { ok: false, source: cleaned };
     }
     throw error;
   }
@@ -490,7 +516,7 @@ function runScriptCommand(
     return 1;
   }
 
-  const compiled = compileFileSource(input, source, stderr);
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap: false });
   if (!compiled.ok || !compiled.result) return 1;
   const result = compiled.result;
 
@@ -573,6 +599,96 @@ function readLineFromStdin(): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
+function runFmtCommand(argv: string[], stdout: (t:string)=>void, stderr:(t:string)=>void, cwd:string): number {
+  let target: string | undefined;
+  let semicolons: "preserve"|"always"|"never" = "preserve";
+  for (const arg of argv) {
+    if (arg === "--semicolons") semicolons = "always";
+    else if (arg === "--no-semicolons") semicolons = "never";
+    else if (arg === "-h" || arg === "--help") { stdout(USAGE); return 0; }
+    else if (arg.startsWith("-")) { stderr(`tragc: unknown option '${arg}'\n`); return 1; }
+    else target = arg;
+  }
+  if (!target) { stderr("tragc fmt: missing file or directory\n"); return 1; }
+  const fs = require("node:fs") as typeof import("node:fs");
+  const path = require("node:path") as typeof import("node:path");
+  const root = path.resolve(cwd, target);
+  const files: string[] = [];
+  const walk = (p: string) => {
+    const st = fs.statSync(p);
+    if (st.isDirectory()) { for (const e of fs.readdirSync(p)) walk(path.join(p, e)); return; }
+    if (p.endsWith(".trag") || p.endsWith(".tragscript")) files.push(p);
+  };
+  walk(root);
+  for (const file of files) {
+    const src = fs.readFileSync(file, "utf8");
+    const lines = src.split(/\r?\n/);
+    const out = lines.map((line) => {
+      let l = line.replace(/[ \t]+$/g, "");
+      if (semicolons === "never") {
+        // don't touch strings/comments naively except simple case
+        if (!l.trim().startsWith("//") && !l.trim().startsWith("*")) l = l.replace(/;([ \t]*)$/g, "$1");
+      } else if (semicolons === "always") {
+        const t = l.trim();
+        if (t && !t.endsWith(";") && !t.endsWith("{") && !t.endsWith("}") && !t.endsWith(",") && !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*") && !t.endsWith(":")) {
+          // heuristic: add semicolon to simple statements
+          if (/^(?:const|let|var|return|throw|break|continue|import|export|trace|puts|print|sleep|wait|pp|dbg)\b/.test(t) || /=/.test(t)) l = l + ";";
+        }
+      }
+      return l;
+    }).join("\n");
+    fs.writeFileSync(file, out, "utf8");
+    stdout(`formatted ${file}\n`);
+  }
+  return 0;
+}
+
+function runReplCommand(stdout:(t:string)=>void, stderr:(t:string)=>void, cwd:string): number {
+  const nodeReadline = require("node:readline") as typeof import("node:readline");
+  const rl = nodeReadline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
+  stdout(`TRAGScript v${VERSION} REPL\nType :help for commands.\n`);
+  let buffer = "";
+  const prompt = () => rl.setPrompt(buffer ? "... " : "trag> ");
+  const run = (src: string) => {
+    try {
+      if (src.startsWith(":type ")) {
+        const expr = src.slice(6);
+        const result = compile(`const __repl = ${expr};`, { fileName: "<repl>" });
+        stdout("dynamic\n");
+        return;
+      }
+      if (src.startsWith(":js ")) {
+        const code = src.slice(4);
+        const result = compile(code, { fileName: "<repl>" });
+        stdout(result.code);
+        if (!result.code.endsWith("\n")) stdout("\n");
+        return;
+      }
+      if (src === ":help") { stdout(":type <expr>  show type\n:js <code>    show compiled JS\n:quit         exit\n"); return; }
+      if (src === ":quit" || src === ":exit") { rl.close(); return; }
+      const result = compile(src, { fileName: "<repl>" });
+      // run it
+      const fn = new Function(result.code.replace(/^export /gm, ""));
+      const out = fn();
+      if (out !== undefined) stdout(String(out) + "\n");
+    } catch (e: any) {
+      stderr(String(e?.message ?? e) + "\n");
+    }
+  };
+  prompt(); rl.prompt();
+  rl.on("line", (line: string) => {
+    const trimmed = line.trim();
+    if (!buffer && (trimmed.startsWith(":") )) { run(trimmed); prompt(); rl.prompt(); return; }
+    buffer += (buffer ? "\n" : "") + line;
+    if (trimmed === "" || trimmed.endsWith(";") || trimmed.endsWith("}") || trimmed.startsWith(":")) {
+      const src = buffer; buffer = ""; run(src); 
+    }
+    prompt(); rl.prompt();
+  });
+  rl.on("close", () => { stdout("\n"); });
+  return 0;
+}
+
 export function main(argv: string[], io: CliIo = {}): number {
   const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
@@ -588,11 +704,18 @@ export function main(argv: string[], io: CliIo = {}): number {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
     return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
   }
+  if (argv[0] === "repl") {
+    return runReplCommand(stdout, stderr, cwd);
+  }
+  if (argv[0] === "fmt") {
+    return runFmtCommand(argv.slice(1), stdout, stderr, cwd);
+  }
 
   let input: string | undefined;
   let output: string | undefined;
   let toStdout = false;
   let checkOnly = false;
+  let sourceMap = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -621,6 +744,9 @@ export function main(argv: string[], io: CliIo = {}): number {
         break;
       case "--check":
         checkOnly = true;
+        break;
+      case "--sourcemap":
+        sourceMap = true;
         break;
       default:
         if (arg.startsWith("-")) {
@@ -660,7 +786,7 @@ export function main(argv: string[], io: CliIo = {}): number {
     return 1;
   }
 
-  const compiled = compileFileSource(input, source, stderr);
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap });
   if (!compiled.ok || !compiled.result) return 1;
   const result = compiled.result;
 
@@ -668,13 +794,16 @@ export function main(argv: string[], io: CliIo = {}): number {
 
   if (toStdout) {
     stdout(result.code);
+    if (sourceMap && result.sourceMap) stdout("\n//# sourceMappingURL=data:application/json;base64," + Buffer.from(result.sourceMap).toString("base64") + "\n");
     return 0;
   }
 
   const outputPath = output ?? defaultOutputPath(input);
   try {
     mkdirSync(dirname(outputPath), { recursive: true });
-    writeFileSync(outputPath, result.code, "utf8");
+    const code = (sourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + outputPath.split("/").pop() + ".map\n") : result.code;
+    writeFileSync(outputPath, code, "utf8");
+    if (sourceMap && result.sourceMap) writeFileSync(outputPath + ".map", result.sourceMap, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}\n`);

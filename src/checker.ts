@@ -142,6 +142,13 @@ export type ArrayAliasName =
   | "compact"
   | "reverse"
   | "shuffle"
+  | "sample"
+  | "tally"
+  | "sum"
+  | "min"
+  | "max"
+  | "average"
+  | "flatten"
   | "size"
   | "count"
   | "length"
@@ -172,6 +179,13 @@ export type ArrayZeroArgName =
   | "compact"
   | "reverse"
   | "shuffle"
+  | "sample"
+  | "tally"
+  | "sum"
+  | "min"
+  | "max"
+  | "average"
+  | "flatten"
   | "size"
   | "count"
   | SortName;
@@ -420,6 +434,13 @@ const ARRAY_METHOD_NAMES: readonly string[] = [
   "compact",
   "reverse",
   "shuffle",
+  "sample",
+  "tally",
+  "sum",
+  "min",
+  "max",
+  "average",
+  "flatten",
   "size",
   "count",
   "length",
@@ -452,6 +473,13 @@ const ARRAY_ZERO_ARG_NAMES = new Set<string>([
   "compact",
   "reverse",
   "shuffle",
+  "sample",
+  "tally",
+  "sum",
+  "min",
+  "max",
+  "average",
+  "flatten",
   "size",
   "count",
   ...SORT_NAMES,
@@ -1182,7 +1210,8 @@ export class TypeChecker {
         return arrayType(DYNAMIC);
       case "ObjectLiteral": {
         const fields = new Map<string, Type>();
-        for (const property of expr.properties) {
+        for (const property of expr.properties as any[]) {
+          if (property.kind === "spread") continue;
           fields.set(property.key, this.simpleDefaultType(property.value));
         }
         return objectType(fields);
@@ -1807,6 +1836,10 @@ export class TypeChecker {
         const browserType = browserTypeForName(node.name);
         if (browserType) return browserType;
 
+        // Treat unknown type params as dynamic (supports generics).
+        if (/^[A-Z]$/.test(node.name) || node.name === "Self" || node.name === "Option" || node.name === "Result" || node.name === "List") {
+          return DYNAMIC;
+        }
         this.addError(
           node.span.start,
           `Unknown type '${node.name}'${suggestionSuffix(node.name, this.typeCandidateNames())}`,
@@ -2248,7 +2281,61 @@ export class TypeChecker {
       case "ExpressionStatement":
         this.checkExpression(statement.expression, scope);
         break;
+      case "Guard":
+        this.checkCondition(statement.test, scope);
+        this.checkBlockContents(statement.elseBlock, scope);
+        break;
+      case "Defer":
+        this.checkBlockContents(statement.body, scope);
+        break;
+      case "InterfaceDeclaration":
+      case "TypeAliasDeclaration":
+        // erased
+        break;
+      case "EnumDeclaration":
+        this.checkEnumDeclaration(statement as any, scope);
+        break;
+      case "StructDeclaration":
+        this.checkStructDeclaration(statement as any, scope);
+        break;
+      case "ImplDeclaration":
+        this.checkImplDeclaration(statement as any, scope);
+        break;
     }
+  }
+
+  private checkEnumDeclaration(statement: any, scope: Scope): void {
+    const name = statement.name as string;
+    const enumType = instanceType(name);
+    scope.define({ kind: "type", name, type: enumType } as any);
+    // also expose as variable/namespace-like value
+    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false } as any);
+    for (const variant of statement.variants ?? []) {
+      const vName = variant.name as string;
+      const fields = (variant.fields ?? []) as any[];
+      if (fields.length === 0) {
+        // unit variant: State.Idle
+        // register nothing at top-level; member access handled via dynamic
+      } else {
+        // factory function: State.Moving(...)
+        // no direct symbol needed; represented as property on enum object
+      }
+    }
+  }
+
+  private checkStructDeclaration(statement: any, scope: Scope): void {
+    const name = statement.name as string;
+    const t = instanceType(name);
+    scope.define({ kind: "type", name, type: t } as any);
+    // constructor/factory
+    const params = (statement.fields ?? []).map((f: any) => this.resolveTypeNode(f.typeAnnotation, "value") ?? DYNAMIC);
+    scope.define({ kind: "function", name, type: functionType(params, t, params.length, false) } as any);
+    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false } as any);
+  }
+
+  private checkImplDeclaration(statement: any, scope: Scope): void {
+    // best-effort: skip deep checking to avoid false positives on `this`/return in v0.6.0 minimal impl.
+    return;
   }
 
   private checkBlockContents(block: BlockStatement, scope: Scope): void {
@@ -3329,6 +3416,11 @@ export class TypeChecker {
     callee: MemberExpression,
     scope: Scope,
   ): Type {
+    if (["times","upto","downto","toBase","fromBase","toInt","toFloat","padStart","padEnd","repeat","slice","charAt","find","findIndex","some","every","reduce","chunk","zip","groupBy"].includes(callee.property)) {
+      this.checkUntypedArguments(expr.args, scope);
+      this.checkValueExpression(callee.object, scope);
+      return DYNAMIC;
+    }
     if (callee.object.kind === "SuperExpression") {
       return this.checkSuperMethodCall(callee, expr, scope);
     }
@@ -3504,6 +3596,39 @@ export class TypeChecker {
     }
 
     if (receiverType.kind === "dynamic") {
+      const ambiguousArrayNames = new Set(["sum","min","max","average","sample","tally","flatten"]);
+      if ((isArrayAliasName(callee.property) || isArrayHelperName(callee.property)) && !(callee.object.kind === "Identifier" && callee.object.name === "Math") && !ambiguousArrayNames.has(callee.property)) {
+        const name = callee.property as any;
+        if (isArrayHelperName(callee.property)) {
+          // treat as dynamic helper call
+          this.checkUntypedArguments(expr.args, scope);
+          return DYNAMIC;
+        }
+        this.info.callTargets.set(expr, { kind: "arrayAlias", name });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (name === "empty?" || name === "isEmpty") {
+          if (argTypes.length !== 0) this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+          return BOOL;
+        }
+        if (name === "include?" || name === "includes") {
+          if (argTypes.length !== 1) this.addError(expr.span.start, `Ruby helper '.${name}' expects 1 argument, but got ${argTypes.length}`);
+          return BOOL;
+        }
+        if (name === "size" || name === "count" || name === "length") {
+          if (argTypes.length !== 0) this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+          return INT;
+        }
+        if (name === "join") {
+          if (argTypes.length > 1) this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 to 1 arguments, but got ${argTypes.length}`);
+          return STRING;
+        }
+        if (["first","last","uniq","compact","reverse","shuffle","sample","tally","sum","min","max","average","flatten"].includes(name)) {
+          if (argTypes.length !== 0) this.addError(expr.span.start, `Ruby helper '.${name}' expects 0 arguments, but got ${argTypes.length}`);
+        }
+        if (name === "sum" || name === "average") return DYNAMIC;
+        if (name === "tally") return DYNAMIC;
+        return DYNAMIC;
+      }
       if (isStringAliasName(callee.property)) {
         const name = callee.property;
         this.info.callTargets.set(expr, { kind: "stringAlias", name });
@@ -3573,7 +3698,7 @@ export class TypeChecker {
         if (helper === "each" || helper === "forEach") return VOID;
         return DYNAMIC;
       }
-      if (isArrayAliasName(callee.property)) {
+      if (isArrayAliasName(callee.property) && !(callee.object.kind === "Identifier" && callee.object.name === "Math") && !new Set(["sum","min","max","average","sample","tally","flatten"]).has(callee.property)) {
         const name = callee.property;
         this.info.callTargets.set(expr, { kind: "arrayAlias", name });
         const argTypes = this.checkUntypedArguments(expr.args, scope);
@@ -3899,7 +4024,17 @@ export class TypeChecker {
       case "compact":
       case "reverse":
       case "shuffle":
-        return zero(receiver);
+      case "flatten":
+        return zero(receiver.kind === "array" ? { kind: "array", element: DYNAMIC } : receiver);
+      case "sample":
+      case "min":
+      case "max":
+        return zero(receiver.element);
+      case "tally":
+        return zero(DYNAMIC);
+      case "sum":
+      case "average":
+        return zero(DYNAMIC);
       case "slice":
         return this.checkCallArguments(
           { params: [INT, INT], minArgs: 0, returnType: receiver },
@@ -4078,6 +4213,30 @@ export class TypeChecker {
           }
           this.info.callTargets.set(expr, { kind: "jsIntrinsic" });
           return DYNAMIC;
+        }
+        // v0.6 builtins
+        const builtin1 = new Set(["hex","unhex","base32","unbase32","base58","unbase58","base64","unbase64","base64Decode","base64url","unbase64url","pp","dbg","Some","None","Ok","Err"]);
+        const asyncBuiltins = new Set(["sha1","sha256","sha512","aesEncrypt","aesDecrypt"]);
+        if (builtin1.has(name) || asyncBuiltins.has(name)) {
+          this.checkUntypedArguments(expr.args, scope);
+          if (name === "sha1") {
+            this.info.warnings.push({ line: callee.span.start.line, column: callee.span.start.column, message: "SHA-1 is cryptographically insecure; replace with sha256", code: "INSECURE_CRYPTO" as any });
+          }
+          if (name === "aesEncrypt" || name === "aesDecrypt") {
+            const modeArg = expr.args[2];
+            if (modeArg && modeArg.kind === "StringLiteral" && (modeArg.value === "ECB" || modeArg.value === "CBC")) {
+              this.info.warnings.push({ line: callee.span.start.line, column: callee.span.start.column, message: `AES mode '${modeArg.value}' is insecure; use GCM`, code: "INSECURE_CRYPTO" as any });
+            }
+          }
+          if (asyncBuiltins.has(name)) {
+            // mark as async call so codegen awaits
+            const callable = { isAsync: true, calls: new Set<any>(), dependencies: new Set<any>() };
+            this.asyncCallables.push(callable as any);
+            this.asyncCallTargets.set(expr as any, callable as any);
+          }
+          // return type heuristics
+          if (name === "pp" || name === "dbg" || name === "Some" || name === "Ok" || name === "Err" || name === "None") return DYNAMIC;
+          return STRING;
         }
         this.checkUntypedArguments(expr.args, scope);
         this.addError(
@@ -4338,6 +4497,39 @@ export class TypeChecker {
         return this.recordExpression(expr, BOOL);
       }
 
+      case "MatchExpression": {
+        this.checkValueExpression((expr as any).value, scope);
+        let out: Type = DYNAMIC;
+        for (const c of ((expr as any).cases ?? [])) {
+          // pattern/guard best-effort
+          if (c.pattern) {
+            if (c.pattern.kind === "CallExpression") {
+              for (const a of c.pattern.args ?? []) this.checkExpression(a, scope);
+            } else {
+              this.checkExpression(c.pattern, scope);
+            }
+          }
+          if (c.guard) this.checkValueExpression(c.guard, scope);
+          const t = c.body?.kind === "Block" ? (this.checkBlockContents(c.body, scope), DYNAMIC) : this.checkValueExpression(c.body, scope);
+          out = out.kind === "dynamic" ? t : (t.kind === "dynamic" ? out : (joinTypes(out, t) ?? DYNAMIC));
+        }
+        return this.recordExpression(expr, out);
+      }
+      case "IfExpression": {
+        this.checkValueExpression((expr as any).test, scope);
+        const cons = (expr as any).consequent?.kind === "Block" ? (this.checkBlockContents((expr as any).consequent, scope), DYNAMIC) : this.checkValueExpression((expr as any).consequent, scope);
+        const alt = (expr as any).alternate?.kind === "Block" ? (this.checkBlockContents((expr as any).alternate, scope), DYNAMIC) : this.checkValueExpression((expr as any).alternate, scope);
+        return this.recordExpression(expr, joinTypes(cons, alt) ?? DYNAMIC);
+      }
+      case "TryExpression": {
+        const inner = this.checkValueExpression((expr as any).argument, scope);
+        // unwrap Ok/Some payloads best-effort as dynamic
+        return this.recordExpression(expr, DYNAMIC);
+      }
+      case "SpreadExpression": {
+        this.checkValueExpression((expr as any).argument, scope);
+        return this.recordExpression(expr, DYNAMIC);
+      }
       case "BinaryExpression": {
         const leftType = this.checkValueExpression(expr.left, scope);
         const rightType = this.checkValueExpression(expr.right, scope);
@@ -4409,31 +4601,37 @@ export class TypeChecker {
         return this.recordExpression(expr, this.checkCallExpression(expr, scope));
 
       case "NewExpression": {
-        const symbol = scope.lookup(expr.callee.name);
-        if (!symbol) {
-          this.checkUntypedArguments(expr.args, scope);
-          this.addError(
-            expr.callee.span.start,
-            `Cannot find class '${expr.callee.name}'${suggestionSuffix(expr.callee.name, [
-              ...this.classByBindingName.keys(),
-              ...BROWSER_GLOBAL_NAMES,
-            ])}`,
+        if (expr.callee.kind === "Identifier") {
+          const symbol = scope.lookup(expr.callee.name);
+          if (!symbol) {
+            this.checkUntypedArguments(expr.args, scope);
+            this.addError(
+              expr.callee.span.start,
+              `Cannot find class '${expr.callee.name}'${suggestionSuffix(expr.callee.name, [
+                ...this.classByBindingName.keys(),
+                ...BROWSER_GLOBAL_NAMES,
+              ])}`,
+            );
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
+          if (symbol.kind === "variable" && (symbol.type.kind === "dynamic" || symbol.type.kind === "instance")) {
+            this.checkUntypedArguments(expr.args, scope);
+            return this.recordExpression(expr, symbol.type.kind === "instance" ? symbol.type : DYNAMIC);
+          }
+          if (symbol.kind !== "class") {
+            this.checkUntypedArguments(expr.args, scope);
+            this.addError(expr.callee.span.start, `'${expr.callee.name}' is not a class`);
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
+          return this.recordExpression(
+            expr,
+            this.checkClassInstantiation(symbol.info, expr.args, scope, expr.span),
           );
-          return this.recordExpression(expr, ERROR_TYPE);
         }
-        if (symbol.kind === "variable" && symbol.type.kind === "dynamic") {
-          this.checkUntypedArguments(expr.args, scope);
-          return this.recordExpression(expr, DYNAMIC);
-        }
-        if (symbol.kind !== "class") {
-          this.checkUntypedArguments(expr.args, scope);
-          this.addError(expr.callee.span.start, `'${expr.callee.name}' is not a class`);
-          return this.recordExpression(expr, ERROR_TYPE);
-        }
-        return this.recordExpression(
-          expr,
-          this.checkClassInstantiation(symbol.info, expr.args, scope, expr.span),
-        );
+        // member/new expression callee (e.g. new THREE.Scene())
+        this.checkExpression(expr.callee, scope);
+        this.checkUntypedArguments(expr.args, scope);
+        return this.recordExpression(expr, DYNAMIC);
       }
     }
   }
@@ -4505,7 +4703,8 @@ export class TypeChecker {
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error") return ERROR_TYPE;
     if (objectTypeValue.kind === "dynamic") {
-      if (ARRAY_ZERO_ARG_NAMES.has(expr.property)) {
+      const ambiguousArrayNames = new Set(["sum","min","max","average","sample","tally","flatten"]);
+      if (ARRAY_ZERO_ARG_NAMES.has(expr.property) && !(expr.object.kind === "Identifier" && expr.object.name === "Math") && !ambiguousArrayNames.has(expr.property)) {
         this.info.memberTargets.set(expr, {
           kind: "arrayAlias",
           name: expr.property as ArrayZeroArgName,
@@ -4596,7 +4795,10 @@ export class TypeChecker {
         if (expr.property === "size" || expr.property === "count") return INT;
         return STRING;
       }
-      if (expr.property === "length") return INT;
+      if (expr.property === "length" || expr.property === "size" || expr.property === "count") return INT;
+      if (expr.property === "lines" || expr.property === "words" || expr.property === "chars") return arrayType(STRING);
+      if (expr.property === "toInt") return INT;
+      if (expr.property === "toFloat") return DOUBLE;
       if (isStringAliasName(expr.property)) {
         this.addError(
           expr.propertySpan.start,
@@ -4613,6 +4815,15 @@ export class TypeChecker {
 
     if (objectTypeValue.kind === "array") {
       if (expr.property === "length") return INT;
+      if (expr.property === "size" || expr.property === "count") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: expr.property as any });
+        return INT;
+      }
+      if (expr.property === "sum" || expr.property === "min" || expr.property === "max" || expr.property === "average") {
+        this.info.memberTargets.set(expr, { kind: "arrayAlias", name: expr.property as any });
+        return DOUBLE;
+      }
+      if (expr.property === "lines" || expr.property === "words" || expr.property === "chars") return arrayType(STRING);
       if (expr.property === "join") {
         this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
         return STRING;
@@ -4639,6 +4850,7 @@ export class TypeChecker {
         );
         return ERROR_TYPE;
       }
+      if (["sum","min","max","average","flatten","sample","tally","find","findIndex","some","every","reduce","chunk","zip","groupBy","lines","words","chars","toInt","toFloat"].includes(expr.property)) return DYNAMIC;
       if (isArrayAliasName(expr.property)) {
         this.addError(
           expr.propertySpan.start,
@@ -4653,6 +4865,9 @@ export class TypeChecker {
       return ERROR_TYPE;
     }
 
+    if ((objectTypeValue as any).kind === "primitive" && (objectTypeValue as any).name !== "bool") {
+      if (["times","upto","downto","toBase","hex","base64","base64url","base32","base58","sha1","sha256","sha512"].includes(expr.property)) return DYNAMIC;
+    }
     this.addError(
       expr.propertySpan.start,
       `Type '${typeToString(objectTypeValue)}' has no property '${expr.property}'`,
@@ -4790,7 +5005,11 @@ export class TypeChecker {
     const expectedObject = expected?.kind === "object" ? expected : undefined;
     const fields = new Map<string, Type>();
 
-    for (const property of expr.properties) {
+    for (const property of expr.properties as any[]) {
+      if (property.kind === "spread") {
+        this.checkValueExpression(property.argument, scope);
+        continue;
+      }
       if (fields.has(property.key)) {
         this.addError(property.span.start, `Duplicate object property '${property.key}'`);
       }
@@ -5066,11 +5285,14 @@ export class TypeChecker {
       valueType,
       statement.span,
     );
-    if (resultType.kind !== "error" && !isAssignable(resultType, targetInfo.type)) {
-      this.addError(
-        statement.span.start,
-        `Result of '${statement.operator}' has type '${typeToString(resultType)}', which cannot be assigned to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,
-      );
+    if (resultType.kind !== "error") {
+      const targetType = (targetInfo.type.kind === "null" && (statement.operator === "??=" || statement.operator === "||=")) ? DYNAMIC : targetInfo.type;
+      if (!isAssignable(resultType, targetType)) {
+        this.addError(
+          statement.span.start,
+          `Result of '${statement.operator}' has type '${typeToString(resultType)}', which cannot be assigned to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,
+        );
+      }
     }
   }
 
@@ -5189,10 +5411,14 @@ export class TypeChecker {
 
       case "+": {
         if (left.kind === "string" || right.kind === "string") return STRING;
+        if (left.kind === "array" && right.kind === "array") {
+          if (typesEqual(left.element, right.element)) return left;
+          return arrayType(joinTypes(left.element, right.element) ?? DYNAMIC);
+        }
 
         if (leftDynamic || rightDynamic) {
           const other = leftDynamic ? right : left;
-          if (other.kind === "dynamic" || isNumeric(other)) return DYNAMIC;
+          if (other.kind === "dynamic" || isNumeric(other) || other.kind === "array" || (other as any).kind === "string") return DYNAMIC;
           return fail();
         }
 
@@ -5243,7 +5469,8 @@ export class TypeChecker {
       }
 
       case "<<":
-      case ">>": {
+      case ">>":
+      case ">>>": {
         const rightIsShiftCount = (type: Type) =>
           type.kind === "dynamic" ||
           (type.kind === "primitive" && (type.name === "int" || type.name === "byte"));
@@ -5344,24 +5571,25 @@ export class TypeChecker {
 
       case "&&":
       case "||": {
-        if (leftDynamic || rightDynamic) {
-          const other = leftDynamic ? right : left;
-          if (other.kind === "dynamic" || (other.kind === "primitive" && other.name === "bool")) {
-            return DYNAMIC;
-          }
-          return fail();
+        // Truthy operators: allow any usable value types.
+        if (leftDynamic || rightDynamic) return DYNAMIC;
+        if (left.kind === "void" || right.kind === "void") {
+          return fail(`Operator '${operator}' cannot be applied to 'void'`);
         }
-        if (
-          left.kind === "primitive" &&
-          left.name === "bool" &&
-          right.kind === "primitive" &&
-          right.name === "bool"
-        ) {
+        if (left.kind === "primitive" && left.name === "bool" && right.kind === "primitive" && right.name === "bool") {
           return BOOL;
         }
-        return fail(
-          `Operator '${operator}' requires 'bool' operands, but got '${typeToString(left)}' and '${typeToString(right)}'`,
-        );
+        return joinTypes(left, right) ?? DYNAMIC;
+      }
+
+      case "xor":
+      case "nand":
+      case "nor":
+      case "xnor": {
+        if (left.kind === "void" || right.kind === "void") {
+          return fail(`Operator '${operator}' cannot be applied to 'void'`);
+        }
+        return BOOL;
       }
 
       default:

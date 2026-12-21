@@ -1,6 +1,6 @@
 {
   "name": "tragscript-language",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "displayName": "TRAGScript",
   "description": "TextMate syntax highlighting and language configuration for TRAGScript (.trag, .tragscript).",
   "icon": "./icon.png",

@@ -1,6 +1,6 @@
 {
   "name": "tragscript",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "TRAGScript compiler for The Rubbers and Giants (ontrag.fyi)",
   "license": "MIT",
   "type": "module",

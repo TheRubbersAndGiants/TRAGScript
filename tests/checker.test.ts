@@ -157,9 +157,9 @@ describe("type checker", () => {
     expect(messages('const a = "x" - 1')[0]).toContain(
       "Operator '-' cannot be applied to types 'String' and 'int'",
     );
-    expect(messages("const a = 1 && 2")[0]).toContain(
-      "Operator '&&' requires 'bool' operands",
-    );
+    // v0.6.0: truthy and/or are supported.
+    expect(() => initType("const a = 1 && 2")).not.toThrow();
+    expect(() => initType("const a = 0 || 2")).not.toThrow();
     expect(messages("const a = 1 << true")[0]).toContain("Right operand of '<<'");
     expect(typeToString(initType("const a = 1 == 2.5"))).toBe("bool");
     expect(messages("const a = 1 === 2.5")[0]).toContain(
