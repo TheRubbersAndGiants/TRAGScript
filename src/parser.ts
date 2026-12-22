@@ -17,6 +17,12 @@ import type {
   SpreadExpression,
   TryExpression,
   AmbientDeclaration,
+  AmbientFunctionDeclaration,
+  AmbientClassDeclaration,
+  AmbientClassMember,
+  AmbientMethodSignature,
+  AmbientConstructorSignature,
+  AmbientClassField,
   ArrayBindingPattern,
   ArrayTypeNode,
   AssignmentOperator,
@@ -391,14 +397,20 @@ export class Parser {
     if (token.kind === "identifier" && token.lexeme === "impl") return this.parseImplDeclaration();
     if (token.kind === "identifier" && token.lexeme === "guard") return this.parseGuardStatement();
     if (token.kind === "identifier" && token.lexeme === "defer") return this.parseDeferStatement();
-    if (
-      token.kind === "identifier" &&
-      token.lexeme === "declare" &&
-      (this.peek().kind === "var" ||
-        this.peek().kind === "let" ||
-        this.peek().kind === "const")
-    ) {
-      return this.parseAmbientDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "declare") {
+      const next = this.peek();
+      if (next.kind === "var" || next.kind === "let" || next.kind === "const") {
+        return this.parseAmbientDeclaration();
+      }
+      if (this.isFunctionKeyword(next)) {
+        return this.parseAmbientFunctionDeclaration();
+      }
+      if (next.kind === "class") {
+        return this.parseAmbientClassDeclaration();
+      }
+      if (next.kind === "interface") {
+        return this.parseAmbientInterfaceDeclaration();
+      }
     }
 
     if (token.kind === "import") {
@@ -1036,7 +1048,7 @@ export class Parser {
     const declareToken = this.expectWord("declare");
     const keyword = this.current();
     if (keyword.kind !== "var" && keyword.kind !== "let" && keyword.kind !== "const") {
-      this.fail(keyword, "Expected 'var', 'let', or 'const' after 'declare'");
+      this.fail(keyword, "Expected 'var', 'let', 'const', 'function', 'class', or 'interface' after 'declare'");
     }
     this.advance();
     const declarationKind: DeclarationKind = keyword.kind === "var" ? "var" : "const";
@@ -1068,6 +1080,106 @@ export class Parser {
       bindings,
       span: { start: declareToken.span.start, end: this.previous().span.end },
     };
+  }
+
+  private parseAmbientFunctionDeclaration(): AmbientFunctionDeclaration {
+    const declareToken = this.expectWord("declare");
+    if (!this.isFunctionKeyword(this.current())) {
+      this.fail(this.current(), "Expected 'function' after 'declare'");
+    }
+    this.advance();
+    const nameInfo = this.parseNameWithQuestion();
+    this.parseTypeParams();
+    const params = this.parseParameterList(false);
+    let returnType: TypeNode | undefined;
+    if (this.match(":")) returnType = this.parseType();
+    this.consumeStatementTerminator();
+    return {
+      kind: "AmbientFunctionDeclaration",
+      name: nameInfo.name,
+      params,
+      returnType,
+      span: { start: declareToken.span.start, end: this.previous().span.end },
+    };
+  }
+
+  private parseAmbientClassDeclaration(): AmbientClassDeclaration {
+    const declareToken = this.expectWord("declare");
+    this.expect("class", "Expected 'class' after 'declare'");
+    const nameToken = this.expect("identifier", "Expected ambient class name");
+    const typeParams = this.parseTypeParams();
+    let superClass: string | undefined;
+    let superClassSpan: SourceSpan | undefined;
+    if (this.match("extends")) {
+      const superToken = this.expect("identifier", "Expected superclass name after 'extends'");
+      superClass = superToken.lexeme;
+      superClassSpan = superToken.span;
+    }
+    const closeKind = this.parseBodyOpen("after ambient class name");
+    const members: AmbientClassMember[] = [];
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
+      if (this.match(";")) continue;
+      let isStatic = false;
+      if (this.check("static")) { this.advance(); isStatic = true; }
+      const token = this.current();
+      if ((token.kind === "identifier" && token.lexeme === "constructor") || (this.isNameToken(token) && token.lexeme === nameToken.lexeme && this.peek().kind === "(")) {
+        const startTok = this.advance();
+        const params = this.parseParameterList(false);
+        this.match(";");
+        this.consumeStatementTerminator();
+        members.push({ kind: "AmbientConstructorSignature", params, span: { start: startTok.span.start, end: this.previous().span.end } });
+        continue;
+      }
+      if (this.isFunctionKeyword(token) || (this.isNameToken(token) && (this.peek().kind === "(" || this.peek().kind === "?" || this.peek().kind === "<"))) {
+        if (this.isFunctionKeyword(token)) this.advance();
+        const mName = this.parseNameWithQuestion().name;
+        this.parseTypeParams();
+        const params = this.parseParameterList(false);
+        let returnType: TypeNode | undefined;
+        if (this.match(":")) returnType = this.parseType();
+        this.match(";");
+        this.consumeStatementTerminator();
+        members.push({ kind: "AmbientMethodSignature", name: mName, params, returnType, static: isStatic, span: { start: token.span.start, end: this.previous().span.end } });
+        continue;
+      }
+      // field
+      if (token.kind === "var" || token.kind === "let" || token.kind === "const" || this.isNameToken(token)) {
+        let fieldStart = token;
+        if (token.kind === "var" || token.kind === "let" || token.kind === "const") {
+          fieldStart = this.advance();
+        } else {
+          fieldStart = this.advance();
+        }
+        // fieldStart is the name token if we advanced over keyword or name
+        const nameTok = (token.kind === "var" || token.kind === "let" || token.kind === "const")
+          ? this.expectAliasableName("Expected ambient field name")
+          : fieldStart;
+        let typeAnnotation: TypeNode | undefined;
+        if (this.match(":")) typeAnnotation = this.parseType();
+        this.match(";");
+        this.consumeStatementTerminator();
+        members.push({ kind: "AmbientClassField", name: nameTok.lexeme, typeAnnotation, static: isStatic, span: { start: token.span.start, end: this.previous().span.end } });
+        continue;
+      }
+      this.fail(token, `Unexpected token in ambient class body: ${describeToken(token)}`);
+    }
+    const end = this.expectBodyClose(closeKind, "ambient class");
+    return {
+      kind: "AmbientClassDeclaration",
+      name: nameToken.lexeme,
+      superClass,
+      superClassSpan,
+      typeParams,
+      members,
+      span: { start: declareToken.span.start, end: end.span.end },
+    };
+  }
+
+  private parseAmbientInterfaceDeclaration(): InterfaceDeclaration {
+    const declareToken = this.expectWord("declare");
+    const decl = this.parseInterfaceDeclaration(false);
+    decl.span = { start: declareToken.span.start, end: decl.span.end };
+    return decl;
   }
 
   // -------------------------------------------------------------------------

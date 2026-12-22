@@ -168590,9 +168590,10 @@ class TypeChecker {
   constructor(file = "<input>") {
     this.file = file;
   }
-  check(program, imports = new Map) {
+  check(program, imports = new Map, ambientPrelude = []) {
     this.programBody = program.body;
     this.globalScope = new Scope(createBuiltinScope());
+    this.prepareTopLevelAmbients(ambientPrelude, this.globalScope);
     this.prepareImports(program.body, imports, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
@@ -168601,7 +168602,7 @@ class TypeChecker {
         this.checkTopLevelClassStatement(statement, this.globalScope);
       } else if (statement.kind === "ImportDeclaration") {
         continue;
-      } else if (statement.kind === "AmbientDeclaration" && this.handledTopLevelAmbients.has(statement)) {
+      } else if ((statement.kind === "AmbientDeclaration" || statement.kind === "AmbientFunctionDeclaration" || statement.kind === "AmbientClassDeclaration") && this.handledTopLevelAmbients.has(statement)) {
         continue;
       } else {
         this.checkStatement(statement, this.globalScope);
@@ -168772,10 +168773,16 @@ class TypeChecker {
   }
   prepareTopLevelAmbients(body, globalScope) {
     for (const statement of body) {
-      if (statement.kind !== "AmbientDeclaration")
+      if (statement.kind !== "AmbientDeclaration" && statement.kind !== "AmbientFunctionDeclaration" && statement.kind !== "AmbientClassDeclaration")
         continue;
       this.handledTopLevelAmbients.add(statement);
-      this.checkAmbientDeclaration(statement, globalScope);
+      if (statement.kind === "AmbientDeclaration") {
+        this.checkAmbientDeclaration(statement, globalScope);
+      } else if (statement.kind === "AmbientFunctionDeclaration") {
+        this.checkAmbientFunctionDeclaration(statement, globalScope);
+      } else {
+        this.checkAmbientClassDeclaration(statement, globalScope);
+      }
     }
   }
   checkAmbientDeclaration(statement, scope) {
@@ -168796,6 +168803,93 @@ class TypeChecker {
         mutable: statement.declarationKind === "var",
         immutableReason: statement.declarationKind === "const" ? "const" : undefined
       });
+    }
+  }
+  checkAmbientFunctionDeclaration(statement, scope) {
+    if (scope.hasCurrent(statement.name))
+      return;
+    const params = statement.params.map((p) => p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC);
+    const returnType = statement.returnType ? this.resolveTypeNode(statement.returnType, "return") : DYNAMIC;
+    const minArgs = statement.params.filter((p) => !p.defaultValue && !p.rest).length;
+    scope.define({
+      kind: "function",
+      name: statement.name,
+      params,
+      minArgs,
+      paramNames: paramNamesOf(statement.params),
+      rest: statement.params.some((p) => p.rest),
+      returnType,
+      isAsync: false
+    });
+  }
+  checkAmbientClassDeclaration(statement, scope) {
+    if (scope.hasCurrent(statement.name))
+      return;
+    const id = `${this.file}#ambient#${statement.name}`;
+    const info = {
+      name: statement.name,
+      id,
+      declaration: {
+        kind: "ClassDeclaration",
+        name: statement.name,
+        superClass: statement.superClass,
+        superClassSpan: statement.superClassSpan,
+        typeParams: statement.typeParams,
+        members: [],
+        span: statement.span
+      },
+      instanceType: instanceType(statement.name, undefined, id),
+      fields: new Map,
+      methods: new Map,
+      staticFields: new Map,
+      staticMethods: new Map,
+      analyzed: true,
+      analyzing: false
+    };
+    this.classes.set(id, info);
+    this.classByBindingName.set(statement.name, info);
+    scope.define({ kind: "class", name: statement.name, info });
+    for (const member of statement.members) {
+      if (member.kind === "AmbientClassField") {
+        const type = member.typeAnnotation ? this.resolveTypeNode(member.typeAnnotation, "value") : DYNAMIC;
+        const fieldInfo = {
+          name: member.name,
+          type,
+          mutable: true,
+          declaration: { kind: "FieldDeclaration", name: member.name, declarationKind: "var", typeAnnotation: member.typeAnnotation, span: member.span },
+          owner: info,
+          visibility: "public"
+        };
+        if (member.static)
+          info.staticFields.set(member.name, fieldInfo);
+        else
+          info.fields.set(member.name, fieldInfo);
+      } else if (member.kind === "AmbientMethodSignature") {
+        const params = member.params.map((p) => p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC);
+        const returnType = member.returnType ? this.resolveTypeNode(member.returnType, "return") : DYNAMIC;
+        const minArgs = member.params.filter((p) => !p.defaultValue && !p.rest).length;
+        const sig = { params, minArgs, returnType, paramNames: paramNamesOf(member.params), rest: member.params.some((p) => p.rest) };
+        const methodInfo = {
+          name: member.name,
+          signature: sig,
+          declaration: { kind: "MethodDeclaration", name: member.name, params: member.params, returnType: member.returnType, body: { kind: "Block", statements: [], span: member.span }, static: member.static, span: member.span },
+          owner: info,
+          visibility: "public"
+        };
+        if (member.static)
+          info.staticMethods.set(member.name, methodInfo);
+        else
+          info.methods.set(member.name, methodInfo);
+      } else if (member.kind === "AmbientConstructorSignature") {
+        const params = member.params.map((p) => p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC);
+        const minArgs = member.params.filter((p) => !p.defaultValue && !p.rest).length;
+        info.constructorInfo = {
+          signature: { params, minArgs, returnType: VOID, paramNames: paramNamesOf(member.params), rest: member.params.some((p) => p.rest) },
+          declaration: { kind: "ConstructorDeclaration", params: member.params, body: { kind: "Block", statements: [], span: member.span }, span: member.span },
+          owner: info,
+          visibility: "public"
+        };
+      }
     }
   }
   syntheticStructClass(statement, impls) {
@@ -169921,6 +170015,12 @@ class TypeChecker {
         break;
       case "AmbientDeclaration":
         this.checkAmbientDeclaration(statement, scope);
+        break;
+      case "AmbientFunctionDeclaration":
+        this.checkAmbientFunctionDeclaration(statement, scope);
+        break;
+      case "AmbientClassDeclaration":
+        this.checkAmbientClassDeclaration(statement, scope);
         break;
       case "ImportDeclaration":
         this.addError(statement.span.start, "Import declarations can only appear at the top level");
@@ -172286,9 +172386,9 @@ class TypeChecker {
     return false;
   }
 }
-function checkModule(program, file, imports) {
+function checkModule(program, file, imports, ambientPrelude = []) {
   const checker = new TypeChecker(file);
-  const info = checker.check(program, imports);
+  const info = checker.check(program, imports, ambientPrelude);
   return {
     info,
     exports: checker.collectExports(),
@@ -175156,6 +175256,8 @@ class CodeGenerator {
 `);
       }
       case "AmbientDeclaration":
+      case "AmbientFunctionDeclaration":
+      case "AmbientClassDeclaration":
         return "";
       case "ImportDeclaration":
         return this.emitImportDeclaration(statement, level);
@@ -177642,8 +177744,20 @@ class Parser {
       return this.parseGuardStatement();
     if (token.kind === "identifier" && token.lexeme === "defer")
       return this.parseDeferStatement();
-    if (token.kind === "identifier" && token.lexeme === "declare" && (this.peek().kind === "var" || this.peek().kind === "let" || this.peek().kind === "const")) {
-      return this.parseAmbientDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "declare") {
+      const next = this.peek();
+      if (next.kind === "var" || next.kind === "let" || next.kind === "const") {
+        return this.parseAmbientDeclaration();
+      }
+      if (this.isFunctionKeyword(next)) {
+        return this.parseAmbientFunctionDeclaration();
+      }
+      if (next.kind === "class") {
+        return this.parseAmbientClassDeclaration();
+      }
+      if (next.kind === "interface") {
+        return this.parseAmbientInterfaceDeclaration();
+      }
     }
     if (token.kind === "import") {
       this.fail(token, "Import declarations can only appear at the top level");
@@ -178216,7 +178330,7 @@ class Parser {
     const declareToken = this.expectWord("declare");
     const keyword = this.current();
     if (keyword.kind !== "var" && keyword.kind !== "let" && keyword.kind !== "const") {
-      this.fail(keyword, "Expected 'var', 'let', or 'const' after 'declare'");
+      this.fail(keyword, "Expected 'var', 'let', 'const', 'function', 'class', or 'interface' after 'declare'");
     }
     this.advance();
     const declarationKind = keyword.kind === "var" ? "var" : "const";
@@ -178246,6 +178360,107 @@ class Parser {
       bindings,
       span: { start: declareToken.span.start, end: this.previous().span.end }
     };
+  }
+  parseAmbientFunctionDeclaration() {
+    const declareToken = this.expectWord("declare");
+    if (!this.isFunctionKeyword(this.current())) {
+      this.fail(this.current(), "Expected 'function' after 'declare'");
+    }
+    this.advance();
+    const nameInfo = this.parseNameWithQuestion();
+    this.parseTypeParams();
+    const params = this.parseParameterList(false);
+    let returnType;
+    if (this.match(":"))
+      returnType = this.parseType();
+    this.consumeStatementTerminator();
+    return {
+      kind: "AmbientFunctionDeclaration",
+      name: nameInfo.name,
+      params,
+      returnType,
+      span: { start: declareToken.span.start, end: this.previous().span.end }
+    };
+  }
+  parseAmbientClassDeclaration() {
+    const declareToken = this.expectWord("declare");
+    this.expect("class", "Expected 'class' after 'declare'");
+    const nameToken = this.expect("identifier", "Expected ambient class name");
+    const typeParams = this.parseTypeParams();
+    let superClass;
+    let superClassSpan;
+    if (this.match("extends")) {
+      const superToken = this.expect("identifier", "Expected superclass name after 'extends'");
+      superClass = superToken.lexeme;
+      superClassSpan = superToken.span;
+    }
+    const closeKind = this.parseBodyOpen("after ambient class name");
+    const members = [];
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
+      if (this.match(";"))
+        continue;
+      let isStatic = false;
+      if (this.check("static")) {
+        this.advance();
+        isStatic = true;
+      }
+      const token = this.current();
+      if (token.kind === "identifier" && token.lexeme === "constructor" || this.isNameToken(token) && token.lexeme === nameToken.lexeme && this.peek().kind === "(") {
+        const startTok = this.advance();
+        const params = this.parseParameterList(false);
+        this.match(";");
+        this.consumeStatementTerminator();
+        members.push({ kind: "AmbientConstructorSignature", params, span: { start: startTok.span.start, end: this.previous().span.end } });
+        continue;
+      }
+      if (this.isFunctionKeyword(token) || this.isNameToken(token) && (this.peek().kind === "(" || this.peek().kind === "?" || this.peek().kind === "<")) {
+        if (this.isFunctionKeyword(token))
+          this.advance();
+        const mName = this.parseNameWithQuestion().name;
+        this.parseTypeParams();
+        const params = this.parseParameterList(false);
+        let returnType;
+        if (this.match(":"))
+          returnType = this.parseType();
+        this.match(";");
+        this.consumeStatementTerminator();
+        members.push({ kind: "AmbientMethodSignature", name: mName, params, returnType, static: isStatic, span: { start: token.span.start, end: this.previous().span.end } });
+        continue;
+      }
+      if (token.kind === "var" || token.kind === "let" || token.kind === "const" || this.isNameToken(token)) {
+        let fieldStart = token;
+        if (token.kind === "var" || token.kind === "let" || token.kind === "const") {
+          fieldStart = this.advance();
+        } else {
+          fieldStart = this.advance();
+        }
+        const nameTok = token.kind === "var" || token.kind === "let" || token.kind === "const" ? this.expectAliasableName("Expected ambient field name") : fieldStart;
+        let typeAnnotation;
+        if (this.match(":"))
+          typeAnnotation = this.parseType();
+        this.match(";");
+        this.consumeStatementTerminator();
+        members.push({ kind: "AmbientClassField", name: nameTok.lexeme, typeAnnotation, static: isStatic, span: { start: token.span.start, end: this.previous().span.end } });
+        continue;
+      }
+      this.fail(token, `Unexpected token in ambient class body: ${describeToken(token)}`);
+    }
+    const end = this.expectBodyClose(closeKind, "ambient class");
+    return {
+      kind: "AmbientClassDeclaration",
+      name: nameToken.lexeme,
+      superClass,
+      superClassSpan,
+      typeParams,
+      members,
+      span: { start: declareToken.span.start, end: end.span.end }
+    };
+  }
+  parseAmbientInterfaceDeclaration() {
+    const declareToken = this.expectWord("declare");
+    const decl = this.parseInterfaceDeclaration(false);
+    decl.span = { start: declareToken.span.start, end: decl.span.end };
+    return decl;
   }
   parseType() {
     let prefixArrays = 0;
@@ -180313,11 +180528,16 @@ var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 // src/modules.ts
 var MODULE_EXTENSIONS = [".trag", ".tragscript"];
 function hasModuleExtension(path) {
+  if (path.endsWith(".d.trag"))
+    return false;
   return path.endsWith(".trag") || path.endsWith(".tragscript");
 }
 function stripModuleExtension(path) {
   if (path.endsWith(".tragscript")) {
     return path.slice(0, -".tragscript".length);
+  }
+  if (path.endsWith(".d.trag")) {
+    return path.slice(0, -".d.trag".length);
   }
   if (path.endsWith(".trag")) {
     return path.slice(0, -".trag".length);
@@ -180447,6 +180667,32 @@ function defaultReadFile(path) {
     return;
   }
 }
+function defaultListDir(path) {
+  const proc = nodeProcess();
+  if (typeof proc?.getBuiltinModule !== "function")
+    return;
+  try {
+    const fs = proc.getBuiltinModule("fs");
+    if (!fs || typeof fs.readdirSync !== "function")
+      return;
+    return fs.readdirSync(path);
+  } catch {
+    return;
+  }
+}
+function defaultExists(path) {
+  const proc = nodeProcess();
+  if (typeof proc?.getBuiltinModule !== "function")
+    return false;
+  try {
+    const fs = proc.getBuiltinModule("fs");
+    if (!fs || typeof fs.existsSync !== "function")
+      return false;
+    return Boolean(fs.existsSync(path));
+  } catch {
+    return false;
+  }
+}
 function createFileSystemModuleHost(cache = new Map) {
   return {
     readFile(path) {
@@ -180464,11 +180710,137 @@ function createFileSystemModuleHost(cache = new Map) {
 function isPlaceholderFileName(fileName) {
   return /^<.*>$/.test(fileName);
 }
+function findProjectRoot(startDir, host) {
+  let dir = normalizeAbsolute(startDir);
+  for (let i = 0;i < 100; i++) {
+    if (host.readFile(joinPosix(dir, "trag.config.json")) !== undefined)
+      return dir;
+    if (host.readFile(joinPosix(dir, "package.json")) !== undefined)
+      return dir;
+    if (defaultExists(joinPosix(dir, ".trag_modules")))
+      return dir;
+    const parent = dirnamePosix(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return normalizeAbsolute(startDir);
+}
+function splitPackageSpecifier(specifier) {
+  if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("trag/"))
+    return;
+  const parts = specifier.split("/");
+  if (parts.length === 0 || !parts[0])
+    return;
+  if (parts[0].startsWith("@")) {
+    if (parts.length < 2)
+      return;
+    const pkg = `${parts[0]}/${parts[1]}`;
+    const subpath = parts.slice(2).join("/");
+    return { pkg, subpath };
+  }
+  return { pkg: parts[0], subpath: parts.slice(1).join("/") };
+}
+function resolvePackageModule(specifier, projectRoot, host) {
+  const parsed = splitPackageSpecifier(specifier);
+  if (!parsed)
+    return;
+  const pkgRoot = joinPosix(projectRoot, ".trag_modules", parsed.pkg);
+  const candidates = [];
+  if (parsed.subpath) {
+    const base = joinPosix(pkgRoot, parsed.subpath);
+    if (hasModuleExtension(base))
+      candidates.push(base);
+    else {
+      for (const ext of MODULE_EXTENSIONS)
+        candidates.push(`${base}${ext}`);
+      for (const ext of MODULE_EXTENSIONS)
+        candidates.push(joinPosix(base, `index${ext}`));
+    }
+  } else {
+    const cfgRaw = host.readFile(joinPosix(pkgRoot, "trag.config.json"));
+    if (cfgRaw) {
+      try {
+        const cfg = JSON.parse(cfgRaw);
+        if (typeof cfg.main === "string" && cfg.main.length > 0) {
+          candidates.push(joinPosix(pkgRoot, cfg.main));
+        }
+      } catch {}
+    }
+    for (const ext of MODULE_EXTENSIONS)
+      candidates.push(joinPosix(pkgRoot, `index${ext}`));
+    for (const ext of MODULE_EXTENSIONS)
+      candidates.push(joinPosix(pkgRoot, "src", `index${ext}`));
+  }
+  for (const id of candidates) {
+    const source = host.readFile(resolvePosix(id));
+    if (source !== undefined)
+      return { id: resolvePosix(id), source };
+  }
+  return;
+}
+function collectAmbientPrelude(projectRoot, host) {
+  const out = [];
+  const seen = new Set;
+  const loadFile = (id) => {
+    const rid = resolvePosix(id);
+    if (seen.has(rid))
+      return;
+    const source = host.readFile(rid);
+    if (source === undefined)
+      return;
+    seen.add(rid);
+    try {
+      const tokens = tokenize(source, { file: rid });
+      const ast = parse(tokens, rid);
+      for (const stmt of ast.body) {
+        if (stmt.kind === "AmbientDeclaration" || stmt.kind === "AmbientFunctionDeclaration" || stmt.kind === "AmbientClassDeclaration" || stmt.kind === "InterfaceDeclaration" || stmt.kind === "TypeAliasDeclaration") {
+          out.push(stmt);
+        }
+      }
+    } catch (error) {
+      throw error;
+    }
+  };
+  const typesDir = joinPosix(projectRoot, "types");
+  const typeEntries = defaultListDir(typesDir);
+  if (typeEntries) {
+    for (const name of typeEntries.sort()) {
+      if (name.endsWith(".d.trag"))
+        loadFile(joinPosix(typesDir, name));
+    }
+  }
+  const modulesDir = joinPosix(projectRoot, ".trag_modules");
+  const pkgEntries = defaultListDir(modulesDir);
+  if (pkgEntries) {
+    for (const pkg of pkgEntries.sort()) {
+      const pkgDir = joinPosix(modulesDir, pkg);
+      const entries = defaultListDir(pkgDir);
+      if (!entries)
+        continue;
+      for (const name of entries.sort()) {
+        if (name.endsWith(".d.trag"))
+          loadFile(joinPosix(pkgDir, name));
+      }
+      const pkgTypes = joinPosix(pkgDir, "types");
+      const pkgTypeEntries = defaultListDir(pkgTypes);
+      if (pkgTypeEntries) {
+        for (const name of pkgTypeEntries.sort()) {
+          if (name.endsWith(".d.trag"))
+            loadFile(joinPosix(pkgTypes, name));
+        }
+      }
+    }
+  }
+  return out;
+}
 function compileModuleGraph(source, fileName, options = {}) {
   const host = options.moduleHost ?? createFileSystemModuleHost();
   const placeholder = isPlaceholderFileName(fileName);
   const entryId = placeholder ? fileName : resolvePosix(fileName);
   const entryDir = placeholder ? "/" : dirnamePosix(entryId);
+  const projectRoot = options.projectRoot ?? (placeholder ? "/" : findProjectRoot(entryDir, host));
+  const ambientPrelude = placeholder ? [] : collectAmbientPrelude(projectRoot, host);
   const cache = new Map;
   const visiting = [];
   const displayForCycle = (id) => {
@@ -180554,6 +180926,23 @@ function compileModuleGraph(source, fileName, options = {}) {
       }
       const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
       if (isExternal) {
+        const pkg = resolvePackageModule(statement.specifier, projectRoot, host);
+        if (pkg) {
+          const target = pkg;
+          const cycleStart = visiting.indexOf(target.id);
+          if (cycleStart !== -1) {
+            const chain = [...visiting.slice(cycleStart), target.id].map(displayForCycle).join(" -> ");
+            failHere({
+              line: location.line,
+              column: location.column,
+              message: `Circular import detected: ${chain}`,
+              phase: "type"
+            });
+          }
+          const dependency = load2(target.id, target.id, target.source);
+          imports.set(statement, dependency);
+          continue;
+        }
         imports.set(statement, { exports: new Map, classes: new Map, external: true });
         continue;
       }
@@ -180592,7 +180981,7 @@ function compileModuleGraph(source, fileName, options = {}) {
     let exports;
     let classes;
     try {
-      const checked = checkModule(ast, diagnosticName, imports);
+      const checked = checkModule(ast, diagnosticName, imports, ambientPrelude);
       info = checked.info;
       exports = checked.exports;
       classes = checked.classes;
@@ -180935,7 +181324,7 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "1.2.0";
+var VERSION = "1.3.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]

@@ -914,6 +914,8 @@ export class CodeGenerator {
           .join("\n");
       }
       case "AmbientDeclaration":
+      case "AmbientFunctionDeclaration":
+      case "AmbientClassDeclaration":
         return "";
       case "ImportDeclaration":
         return this.emitImportDeclaration(statement, level);

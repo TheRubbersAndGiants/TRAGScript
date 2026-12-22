@@ -873,9 +873,13 @@ export class TypeChecker {
   check(
     program: { body: Statement[] },
     imports: ResolvedModuleImports = new Map(),
+    ambientPrelude: Statement[] = [],
   ): SemanticInfo {
     this.programBody = program.body;
     this.globalScope = new Scope(createBuiltinScope());
+    // Ambient .d.trag prelude (types for external/npm packages).
+    this.prepareTopLevelAmbients(ambientPrelude, this.globalScope);
+    // Also register ambient classes/functions from prelude as classes? handled by prepareTopLevelAmbients.
     this.prepareImports(program.body, imports, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
@@ -886,7 +890,9 @@ export class TypeChecker {
       } else if (statement.kind === "ImportDeclaration") {
         continue;
       } else if (
-        statement.kind === "AmbientDeclaration" &&
+        (statement.kind === "AmbientDeclaration" ||
+          statement.kind === "AmbientFunctionDeclaration" ||
+          statement.kind === "AmbientClassDeclaration") &&
         this.handledTopLevelAmbients.has(statement)
       ) {
         continue;
@@ -1093,9 +1099,19 @@ export class TypeChecker {
 
   private prepareTopLevelAmbients(body: Statement[], globalScope: Scope): void {
     for (const statement of body) {
-      if (statement.kind !== "AmbientDeclaration") continue;
+      if (
+        statement.kind !== "AmbientDeclaration" &&
+        statement.kind !== "AmbientFunctionDeclaration" &&
+        statement.kind !== "AmbientClassDeclaration"
+      ) continue;
       this.handledTopLevelAmbients.add(statement);
-      this.checkAmbientDeclaration(statement, globalScope);
+      if (statement.kind === "AmbientDeclaration") {
+        this.checkAmbientDeclaration(statement, globalScope);
+      } else if (statement.kind === "AmbientFunctionDeclaration") {
+        this.checkAmbientFunctionDeclaration(statement, globalScope);
+      } else {
+        this.checkAmbientClassDeclaration(statement, globalScope);
+      }
     }
   }
 
@@ -1124,6 +1140,90 @@ export class TypeChecker {
         mutable: statement.declarationKind === "var",
         immutableReason: statement.declarationKind === "const" ? "const" : undefined,
       });
+    }
+  }
+
+  private checkAmbientFunctionDeclaration(statement: Statement & { kind: "AmbientFunctionDeclaration" }, scope: Scope): void {
+    if (scope.hasCurrent(statement.name)) return;
+    const params = statement.params.map((p) => (p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC));
+    const returnType = statement.returnType ? this.resolveTypeNode(statement.returnType, "return") : DYNAMIC;
+    const minArgs = statement.params.filter((p) => !p.defaultValue && !p.rest).length;
+    scope.define({
+      kind: "function",
+      name: statement.name,
+      params,
+      minArgs,
+      paramNames: paramNamesOf(statement.params),
+      rest: statement.params.some((p) => p.rest),
+      returnType,
+      isAsync: false,
+    } as any);
+  }
+
+  private checkAmbientClassDeclaration(statement: Statement & { kind: "AmbientClassDeclaration" }, scope: Scope): void {
+    if (scope.hasCurrent(statement.name)) return;
+    const id = `${this.file}#ambient#${statement.name}`;
+    const info: ClassInfo = {
+      name: statement.name,
+      id,
+      declaration: {
+        kind: "ClassDeclaration",
+        name: statement.name,
+        superClass: statement.superClass,
+        superClassSpan: statement.superClassSpan,
+        typeParams: statement.typeParams,
+        members: [],
+        span: statement.span,
+      } as any,
+      instanceType: instanceType(statement.name, undefined, id),
+      fields: new Map(),
+      methods: new Map(),
+      staticFields: new Map(),
+      staticMethods: new Map(),
+      analyzed: true,
+      analyzing: false,
+    };
+    this.classes.set(id, info);
+    this.classByBindingName.set(statement.name, info);
+    scope.define({ kind: "class", name: statement.name, info });
+
+    for (const member of statement.members) {
+      if (member.kind === "AmbientClassField") {
+        const type = member.typeAnnotation ? this.resolveTypeNode(member.typeAnnotation, "value") : DYNAMIC;
+        const fieldInfo: FieldInfo = {
+          name: member.name,
+          type,
+          mutable: true,
+          declaration: { kind: "FieldDeclaration", name: member.name, declarationKind: "var", typeAnnotation: member.typeAnnotation, span: member.span } as any,
+          owner: info,
+          visibility: "public",
+        };
+        if (member.static) info.staticFields.set(member.name, fieldInfo);
+        else info.fields.set(member.name, fieldInfo);
+      } else if (member.kind === "AmbientMethodSignature") {
+        const params = member.params.map((p) => (p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC));
+        const returnType = member.returnType ? this.resolveTypeNode(member.returnType, "return") : DYNAMIC;
+        const minArgs = member.params.filter((p) => !p.defaultValue && !p.rest).length;
+        const sig: CallableSignature = { params, minArgs, returnType, paramNames: paramNamesOf(member.params as any), rest: member.params.some((p) => p.rest) };
+        const methodInfo: MethodInfo = {
+          name: member.name,
+          signature: sig,
+          declaration: { kind: "MethodDeclaration", name: member.name, params: member.params, returnType: member.returnType, body: { kind: "Block", statements: [], span: member.span }, static: member.static, span: member.span } as any,
+          owner: info,
+          visibility: "public",
+        };
+        if (member.static) info.staticMethods.set(member.name, methodInfo);
+        else info.methods.set(member.name, methodInfo);
+      } else if (member.kind === "AmbientConstructorSignature") {
+        const params = member.params.map((p) => (p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC));
+        const minArgs = member.params.filter((p) => !p.defaultValue && !p.rest).length;
+        info.constructorInfo = {
+          signature: { params, minArgs, returnType: VOID, paramNames: paramNamesOf(member.params as any), rest: member.params.some((p) => p.rest) },
+          declaration: { kind: "ConstructorDeclaration", params: member.params, body: { kind: "Block", statements: [], span: member.span }, span: member.span } as any,
+          owner: info,
+          visibility: "public",
+        };
+      }
     }
   }
 
@@ -2458,6 +2558,12 @@ export class TypeChecker {
         break;
       case "AmbientDeclaration":
         this.checkAmbientDeclaration(statement, scope);
+        break;
+      case "AmbientFunctionDeclaration":
+        this.checkAmbientFunctionDeclaration(statement as any, scope);
+        break;
+      case "AmbientClassDeclaration":
+        this.checkAmbientClassDeclaration(statement as any, scope);
         break;
       case "ImportDeclaration":
         this.addError(statement.span.start, "Import declarations can only appear at the top level");
@@ -5925,13 +6031,14 @@ export function checkModule(
   program: { body: Statement[] },
   file: string,
   imports: ResolvedModuleImports,
+  ambientPrelude: Statement[] = [],
 ): {
   info: SemanticInfo;
   exports: ModuleExports;
   classes: ReadonlyMap<string, ClassInfo>;
 } {
   const checker = new TypeChecker(file);
-  const info = checker.check(program, imports);
+  const info = checker.check(program, imports, ambientPrelude);
   return {
     info,
     exports: checker.collectExports(),

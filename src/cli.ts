@@ -26,7 +26,7 @@ import { compile, type CompileResult } from "./compiler.ts";
 import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]

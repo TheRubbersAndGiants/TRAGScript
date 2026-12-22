@@ -1,4 +1,4 @@
-import type { ImportDeclaration, Program } from "./ast.ts";
+import type { ImportDeclaration, Program, Statement } from "./ast.ts";
 import {
   checkModule,
   type ClassInfo,
@@ -16,6 +16,7 @@ import { EMBEDDED_LIBRARY_SOURCES } from "./stdlib.ts";
 export const MODULE_EXTENSIONS = [".trag", ".tragscript"] as const;
 
 export function hasModuleExtension(path: string): boolean {
+  if (path.endsWith(".d.trag")) return false;
   return path.endsWith(".trag") || path.endsWith(".tragscript");
 }
 
@@ -26,6 +27,9 @@ export function isModuleExtension(extension: string): boolean {
 export function stripModuleExtension(path: string): string | undefined {
   if (path.endsWith(".tragscript")) {
     return path.slice(0, -".tragscript".length);
+  }
+  if (path.endsWith(".d.trag")) {
+    return path.slice(0, -".d.trag".length);
   }
   if (path.endsWith(".trag")) {
     return path.slice(0, -".trag".length);
@@ -173,7 +177,7 @@ function resolveLibraryModule(
   return { candidates };
 }
 
-type FsLike = { readFileSync(path: string, encoding: "utf8"): string };
+type FsLike = { readFileSync(path: string, encoding: "utf8"): string; existsSync?: (path: string) => boolean; readdirSync?: (path: string) => string[] };
 
 function defaultReadFile(path: string): string | undefined {
   const proc = nodeProcess();
@@ -184,6 +188,30 @@ function defaultReadFile(path: string): string | undefined {
     return fs.readFileSync(path, "utf8");
   } catch {
     return undefined;
+  }
+}
+
+function defaultListDir(path: string): string[] | undefined {
+  const proc = nodeProcess();
+  if (typeof proc?.getBuiltinModule !== "function") return undefined;
+  try {
+    const fs = proc.getBuiltinModule("fs") as FsLike | undefined;
+    if (!fs || typeof (fs as any).readdirSync !== "function") return undefined;
+    return (fs as any).readdirSync(path) as string[];
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultExists(path: string): boolean {
+  const proc = nodeProcess();
+  if (typeof proc?.getBuiltinModule !== "function") return false;
+  try {
+    const fs = proc.getBuiltinModule("fs") as FsLike | undefined;
+    if (!fs || typeof (fs as any).existsSync !== "function") return false;
+    return Boolean((fs as any).existsSync(path));
+  } catch {
+    return false;
   }
 }
 
@@ -213,6 +241,8 @@ export interface CompiledModule extends ModuleInterface {
 
 export interface ModuleCompileOptions {
   moduleHost?: ModuleHost;
+  /** Project root used to resolve .trag_modules and .d.trag ambient files. */
+  projectRoot?: string;
 }
 
 function isPlaceholderFileName(fileName: string): boolean {
@@ -223,6 +253,136 @@ function isPlaceholderFileName(fileName: string): boolean {
  * Compiles an entry module and every relative module it imports. Dependencies are
  * checked before importers, and circular imports are rejected with a readable cycle.
  */
+function findProjectRoot(startDir: string, host: ModuleHost): string {
+  let dir = normalizeAbsolute(startDir);
+  for (let i = 0; i < 100; i++) {
+    if (host.readFile(joinPosix(dir, "trag.config.json")) !== undefined) return dir;
+    if (host.readFile(joinPosix(dir, "package.json")) !== undefined) return dir;
+    if (defaultExists(joinPosix(dir, ".trag_modules"))) return dir;
+    const parent = dirnamePosix(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return normalizeAbsolute(startDir);
+}
+
+function splitPackageSpecifier(specifier: string): { pkg: string; subpath: string } | undefined {
+  if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("trag/")) return undefined;
+  const parts = specifier.split("/");
+  if (parts.length === 0 || !parts[0]) return undefined;
+  if (parts[0].startsWith("@")) {
+    if (parts.length < 2) return undefined;
+    const pkg = `${parts[0]}/${parts[1]}`;
+    const subpath = parts.slice(2).join("/");
+    return { pkg, subpath };
+  }
+  return { pkg: parts[0], subpath: parts.slice(1).join("/") };
+}
+
+function resolvePackageModule(
+  specifier: string,
+  projectRoot: string,
+  host: ModuleHost,
+): { id: string; source: string } | undefined {
+  const parsed = splitPackageSpecifier(specifier);
+  if (!parsed) return undefined;
+  const pkgRoot = joinPosix(projectRoot, ".trag_modules", parsed.pkg);
+  const candidates: string[] = [];
+  if (parsed.subpath) {
+    const base = joinPosix(pkgRoot, parsed.subpath);
+    if (hasModuleExtension(base)) candidates.push(base);
+    else {
+      for (const ext of MODULE_EXTENSIONS) candidates.push(`${base}${ext}`);
+      for (const ext of MODULE_EXTENSIONS) candidates.push(joinPosix(base, `index${ext}`));
+    }
+  } else {
+    // check trag.config.json "main"
+    const cfgRaw = host.readFile(joinPosix(pkgRoot, "trag.config.json"));
+    if (cfgRaw) {
+      try {
+        const cfg = JSON.parse(cfgRaw) as { main?: string };
+        if (typeof cfg.main === "string" && cfg.main.length > 0) {
+          candidates.push(joinPosix(pkgRoot, cfg.main));
+        }
+      } catch {}
+    }
+    for (const ext of MODULE_EXTENSIONS) candidates.push(joinPosix(pkgRoot, `index${ext}`));
+    for (const ext of MODULE_EXTENSIONS) candidates.push(joinPosix(pkgRoot, "src", `index${ext}`));
+  }
+  for (const id of candidates) {
+    const source = host.readFile(resolvePosix(id));
+    if (source !== undefined) return { id: resolvePosix(id), source };
+  }
+  return undefined;
+}
+
+function collectAmbientPrelude(projectRoot: string, host: ModuleHost): Statement[] {
+  const out: Statement[] = [];
+  const seen = new Set<string>();
+
+  const loadFile = (id: string) => {
+    const rid = resolvePosix(id);
+    if (seen.has(rid)) return;
+    const source = host.readFile(rid);
+    if (source === undefined) return;
+    seen.add(rid);
+    try {
+      const tokens = tokenize(source, { file: rid });
+      const ast = parse(tokens, rid);
+      for (const stmt of ast.body) {
+        if (
+          stmt.kind === "AmbientDeclaration" ||
+          stmt.kind === "AmbientFunctionDeclaration" ||
+          stmt.kind === "AmbientClassDeclaration" ||
+          stmt.kind === "InterfaceDeclaration" ||
+          stmt.kind === "TypeAliasDeclaration"
+        ) {
+          out.push(stmt);
+        }
+      }
+    } catch (error) {
+      // Surface bad .d.trag files.
+      throw error;
+    }
+  };
+
+  // types/*.d.trag
+  const typesDir = joinPosix(projectRoot, "types");
+  const typeEntries = defaultListDir(typesDir);
+  if (typeEntries) {
+    for (const name of typeEntries.sort()) {
+      if (name.endsWith(".d.trag")) loadFile(joinPosix(typesDir, name));
+    }
+  } else {
+    // Probe common names if listing unavailable
+    // no-op
+  }
+
+  // .trag_modules/<pkg>/*.d.trag
+  const modulesDir = joinPosix(projectRoot, ".trag_modules");
+  const pkgEntries = defaultListDir(modulesDir);
+  if (pkgEntries) {
+    for (const pkg of pkgEntries.sort()) {
+      const pkgDir = joinPosix(modulesDir, pkg);
+      const entries = defaultListDir(pkgDir);
+      if (!entries) continue;
+      for (const name of entries.sort()) {
+        if (name.endsWith(".d.trag")) loadFile(joinPosix(pkgDir, name));
+      }
+      // also types/ inside package
+      const pkgTypes = joinPosix(pkgDir, "types");
+      const pkgTypeEntries = defaultListDir(pkgTypes);
+      if (pkgTypeEntries) {
+        for (const name of pkgTypeEntries.sort()) {
+          if (name.endsWith(".d.trag")) loadFile(joinPosix(pkgTypes, name));
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
 export function compileModuleGraph(
   source: string,
   fileName: string,
@@ -232,6 +392,8 @@ export function compileModuleGraph(
   const placeholder = isPlaceholderFileName(fileName);
   const entryId = placeholder ? fileName : resolvePosix(fileName);
   const entryDir = placeholder ? "/" : dirnamePosix(entryId);
+  const projectRoot = options.projectRoot ?? (placeholder ? "/" : findProjectRoot(entryDir, host));
+  const ambientPrelude = placeholder ? [] : collectAmbientPrelude(projectRoot, host);
   const cache = new Map<string, CompiledModule>();
   const visiting: string[] = [];
 
@@ -341,6 +503,25 @@ export function compileModuleGraph(
 
       const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
       if (isExternal) {
+        const pkg = resolvePackageModule(statement.specifier, projectRoot, host);
+        if (pkg) {
+          const target = pkg;
+          const cycleStart = visiting.indexOf(target.id);
+          if (cycleStart !== -1) {
+            const chain = [...visiting.slice(cycleStart), target.id]
+              .map(displayForCycle)
+              .join(" -> ");
+            failHere({
+              line: location.line,
+              column: location.column,
+              message: `Circular import detected: ${chain}`,
+              phase: "type",
+            });
+          }
+          const dependency = load(target.id, target.id, target.source);
+          imports.set(statement, dependency);
+          continue;
+        }
         imports.set(statement, { exports: new Map(), classes: new Map(), external: true });
         continue;
       }
@@ -386,7 +567,7 @@ export function compileModuleGraph(
     let exports: ModuleExports;
     let classes: ReadonlyMap<string, ClassInfo>;
     try {
-      const checked = checkModule(ast, diagnosticName, imports);
+      const checked = checkModule(ast, diagnosticName, imports, ambientPrelude);
       info = checked.info;
       exports = checked.exports;
       classes = checked.classes;

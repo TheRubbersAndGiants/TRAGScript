@@ -159,6 +159,49 @@ export interface AmbientDeclaration extends BaseNode {
   bindings: AmbientBinding[];
 }
 
+export interface AmbientFunctionDeclaration extends BaseNode {
+  kind: "AmbientFunctionDeclaration";
+  name: string;
+  params: Parameter[];
+  returnType?: TypeNode;
+  exported?: boolean;
+}
+
+export interface AmbientClassField extends BaseNode {
+  kind: "AmbientClassField";
+  name: string;
+  typeAnnotation?: TypeNode;
+  static?: boolean;
+  span: SourceSpan;
+}
+
+export interface AmbientMethodSignature extends BaseNode {
+  kind: "AmbientMethodSignature";
+  name: string;
+  params: Parameter[];
+  returnType?: TypeNode;
+  static?: boolean;
+  span: SourceSpan;
+}
+
+export interface AmbientConstructorSignature extends BaseNode {
+  kind: "AmbientConstructorSignature";
+  params: Parameter[];
+  span: SourceSpan;
+}
+
+export type AmbientClassMember = AmbientClassField | AmbientMethodSignature | AmbientConstructorSignature;
+
+export interface AmbientClassDeclaration extends BaseNode {
+  kind: "AmbientClassDeclaration";
+  name: string;
+  superClass?: string;
+  superClassSpan?: SourceSpan;
+  typeParams?: string[];
+  members: AmbientClassMember[];
+  exported?: boolean;
+}
+
 export type Visibility = "public" | "private" | "protected" | "internal";
 
 export interface Parameter {
@@ -411,6 +454,8 @@ export type Statement =
   | VarDeclStatement
   | JsCodeStatement
   | AmbientDeclaration
+  | AmbientFunctionDeclaration
+  | AmbientClassDeclaration
   | ImportDeclaration
   | FunctionDeclaration
   | ClassDeclaration

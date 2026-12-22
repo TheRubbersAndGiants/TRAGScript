@@ -75,6 +75,27 @@ puts(Greeting.greet("namespace"))
 - Emitted imports rewrite relative `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
 
+## v1.3.0
+
+v1.3.0 adds the **Lavender** package manager / project scaffolder (`lav`, alias `lavender`) and ambient `.d.trag` declaration files:
+
+- **`lav init [dir] [--web] [--force]`:** scaffolds `trag.config.json` (`{ "inputDir": "src", "outputDir": "dist", "dependencies": {} }`) and a starter `src/main.trag`. With `--web`, it creates `index.html` and `assets/trag/app.trag` instead. Existing files are preserved unless `--force` is passed.
+- **`lav add <spec>`:** adds a dependency. Supports GitHub shorthands (`owner/repo`, `owner/repo#ref`, `https://github.com/...`) and local path packages (`file:../my-lib`) by vendoring into `.trag_modules/<name>/`, recording the dependency in `trag.config.json`, and writing `lav.lock.json`. Supports npm packages with `--npm` (or npm fallback) via `bun add` / `npm install`.
+- **`lav install` / `lav i`:** installs all dependencies listed in `trag.config.json` into `.trag_modules/`.
+- **`lav remove <name>` / `lav rm <name>`:** removes `.trag_modules/<name>` and updates `trag.config.json` and `lav.lock.json`.
+- **`.trag_modules` resolution:** non-relative imports like `import { x } from "pkg-name"` resolve to `.trag_modules/<pkg-name>/index.trag` (or `src/index.trag`, or `trag.config.json` `"main"`) and are type-checked as first-class TRAGScript modules.
+- **`.d.trag` ambient declarations:** `declare function ...`, `declare class ...`, `declare const/let/var ...`, and `declare interface ...` can live in `.d.trag` files. TRAGScript automatically loads `types/*.d.trag` and `.trag_modules/<pkg>/*.d.trag` before checking user code, giving external JS/npm packages static types without emitting extra JavaScript.
+
+```bash
+lav init
+lav init my-app --web
+lav add owner/repo#v1.0.0
+lav add file:../my-lib
+lav add lodash --npm
+lav install
+lav remove my-lib
+```
+
 ## v1.2.0
 
 v1.2.0 adds a bundled standard/community library under [`Lib/`](Lib/):
