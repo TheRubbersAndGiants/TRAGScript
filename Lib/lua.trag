@@ -1,0 +1,37 @@
+// Lua-style table helpers for TRAGScript.
+// Import with: import { tableInsert, tableRemove, tableConcat } from "trag/lua"
+
+export function tableInsert(table: dynamic[], value: dynamic): void {
+  table.push(value)
+}
+
+export function tableRemove(table: dynamic[], index: int = -1): dynamic {
+  var actual = index
+  if (actual < 0) {
+    actual = table.length + actual
+  }
+  if (actual < 0 || actual >= table.length) {
+    return null
+  }
+  const removed = table[actual]
+  var index2 = actual
+  while (index2 < table.length - 1) {
+    table[index2] = table[index2 + 1]
+    index2 += 1
+  }
+  table.pop()
+  return removed
+}
+
+export function tableConcat(table: dynamic[], separator: String = ""): String {
+  var result = ""
+  var index = 0
+  while (index < table.length) {
+    if (index > 0) {
+      result += separator
+    }
+    result += table[index]
+    index += 1
+  }
+  return result
+}

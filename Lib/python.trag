@@ -1,0 +1,60 @@
+// Python-style collection helpers for TRAGScript.
+// Import with: import * as Py from "trag/python"
+
+export function range(start: int, ...rest: int[]): int[] {
+  var first = 0
+  var stop = start
+  var step = 1
+  if (rest.length > 0) {
+    first = start
+    stop = rest[0]
+  }
+  if (rest.length > 1) {
+    step = rest[1]
+  }
+  const values: int[] = []
+  if (step === 0) { return values }
+  var current = first
+  if (step > 0) {
+    while (current < stop) {
+      values.push(current)
+      current += step
+    }
+  } else {
+    while (current > stop) {
+      values.push(current)
+      current += step
+    }
+  }
+  return values
+}
+
+export function enumerate(items: dynamic): dynamic[] {
+  const pairs: dynamic[] = []
+  var index = 0
+  while (index < items.length) {
+    pairs.push([index, items[index]])
+    index += 1
+  }
+  return pairs
+}
+
+export function len(value: dynamic): int {
+  return value.length
+}
+
+export function sorted(items: dynamic[]): dynamic[] {
+  return items.slice().sort()
+}
+
+export function reversed(items: dynamic[]): dynamic[] {
+  return items.slice().reverse()
+}
+
+export function sum(items: dynamic[]): float {
+  var total: float = 0
+  for (const item of items) {
+    total += item
+  }
+  return total
+}

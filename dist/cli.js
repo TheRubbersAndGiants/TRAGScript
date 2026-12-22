@@ -168584,6 +168584,7 @@ class TypeChecker {
   classes = new Map;
   classByBindingName = new Map;
   classInfoByDeclaration = new Map;
+  structInfoByDeclaration = new Map;
   handledTopLevelAmbients = new Set;
   programBody = [];
   constructor(file = "<input>") {
@@ -168619,7 +168620,7 @@ class TypeChecker {
   collectExports() {
     const exports = new Map;
     for (const statement of this.programBody) {
-      if (statement.kind !== "VarDecl" && statement.kind !== "FunctionDeclaration" && statement.kind !== "ClassDeclaration") {
+      if (statement.kind !== "VarDecl" && statement.kind !== "FunctionDeclaration" && statement.kind !== "ClassDeclaration" && statement.kind !== "StructDeclaration") {
         continue;
       }
       if (!statement.exported)
@@ -168652,6 +168653,11 @@ class TypeChecker {
         }
       } else if (statement.kind === "ClassDeclaration") {
         const info = this.classInfoByDeclaration.get(statement);
+        if (info) {
+          exports.set(statement.name, { kind: "class", name: statement.name, info });
+        }
+      } else if (statement.kind === "StructDeclaration") {
+        const info = this.structInfoByDeclaration.get(statement);
         if (info) {
           exports.set(statement.name, { kind: "class", name: statement.name, info });
         }
@@ -168792,20 +168798,76 @@ class TypeChecker {
       });
     }
   }
+  syntheticStructClass(statement, impls) {
+    const members = [];
+    const params = [];
+    for (const field of statement.fields) {
+      members.push({
+        kind: "FieldDeclaration",
+        name: field.name,
+        declarationKind: "var",
+        typeAnnotation: field.typeAnnotation,
+        visibility: "public",
+        span: field.span
+      });
+      params.push({
+        name: field.name,
+        typeAnnotation: field.typeAnnotation,
+        span: field.span
+      });
+    }
+    if (params.length > 0) {
+      members.push({
+        kind: "ConstructorDeclaration",
+        params,
+        body: { kind: "Block", statements: [], span: statement.span },
+        visibility: "public",
+        span: statement.span
+      });
+    }
+    for (const impl of impls) {
+      for (const method of impl.methods)
+        members.push(method);
+    }
+    return {
+      kind: "ClassDeclaration",
+      name: statement.name,
+      typeParams: statement.typeParams,
+      members,
+      exported: statement.exported,
+      span: statement.span
+    };
+  }
   prepareClasses(body, globalScope) {
+    const implsByTarget = new Map;
     for (const statement of body) {
-      if (statement.kind !== "ClassDeclaration")
+      if (statement.kind !== "ImplDeclaration")
         continue;
-      const name = statement.name;
+      const list = implsByTarget.get(statement.name) ?? [];
+      list.push(statement);
+      implsByTarget.set(statement.name, list);
+    }
+    for (const statement of body) {
+      let declaration;
+      let structDeclaration;
+      if (statement.kind === "ClassDeclaration") {
+        declaration = statement;
+      } else if (statement.kind === "StructDeclaration") {
+        structDeclaration = statement;
+        declaration = this.syntheticStructClass(statement, implsByTarget.get(statement.name) ?? []);
+      } else {
+        continue;
+      }
+      const name = declaration.name;
       if (globalScope.hasCurrent(name)) {
-        this.addError(statement.span.start, `Cannot redeclare '${name}' in the same scope`);
+        this.addError(declaration.span.start, `Cannot redeclare '${name}' in the same scope`);
         continue;
       }
       const id = `${this.file}#${name}`;
       const info = {
         name,
         id,
-        declaration: statement,
+        declaration,
         instanceType: instanceType(name, undefined, id),
         fields: new Map,
         methods: new Map,
@@ -168816,7 +168878,9 @@ class TypeChecker {
       };
       this.classes.set(id, info);
       this.classByBindingName.set(name, info);
-      this.classInfoByDeclaration.set(statement, info);
+      this.classInfoByDeclaration.set(declaration, info);
+      if (structDeclaration)
+        this.structInfoByDeclaration.set(structDeclaration, info);
       globalScope.define({ kind: "class", name, info });
     }
     const localClasses = [...this.classInfoByDeclaration.values()];
@@ -169950,12 +170014,14 @@ class TypeChecker {
     }
   }
   checkStructDeclaration(statement, scope) {
-    const name = statement.name;
-    const t = instanceType(name);
-    scope.define({ kind: "type", name, type: t });
-    const params = (statement.fields ?? []).map((f) => this.resolveTypeNode(f.typeAnnotation, "value") ?? DYNAMIC);
-    scope.define({ kind: "function", name, type: functionType(params, t, params.length, false) });
-    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false });
+    const info = this.structInfoByDeclaration.get(statement);
+    if (!info)
+      return;
+    if (scope !== this.globalScope) {
+      this.addError(statement.span.start, "Structs can only be declared at the top level");
+      return;
+    }
+    this.checkClass(info, scope);
   }
   checkImplDeclaration(statement, scope) {
     return;
@@ -170898,6 +170964,10 @@ class TypeChecker {
     return ERROR_TYPE;
   }
   checkNamespaceMemberCall(namespace, callee, expr, scope) {
+    this.info.memberTargets.set(callee, {
+      kind: "namespaceMember",
+      name: callee.property
+    });
     const exported = namespace.exports.get(callee.property);
     if (!exported) {
       this.checkUntypedArguments(expr.args, scope);
@@ -171439,6 +171509,10 @@ class TypeChecker {
     }
   }
   checkNamespaceMemberExpression(namespace, expr) {
+    this.info.memberTargets.set(expr, {
+      kind: "namespaceMember",
+      name: expr.property
+    });
     const exported = namespace.exports.get(expr.property);
     if (!exported) {
       this.addError(expr.propertySpan.start, `Module namespace '${namespace.name}' does not export '${expr.property}'${suggestionSuffix(expr.property, namespace.exports.keys())}`);
@@ -175485,6 +175559,13 @@ ${this.indent(level)}}`;
         if (memberTarget?.kind === "staticThis") {
           return {
             code: propertyAccess(memberTarget.className, memberTarget.name),
+            precedence: PRECEDENCE.POSTFIX
+          };
+        }
+        if (memberTarget?.kind === "namespaceMember") {
+          const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
+          return {
+            code: expr.optional ? optionalPropertyAccess(object, memberTarget.name) : propertyAccess(object, memberTarget.name),
             precedence: PRECEDENCE.POSTFIX
           };
         }
@@ -180040,7 +180121,197 @@ function parse(tokens, file = "<input>") {
   return new Parser(tokens, file).parseProgram();
 }
 
+// Lib/math.trag
+var math_default = `// TRAGScript standard math helpers.
+// Import with: import { lerp, Vec2 } from "trag/math"
+
+export function lerp(a: float, b: float, t: float): float {
+  return a + (b - a) * t
+}
+
+export function clamp(value: float, min: float, max: float): float {
+  if (value < min) { return min }
+  if (value > max) { return max }
+  return value
+}
+
+export function deg2rad(degrees: float): float {
+  return degrees * Math.PI / 180
+}
+
+export function rad2deg(radians: float): float {
+  return radians * 180 / Math.PI
+}
+
+export function distance2D(ax: float, ay: float, bx: float, by: float): float {
+  const dx = bx - ax
+  const dy = by - ay
+  return Math.sqrt(dx * dx + dy * dy)
+}
+
+export struct Vec2 {
+  x: float
+  y: float
+}
+
+impl Vec2 {
+  fn length(): float {
+    return Math.sqrt(this.x * this.x + this.y * this.y)
+  }
+
+  fn add(other: Vec2): Vec2 {
+    return new Vec2(this.x + other.x, this.y + other.y)
+  }
+
+  fn scale(factor: float): Vec2 {
+    return new Vec2(this.x * factor, this.y * factor)
+  }
+
+  fn distanceTo(other: Vec2): float {
+    return distance2D(this.x, this.y, other.x, other.y)
+  }
+}
+`;
+
+// Lib/python.trag
+var python_default = `// Python-style collection helpers for TRAGScript.
+// Import with: import * as Py from "trag/python"
+
+export function range(start: int, ...rest: int[]): int[] {
+  var first = 0
+  var stop = start
+  var step = 1
+  if (rest.length > 0) {
+    first = start
+    stop = rest[0]
+  }
+  if (rest.length > 1) {
+    step = rest[1]
+  }
+  const values: int[] = []
+  if (step === 0) { return values }
+  var current = first
+  if (step > 0) {
+    while (current < stop) {
+      values.push(current)
+      current += step
+    }
+  } else {
+    while (current > stop) {
+      values.push(current)
+      current += step
+    }
+  }
+  return values
+}
+
+export function enumerate(items: dynamic): dynamic[] {
+  const pairs: dynamic[] = []
+  var index = 0
+  while (index < items.length) {
+    pairs.push([index, items[index]])
+    index += 1
+  }
+  return pairs
+}
+
+export function len(value: dynamic): int {
+  return value.length
+}
+
+export function sorted(items: dynamic[]): dynamic[] {
+  return items.slice().sort()
+}
+
+export function reversed(items: dynamic[]): dynamic[] {
+  return items.slice().reverse()
+}
+
+export function sum(items: dynamic[]): float {
+  var total: float = 0
+  for (const item of items) {
+    total += item
+  }
+  return total
+}
+`;
+
+// Lib/ruby.trag
+var ruby_default = `// Ruby-flavoured helpers for TRAGScript.
+// Import with: import { rand, clamp, repeatStr } from "trag/ruby"
+
+import { clamp as mathClamp } from "trag/math"
+
+export function rand(max: int = 100): int {
+  return Math.floor(Math.random() * max)
+}
+
+export function clamp(value: float, min: float, max: float): float {
+  return mathClamp(value, min, max)
+}
+
+export function repeatStr(text: String, count: int): String {
+  var result = ""
+  var index = 0
+  while (index < count) {
+    result += text
+    index += 1
+  }
+  return result
+}
+`;
+
+// Lib/lua.trag
+var lua_default = `// Lua-style table helpers for TRAGScript.
+// Import with: import { tableInsert, tableRemove, tableConcat } from "trag/lua"
+
+export function tableInsert(table: dynamic[], value: dynamic): void {
+  table.push(value)
+}
+
+export function tableRemove(table: dynamic[], index: int = -1): dynamic {
+  var actual = index
+  if (actual < 0) {
+    actual = table.length + actual
+  }
+  if (actual < 0 || actual >= table.length) {
+    return null
+  }
+  const removed = table[actual]
+  var index2 = actual
+  while (index2 < table.length - 1) {
+    table[index2] = table[index2 + 1]
+    index2 += 1
+  }
+  table.pop()
+  return removed
+}
+
+export function tableConcat(table: dynamic[], separator: String = ""): String {
+  var result = ""
+  var index = 0
+  while (index < table.length) {
+    if (index > 0) {
+      result += separator
+    }
+    result += table[index]
+    index += 1
+  }
+  return result
+}
+`;
+
+// src/stdlib.ts
+var EMBEDDED_LIBRARY_SOURCES = new Map([
+  ["math", math_default],
+  ["python", python_default],
+  ["ruby", ruby_default],
+  ["lua", lua_default]
+]);
+var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
+
 // src/modules.ts
+var MODULE_EXTENSIONS = [".trag", ".tragscript"];
 function hasModuleExtension(path) {
   return path.endsWith(".trag") || path.endsWith(".tragscript");
 }
@@ -180116,6 +180387,52 @@ function relativePosix(from, to) {
   }
   const up = Array.from({ length: fromParts.length - common }, () => "..");
   return [...up, ...toParts.slice(common)].join("/");
+}
+var LIBRARY_IMPORT_PREFIX = "trag/";
+function isLibrarySpecifier(specifier) {
+  return specifier.startsWith(LIBRARY_IMPORT_PREFIX);
+}
+function libraryDir() {
+  try {
+    const url = new URL("../Lib/", import.meta.url);
+    if (url.protocol !== "file:")
+      return;
+    const pathname = decodeURIComponent(url.pathname);
+    return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  } catch {
+    return;
+  }
+}
+function libraryCandidates(specifier) {
+  const subpath = specifier.slice(LIBRARY_IMPORT_PREFIX.length);
+  if (subpath.length === 0 || subpath.includes("\\") || subpath.startsWith("/")) {
+    return;
+  }
+  const parts = subpath.split("/");
+  if (parts.some((part) => part.length === 0 || part === "." || part === "..")) {
+    return;
+  }
+  if (hasModuleExtension(subpath))
+    return [subpath];
+  return MODULE_EXTENSIONS.map((extension) => `${subpath}${extension}`);
+}
+function resolveLibraryModule(specifier, host) {
+  if (!isLibrarySpecifier(specifier))
+    return;
+  const candidates = libraryCandidates(specifier);
+  if (!candidates)
+    return { candidates: [] };
+  const base = libraryDir() ?? "/Lib";
+  for (const candidate of candidates) {
+    const id = resolvePosix(base, candidate);
+    const source = host.readFile(id);
+    if (source !== undefined)
+      return { candidates, resolved: { id, source } };
+    const embedded = EMBEDDED_LIBRARY_SOURCES.get(stripModuleExtension(candidate) ?? candidate);
+    if (embedded !== undefined)
+      return { candidates, resolved: { id, source: embedded } };
+  }
+  return { candidates };
 }
 function defaultReadFile(path) {
   const proc = nodeProcess();
@@ -180198,6 +180515,43 @@ function compileModuleGraph(source, fileName, options = {}) {
       if (statement.kind !== "ImportDeclaration")
         continue;
       const location = statement.specifierSpan.start;
+      if (isLibrarySpecifier(statement.specifier)) {
+        const library = resolveLibraryModule(statement.specifier, host);
+        if (!library || library.candidates.length === 0) {
+          failHere({
+            line: location.line,
+            column: location.column,
+            message: `Invalid built-in library import '${statement.specifier}'`,
+            phase: "type"
+          });
+          continue;
+        }
+        if (!library.resolved) {
+          const base = libraryDir() ?? "/Lib";
+          const lookedFor = library.candidates.map((candidate) => resolvePosix(base, candidate)).join("' or '");
+          failHere({
+            line: location.line,
+            column: location.column,
+            message: `Cannot resolve built-in library '${statement.specifier}' (looked for '${lookedFor}')`,
+            phase: "type"
+          });
+          continue;
+        }
+        const target = library.resolved;
+        const cycleStart = visiting.indexOf(target.id);
+        if (cycleStart !== -1) {
+          const chain = [...visiting.slice(cycleStart), target.id].map(displayForCycle).join(" -> ");
+          failHere({
+            line: location.line,
+            column: location.column,
+            message: `Circular import detected: ${chain}`,
+            phase: "type"
+          });
+        }
+        const dependency = load2(target.id, target.id, target.source);
+        imports.set(statement, dependency);
+        continue;
+      }
       const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
       if (isExternal) {
         imports.set(statement, { exports: new Map, classes: new Map, external: true });
@@ -180581,7 +180935,7 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "1.1.0";
+var VERSION = "1.2.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]

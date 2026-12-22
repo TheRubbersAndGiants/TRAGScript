@@ -1,0 +1,49 @@
+// TRAGScript standard math helpers.
+// Import with: import { lerp, Vec2 } from "trag/math"
+
+export function lerp(a: float, b: float, t: float): float {
+  return a + (b - a) * t
+}
+
+export function clamp(value: float, min: float, max: float): float {
+  if (value < min) { return min }
+  if (value > max) { return max }
+  return value
+}
+
+export function deg2rad(degrees: float): float {
+  return degrees * Math.PI / 180
+}
+
+export function rad2deg(radians: float): float {
+  return radians * 180 / Math.PI
+}
+
+export function distance2D(ax: float, ay: float, bx: float, by: float): float {
+  const dx = bx - ax
+  const dy = by - ay
+  return Math.sqrt(dx * dx + dy * dy)
+}
+
+export struct Vec2 {
+  x: float
+  y: float
+}
+
+impl Vec2 {
+  fn length(): float {
+    return Math.sqrt(this.x * this.x + this.y * this.y)
+  }
+
+  fn add(other: Vec2): Vec2 {
+    return new Vec2(this.x + other.x, this.y + other.y)
+  }
+
+  fn scale(factor: float): Vec2 {
+    return new Vec2(this.x * factor, this.y * factor)
+  }
+
+  fn distanceTo(other: Vec2): float {
+    return distance2D(this.x, this.y, other.x, other.y)
+  }
+}

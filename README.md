@@ -70,9 +70,18 @@ puts(Greeting.greet("namespace"))
 
 - `export` is supported on top-level `function`, `class`, `const`, `let`, and `var` declarations, including `export async function`.
 - Imports support named bindings (`import { A, b } from "./path.trag"`), optional named aliases (`A as Alias`), and namespaces (`import * as Ns from "./path.tragscript"`).
-- Module paths must be relative and end in `.trag` or `.tragscript`. The compiler reads the imported files, checks exported functions/classes/values across modules, and rejects circular imports with the cycle path.
-- Emitted imports rewrite `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
+- Module paths must be relative and end in `.trag` or `.tragscript`, or use the built-in library prefix `trag/<name>` (for example `import { lerp, Vec2 } from "trag/math"` or `import * as Py from "trag/python"`). The compiler reads the imported files, checks exported functions/classes/values across modules, and rejects circular imports with the cycle path.
+- Built-in libraries live in [`Lib/`](Lib/) and are resolved to `Lib/<name>.trag` or `Lib/<name>.tragscript`; see [`Lib/README.md`](Lib/README.md) for the included modules and how to add one.
+- Emitted imports rewrite relative `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
+
+## v1.2.0
+
+v1.2.0 adds a bundled standard/community library under [`Lib/`](Lib/):
+
+- **Built-in `trag/<name>` imports:** `import { ... } from "trag/math"` and namespace imports such as `import * as Py from "trag/python"` resolve to `Lib/math.trag`, `Lib/python.trag`, and any other `.trag`/`.tragscript` module in `Lib/` (including nested subdirectories).
+- **Bundled libraries:** `Lib/math.trag` exports `lerp`, `clamp`, `deg2rad`, `rad2deg`, `distance2D`, and the `Vec2` struct with `length`, `add`, `scale`, and `distanceTo`; `Lib/python.trag` exports `range`, `enumerate`, `len`, `sorted`, `reversed`, and `sum`; `Lib/ruby.trag` exports `rand`, `clamp`, and `repeatStr`; `Lib/lua.trag` exports `tableInsert`, `tableRemove`, and `tableConcat`.
+- **Browser-safe resolution:** Library sources are also embedded via `src/stdlib.ts` with Bun's text loader, so `trag/<name>` imports resolve in browser builds without filesystem access. Contributor instructions live in [`Lib/README.md`](Lib/README.md).
 
 ## v1.1.0
 

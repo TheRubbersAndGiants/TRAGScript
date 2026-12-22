@@ -1406,6 +1406,15 @@ export class CodeGenerator {
             precedence: PRECEDENCE.POSTFIX,
           };
         }
+        if (memberTarget?.kind === "namespaceMember") {
+          const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
+          return {
+            code: expr.optional
+              ? optionalPropertyAccess(object, memberTarget.name)
+              : propertyAccess(object, memberTarget.name),
+            precedence: PRECEDENCE.POSTFIX,
+          };
+        }
         if (memberTarget) {
           const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
           return this.emitZeroArg(

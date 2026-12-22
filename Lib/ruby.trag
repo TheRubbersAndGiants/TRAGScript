@@ -1,0 +1,22 @@
+// Ruby-flavoured helpers for TRAGScript.
+// Import with: import { rand, clamp, repeatStr } from "trag/ruby"
+
+import { clamp as mathClamp } from "trag/math"
+
+export function rand(max: int = 100): int {
+  return Math.floor(Math.random() * max)
+}
+
+export function clamp(value: float, min: float, max: float): float {
+  return mathClamp(value, min, max)
+}
+
+export function repeatStr(text: String, count: int): String {
+  var result = ""
+  var index = 0
+  while (index < count) {
+    result += text
+    index += 1
+  }
+  return result
+}

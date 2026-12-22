@@ -15,6 +15,7 @@ import type {
   FunctionExpression,
   Identifier,
   ImportDeclaration,
+  ImplDeclaration,
   IndexExpression,
   MemberExpression,
   MethodDeclaration,
@@ -23,6 +24,7 @@ import type {
   Parameter,
   ReturnStatement,
   Statement,
+  StructDeclaration,
   SuperExpression,
   ThrowStatement,
   TryStatement,
@@ -214,7 +216,8 @@ export type ArrayZeroArgName =
 export type MemberTarget =
   | { kind: "stringAlias"; name: StringZeroArgName }
   | { kind: "arrayAlias"; name: ArrayZeroArgName | "join" | "length" }
-  | { kind: "staticThis"; className: string; name: string };
+  | { kind: "staticThis"; className: string; name: string }
+  | { kind: "namespaceMember"; name: string };
 
 export type CallTarget =
   | { kind: "builtin"; name: BuiltinName }
@@ -859,6 +862,7 @@ export class TypeChecker {
   /** Classes visible by unqualified type name within this module. */
   private readonly classByBindingName = new Map<string, ClassInfo>();
   private readonly classInfoByDeclaration = new Map<ClassDeclaration, ClassInfo>();
+  private readonly structInfoByDeclaration = new Map<StructDeclaration, ClassInfo>();
   private readonly handledTopLevelAmbients = new Set<Statement>();
   private programBody: Statement[] = [];
 
@@ -911,7 +915,8 @@ export class TypeChecker {
       if (
         statement.kind !== "VarDecl" &&
         statement.kind !== "FunctionDeclaration" &&
-        statement.kind !== "ClassDeclaration"
+        statement.kind !== "ClassDeclaration" &&
+        statement.kind !== "StructDeclaration"
       ) {
         continue;
       }
@@ -945,6 +950,11 @@ export class TypeChecker {
         }
       } else if (statement.kind === "ClassDeclaration") {
         const info = this.classInfoByDeclaration.get(statement);
+        if (info) {
+          exports.set(statement.name, { kind: "class", name: statement.name, info });
+        }
+      } else if (statement.kind === "StructDeclaration") {
+        const info = this.structInfoByDeclaration.get(statement);
         if (info) {
           exports.set(statement.name, { kind: "class", name: statement.name, info });
         }
@@ -1121,19 +1131,82 @@ export class TypeChecker {
   // Class preparation (two-pass so classes may reference each other)
   // -------------------------------------------------------------------------
 
+  private syntheticStructClass(
+    statement: StructDeclaration,
+    impls: ImplDeclaration[],
+  ): ClassDeclaration {
+    const members: ClassDeclaration["members"] = [];
+    const params: Parameter[] = [];
+    for (const field of statement.fields) {
+      members.push({
+        kind: "FieldDeclaration",
+        name: field.name,
+        declarationKind: "var",
+        typeAnnotation: field.typeAnnotation,
+        visibility: "public",
+        span: field.span,
+      });
+      params.push({
+        name: field.name,
+        typeAnnotation: field.typeAnnotation,
+        span: field.span,
+      });
+    }
+    if (params.length > 0) {
+      members.push({
+        kind: "ConstructorDeclaration",
+        params,
+        body: { kind: "Block", statements: [], span: statement.span },
+        visibility: "public",
+        span: statement.span,
+      });
+    }
+    for (const impl of impls) {
+      for (const method of impl.methods) members.push(method);
+    }
+    return {
+      kind: "ClassDeclaration",
+      name: statement.name,
+      typeParams: statement.typeParams,
+      members,
+      exported: statement.exported,
+      span: statement.span,
+    };
+  }
+
   private prepareClasses(body: Statement[], globalScope: Scope): void {
+    const implsByTarget = new Map<string, ImplDeclaration[]>();
     for (const statement of body) {
-      if (statement.kind !== "ClassDeclaration") continue;
-      const name = statement.name;
+      if (statement.kind !== "ImplDeclaration") continue;
+      const list = implsByTarget.get(statement.name) ?? [];
+      list.push(statement);
+      implsByTarget.set(statement.name, list);
+    }
+
+    for (const statement of body) {
+      let declaration: ClassDeclaration;
+      let structDeclaration: StructDeclaration | undefined;
+      if (statement.kind === "ClassDeclaration") {
+        declaration = statement;
+      } else if (statement.kind === "StructDeclaration") {
+        structDeclaration = statement;
+        declaration = this.syntheticStructClass(
+          statement,
+          implsByTarget.get(statement.name) ?? [],
+        );
+      } else {
+        continue;
+      }
+      const name = declaration.name;
       if (globalScope.hasCurrent(name)) {
-        this.addError(statement.span.start, `Cannot redeclare '${name}' in the same scope`);
+        this.addError(declaration.span.start, `Cannot redeclare '${name}' in the same scope`);
         continue;
       }
       const id = `${this.file}#${name}`;
       const info: ClassInfo = {
         name,
         id,
-        declaration: statement,
+        declaration,
         instanceType: instanceType(name, undefined, id),
         fields: new Map(),
         methods: new Map(),
@@ -1144,7 +1217,8 @@ export class TypeChecker {
       };
       this.classes.set(id, info);
       this.classByBindingName.set(name, info);
-      this.classInfoByDeclaration.set(statement, info);
+      this.classInfoByDeclaration.set(declaration, info);
+      if (structDeclaration) this.structInfoByDeclaration.set(structDeclaration, info);
       globalScope.define({ kind: "class", name, info });
     }
 
@@ -2486,14 +2560,14 @@ export class TypeChecker {
     }
   }
 
-  private checkStructDeclaration(statement: any, scope: Scope): void {
-    const name = statement.name as string;
-    const t = instanceType(name);
-    scope.define({ kind: "type", name, type: t } as any);
-    // constructor/factory
-    const params = (statement.fields ?? []).map((f: any) => this.resolveTypeNode(f.typeAnnotation, "value") ?? DYNAMIC);
-    scope.define({ kind: "function", name, type: functionType(params, t, params.length, false) } as any);
-    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false } as any);
+  private checkStructDeclaration(statement: StructDeclaration, scope: Scope): void {
+    const info = this.structInfoByDeclaration.get(statement);
+    if (!info) return;
+    if (scope !== this.globalScope) {
+      this.addError(statement.span.start, "Structs can only be declared at the top level");
+      return;
+    }
+    this.checkClass(info, scope);
   }
 
   private checkImplDeclaration(statement: any, scope: Scope): void {
@@ -3958,6 +4032,10 @@ export class TypeChecker {
     expr: CallExpression,
     scope: Scope,
   ): Type {
+    this.info.memberTargets.set(callee, {
+      kind: "namespaceMember",
+      name: callee.property,
+    });
     const exported = namespace.exports.get(callee.property);
     if (!exported) {
       this.checkUntypedArguments(expr.args, scope);
@@ -4847,6 +4925,10 @@ export class TypeChecker {
     namespace: NamespaceSymbol,
     expr: MemberExpression,
   ): Type {
+    this.info.memberTargets.set(expr, {
+      kind: "namespaceMember",
+      name: expr.property,
+    });
     const exported = namespace.exports.get(expr.property);
     if (!exported) {
       this.addError(

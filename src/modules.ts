@@ -11,6 +11,7 @@ import { generate } from "./codegen.ts";
 import { CompileError, attachSourceLine, type Diagnostic } from "./diagnostics.ts";
 import { tokenize } from "./lexer.ts";
 import { parse } from "./parser.ts";
+import { EMBEDDED_LIBRARY_SOURCES } from "./stdlib.ts";
 
 export const MODULE_EXTENSIONS = [".trag", ".tragscript"] as const;
 
@@ -114,6 +115,62 @@ function relativePosix(from: string, to: string): string {
   }
   const up = Array.from({ length: fromParts.length - common }, () => "..");
   return [...up, ...toParts.slice(common)].join("/");
+}
+
+export const LIBRARY_IMPORT_PREFIX = "trag/";
+
+function isLibrarySpecifier(specifier: string): boolean {
+  return specifier.startsWith(LIBRARY_IMPORT_PREFIX);
+}
+
+function libraryDir(): string | undefined {
+  try {
+    const url = new URL("../Lib/", import.meta.url);
+    if (url.protocol !== "file:") return undefined;
+    const pathname = decodeURIComponent(url.pathname);
+    return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+function libraryCandidates(specifier: string): string[] | undefined {
+  const subpath = specifier.slice(LIBRARY_IMPORT_PREFIX.length);
+  if (subpath.length === 0 || subpath.includes("\\") || subpath.startsWith("/")) {
+    return undefined;
+  }
+  const parts = subpath.split("/");
+  if (parts.some((part) => part.length === 0 || part === "." || part === "..")) {
+    return undefined;
+  }
+  if (hasModuleExtension(subpath)) return [subpath];
+  return MODULE_EXTENSIONS.map((extension) => `${subpath}${extension}`);
+}
+
+interface ResolvedLibraryModule {
+  id: string;
+  source: string;
+}
+
+function resolveLibraryModule(
+  specifier: string,
+  host: ModuleHost,
+): { candidates: string[]; resolved?: ResolvedLibraryModule } | undefined {
+  if (!isLibrarySpecifier(specifier)) return undefined;
+  const candidates = libraryCandidates(specifier);
+  if (!candidates) return { candidates: [] };
+
+  const base = libraryDir() ?? "/Lib";
+  for (const candidate of candidates) {
+    const id = resolvePosix(base, candidate);
+    const source = host.readFile(id);
+    if (source !== undefined) return { candidates, resolved: { id, source } };
+    const embedded = EMBEDDED_LIBRARY_SOURCES.get(
+      stripModuleExtension(candidate) ?? candidate,
+    );
+    if (embedded !== undefined) return { candidates, resolved: { id, source: embedded } };
+  }
+  return { candidates };
 }
 
 type FsLike = { readFileSync(path: string, encoding: "utf8"): string };
@@ -237,6 +294,50 @@ export function compileModuleGraph(
     for (const statement of ast.body) {
       if (statement.kind !== "ImportDeclaration") continue;
       const location = statement.specifierSpan.start;
+
+      if (isLibrarySpecifier(statement.specifier)) {
+        const library = resolveLibraryModule(statement.specifier, host);
+        if (!library || library.candidates.length === 0) {
+          failHere({
+            line: location.line,
+            column: location.column,
+            message: `Invalid built-in library import '${statement.specifier}'`,
+            phase: "type",
+          });
+          continue;
+        }
+        if (!library.resolved) {
+          const base = libraryDir() ?? "/Lib";
+          const lookedFor = library.candidates
+            .map((candidate) => resolvePosix(base, candidate))
+            .join("' or '");
+          failHere({
+            line: location.line,
+            column: location.column,
+            message: `Cannot resolve built-in library '${statement.specifier}' (looked for '${lookedFor}')`,
+            phase: "type",
+          });
+          continue;
+        }
+
+        const target = library.resolved;
+        const cycleStart = visiting.indexOf(target.id);
+        if (cycleStart !== -1) {
+          const chain = [...visiting.slice(cycleStart), target.id]
+            .map(displayForCycle)
+            .join(" -> ");
+          failHere({
+            line: location.line,
+            column: location.column,
+            message: `Circular import detected: ${chain}`,
+            phase: "type",
+          });
+        }
+
+        const dependency = load(target.id, target.id, target.source);
+        imports.set(statement, dependency);
+        continue;
+      }
 
       const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
       if (isExternal) {
