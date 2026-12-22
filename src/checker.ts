@@ -64,7 +64,15 @@ import {
 } from "./types.ts";
 import type { SourceLocation, SourceSpan } from "./token.ts";
 
-export type BuiltinName = "trace" | "puts" | "print" | "sleep" | "wait";
+export type BuiltinName =
+  | "trace"
+  | "puts"
+  | "print"
+  | "println"
+  | "echo"
+  | "say"
+  | "sleep"
+  | "wait";
 export type CollectionHelperName =
   | "each"
   | "forEach"
@@ -105,9 +113,13 @@ export type StringAliasName =
   | "upcase"
   | "include?"
   | "includes"
+  | "contains"
   | "empty?"
   | "isEmpty"
   | "trim"
+  | "strip"
+  | "lower"
+  | "upper"
   | "trimStart"
   | "trimEnd"
   | "toLowerCase"
@@ -123,14 +135,17 @@ export type StringAliasName =
   | "last"
   | "size"
   | "count"
+  | "len"
   | "length";
 export type ArrayAliasName =
   | "include?"
   | "includes"
+  | "contains"
   | "empty?"
   | "isEmpty"
   | "join"
   | "push"
+  | "append"
   | "pop"
   | "shift"
   | "unshift"
@@ -151,6 +166,7 @@ export type ArrayAliasName =
   | "flatten"
   | "size"
   | "count"
+  | "len"
   | "length"
   | SortName;
 
@@ -160,6 +176,9 @@ export type StringZeroArgName =
   | "empty?"
   | "isEmpty"
   | "trim"
+  | "strip"
+  | "lower"
+  | "upper"
   | "trimStart"
   | "trimEnd"
   | "toLowerCase"
@@ -168,7 +187,8 @@ export type StringZeroArgName =
   | "first"
   | "last"
   | "size"
-  | "count";
+  | "count"
+  | "len";
 
 export type ArrayZeroArgName =
   | "empty?"
@@ -188,6 +208,7 @@ export type ArrayZeroArgName =
   | "flatten"
   | "size"
   | "count"
+  | "len"
   | SortName;
 
 export type MemberTarget =
@@ -296,6 +317,7 @@ export const BROWSER_GLOBAL_NAMES = [
   "Boolean",
   "Object",
   "THREE",
+  "Two",
   "process",
   "Buffer",
   "__dirname",
@@ -395,9 +417,13 @@ const STRING_METHOD_NAMES: readonly string[] = [
   "upcase",
   "include?",
   "includes",
+  "contains",
   "empty?",
   "isEmpty",
   "trim",
+  "strip",
+  "lower",
+  "upper",
   "trimStart",
   "trimEnd",
   "toLowerCase",
@@ -413,16 +439,19 @@ const STRING_METHOD_NAMES: readonly string[] = [
   "last",
   "size",
   "count",
+  "len",
   "length",
 ];
 
 const ARRAY_METHOD_NAMES: readonly string[] = [
   "include?",
   "includes",
+  "contains",
   "empty?",
   "isEmpty",
   "join",
   "push",
+  "append",
   "pop",
   "shift",
   "unshift",
@@ -443,6 +472,7 @@ const ARRAY_METHOD_NAMES: readonly string[] = [
   "flatten",
   "size",
   "count",
+  "len",
   "length",
   ...SORT_NAMES,
 ];
@@ -451,6 +481,9 @@ const STRING_ZERO_ARG_NAMES = new Set<string>([
   "downcase",
   "upcase",
   "trim",
+  "strip",
+  "lower",
+  "upper",
   "trimStart",
   "trimEnd",
   "toLowerCase",
@@ -462,6 +495,7 @@ const STRING_ZERO_ARG_NAMES = new Set<string>([
   "last",
   "size",
   "count",
+  "len",
 ]);
 
 const ARRAY_ZERO_ARG_NAMES = new Set<string>([
@@ -482,6 +516,7 @@ const ARRAY_ZERO_ARG_NAMES = new Set<string>([
   "flatten",
   "size",
   "count",
+  "len",
   ...SORT_NAMES,
 ]);
 
@@ -664,7 +699,7 @@ const LONG_MAX = 9_223_372_036_854_775_807;
 
 function createBuiltinScope(): Scope {
   const scope = new Scope();
-  for (const name of ["trace", "puts", "print"] as const) {
+  for (const name of ["trace", "puts", "print", "println", "echo", "say"] as const) {
     scope.define({
       kind: "function",
       name,
@@ -965,11 +1000,12 @@ export class TypeChecker {
           continue;
         }
 
-        const exported = moduleExports.get(binding.imported);
+        const importedName = binding.kind === "default" ? "default" : binding.imported;
+        const exported = moduleExports.get(importedName);
         if (!exported) {
           this.addError(
             binding.span.start,
-            `Module '${statement.specifier}' does not export '${binding.imported}'${suggestionSuffix(binding.imported, moduleExports.keys())}`,
+            `Module '${statement.specifier}' does not export '${importedName}'${suggestionSuffix(importedName, moduleExports.keys())}`,
           );
           continue;
         }
@@ -1819,21 +1855,40 @@ export class TypeChecker {
       }
 
       case "NamedType": {
-        if (node.name === "void") {
+        const typeNameAliases: Record<string, string> = {
+          str: "String",
+          Int: "int",
+          UInt: "uint",
+          Float: "float",
+          Double: "double",
+          Boolean: "bool",
+          i32: "int",
+          i64: "long",
+          u32: "uint",
+          u64: "ulong",
+          f32: "float",
+          f64: "double",
+          Unit: "void",
+          number: "double",
+        };
+        const normalizedName = Object.hasOwn(typeNameAliases, node.name)
+          ? typeNameAliases[node.name]!
+          : node.name;
+        if (normalizedName === "void") {
           if (position === "return") return VOID;
           this.addError(node.span.start, "Type 'void' is only allowed as a function return type");
           return ERROR_TYPE;
         }
 
-        if (node.name === "dynamic") return DYNAMIC;
+        if (normalizedName === "dynamic") return DYNAMIC;
 
-        const named = NAMED_TYPES[node.name];
+        const named = NAMED_TYPES[normalizedName];
         if (named) return named;
 
-        const classInfo = this.classByBindingName.get(node.name);
+        const classInfo = this.classByBindingName.get(normalizedName);
         if (classInfo) return classInfo.instanceType;
 
-        const browserType = browserTypeForName(node.name);
+        const browserType = browserTypeForName(normalizedName);
         if (browserType) return browserType;
 
         // Treat unknown type params as dynamic (supports generics).
@@ -1957,13 +2012,17 @@ export class TypeChecker {
 
   private collectStaticWarnings(body: Statement[]): void {
     const malicious = new RegExp(
-      String.raw`(?:\bos\.(?:remove|unlink|rmdir|system)\b|\b(?:rmSync|unlinkSync|rmdirSync|execSync|spawnSync)\b|\bfs\.(?:rm|unlink)\b|\bchild_process\b|\bBun\.spawn\b|\bDeno\.remove\b)`,
+      String.raw`(?:\bos\.(?:remove|unlink|rmdir|system|execute)\b|\bio\.popen\b|\bsubprocess\b|\bProcess\.Start\b|\b(?:rmSync|unlinkSync|rmdirSync|execSync|spawnSync)\b|\bfs\.(?:rm|unlink)\b|\bchild_process\b|\bBun\.spawn\b|\bDeno\.remove\b)`,
     );
     const maliciousPaths = [
       "os.remove",
       "os.unlink",
       "os.rmdir",
       "os.system",
+      "os.execute",
+      "io.popen",
+      "subprocess",
+      "Process.Start",
       "rmSync",
       "unlinkSync",
       "rmdirSync",
@@ -2105,6 +2164,7 @@ export class TypeChecker {
             (target) =>
               path === target ||
               path.endsWith(`.${target}`) ||
+              path.startsWith(`${target}.`) ||
               (target.includes(".") && path.endsWith(target)),
           ) || (path === "require" && literal.includes("child_process"));
         if (suspicious) {
@@ -2128,6 +2188,80 @@ export class TypeChecker {
 
     const INFINITE_MESSAGE =
       "Potential infinite loop detected (no break, return, or sleep/wait)";
+    const staticTruthiness = (expr: Expression | undefined): boolean | undefined => {
+      if (!expr) return undefined;
+      switch (expr.kind) {
+        case "BooleanLiteral":
+          return expr.value;
+        case "NumberLiteral":
+          return expr.value !== 0;
+        case "StringLiteral":
+          return expr.value.length > 0;
+        case "NullLiteral":
+          return false;
+        case "UnaryExpression": {
+          if (expr.operator === "!") {
+            const inner = staticTruthiness(expr.operand);
+            return inner === undefined ? undefined : !inner;
+          }
+          return undefined;
+        }
+        case "BinaryExpression": {
+          const constant = (node: Expression): { kind: "number" | "string" | "boolean" | "null"; value: number | string | boolean | null } | undefined => {
+            if (node.kind === "NumberLiteral") return { kind: "number", value: node.value };
+            if (node.kind === "StringLiteral") return { kind: "string", value: node.value };
+            if (node.kind === "BooleanLiteral") return { kind: "boolean", value: node.value };
+            if (node.kind === "NullLiteral") return { kind: "null", value: null };
+            if (node.kind === "UnaryExpression" && (node.operator === "-" || node.operator === "+")) {
+              const inner = constant(node.operand);
+              if (inner?.kind === "number" && typeof inner.value === "number") {
+                return { kind: "number", value: node.operator === "-" ? -inner.value : inner.value };
+              }
+            }
+            return undefined;
+          };
+          const left = constant(expr.left);
+          const right = constant(expr.right);
+          if (left && right) {
+            const equal = left.kind === right.kind && left.value === right.value;
+            switch (expr.operator) {
+              case "==":
+              case "===":
+                return equal;
+              case "!=":
+              case "!==":
+                return !equal;
+            }
+          }
+          if (expr.operator === "&&") {
+            const l = staticTruthiness(expr.left);
+            if (l === false) return false;
+            if (l === true) return staticTruthiness(expr.right);
+          }
+          if (expr.operator === "||") {
+            const l = staticTruthiness(expr.left);
+            if (l === true) return true;
+            if (l === false) return staticTruthiness(expr.right);
+          }
+          return undefined;
+        }
+        default:
+          return undefined;
+      }
+    };
+    const isNonThrottlingSleep = (call: Record<string, unknown> | undefined): boolean => {
+      if (!call || call.kind !== "CallExpression") return false;
+      const callee = call.callee as Expression | undefined;
+      if (
+        callee?.kind !== "Identifier" ||
+        (callee.name !== "sleep" && callee.name !== "wait")
+      ) {
+        return false;
+      }
+      const first = (call.args as Expression[] | undefined)?.[0];
+      const literal = numericLiteralOf(first);
+      return literal !== undefined && literal.value <= 0;
+    };
     const checkBody = (
       body: BlockStatement,
       allowBreak: boolean,
@@ -2148,7 +2282,26 @@ export class TypeChecker {
         ) {
           return;
         }
-        if (kind === "Return" || kind === "Throw" || kind === "AwaitExpression") {
+        if (kind === "If") {
+          const truth = staticTruthiness(node.test as Expression | undefined);
+          if (truth === false) {
+            if (node.alternate) walkStmt(node.alternate, breakAllowed);
+            return;
+          }
+          if (truth === true) {
+            if (node.consequent) walkStmt(node.consequent, breakAllowed);
+            return;
+          }
+        }
+        if (kind === "Return" || kind === "Throw") {
+          terminating = true;
+          return;
+        }
+        if (kind === "AwaitExpression") {
+          const argument = node.argument as Record<string, unknown> | undefined;
+          if (isNonThrottlingSleep(argument)) {
+            return;
+          }
           terminating = true;
           return;
         }
@@ -2157,15 +2310,18 @@ export class TypeChecker {
           return;
         }
         if (kind === "CallExpression") {
-          if (this.info.asyncCalls.has(value as CallExpression)) {
-            terminating = true;
-            return;
-          }
           const callee = node.callee as Expression | undefined;
           if (
             callee?.kind === "Identifier" &&
             (callee.name === "sleep" || callee.name === "wait")
           ) {
+            if (isNonThrottlingSleep(node)) {
+              return;
+            }
+            terminating = true;
+            return;
+          }
+          if (this.info.asyncCalls.has(value as CallExpression)) {
             terminating = true;
             return;
           }
@@ -2173,6 +2329,7 @@ export class TypeChecker {
         const nextBreakAllowed =
           breakAllowed &&
           kind !== "While" &&
+          kind !== "DoWhile" &&
           kind !== "ForIn" &&
           kind !== "ForOf";
         for (const [key, child] of Object.entries(node)) {
@@ -2249,6 +2406,12 @@ export class TypeChecker {
         break;
       case "While":
         this.checkWhileStatement(statement, scope);
+        break;
+      case "DoWhile":
+        this.checkCondition(statement.test, scope);
+        this.loopDepth++;
+        this.checkStatement(statement.body, scope);
+        this.loopDepth--;
         break;
       case "ForIn":
         this.checkForInStatement(statement, scope);
@@ -3416,6 +3579,29 @@ export class TypeChecker {
     callee: MemberExpression,
     scope: Scope,
   ): Type {
+    if (callee.property === "tap") {
+      const receiverType = this.checkValueExpression(callee.object, scope);
+      if (expr.args.length !== 1) {
+        this.checkUntypedArguments(expr.args, scope);
+        this.addError(
+          expr.span.start,
+          `Method '.tap' expects 1 argument, but got ${expr.args.length}`,
+        );
+      } else {
+        const tapParamType =
+          receiverType.kind === "void" ||
+          receiverType.kind === "dynamic" ||
+          receiverType.kind === "object"
+            ? DYNAMIC
+            : receiverType;
+        this.checkValueExpression(
+          expr.args[0]!,
+          scope,
+          functionType([tapParamType], DYNAMIC),
+        );
+      }
+      return receiverType;
+    }
     if (["times","upto","downto","toBase","fromBase","toInt","toFloat","padStart","padEnd","repeat","slice","charAt","find","findIndex","some","every","reduce","chunk","zip","groupBy"].includes(callee.property)) {
       this.checkUntypedArguments(expr.args, scope);
       this.checkValueExpression(callee.object, scope);
@@ -3651,6 +3837,7 @@ export class TypeChecker {
         switch (name) {
           case "include?":
           case "includes":
+          case "contains":
             arity(1, 1);
             return BOOL;
           case "empty?":
@@ -3659,6 +3846,7 @@ export class TypeChecker {
             return BOOL;
           case "size":
           case "count":
+          case "len":
           case "length":
             arity(0, 0);
             return INT;
@@ -3712,6 +3900,7 @@ export class TypeChecker {
         switch (name) {
           case "include?":
           case "includes":
+          case "contains":
             if (count !== 1) arityError("1 argument");
             return BOOL;
           case "empty?":
@@ -3720,6 +3909,7 @@ export class TypeChecker {
             return BOOL;
           case "size":
           case "count":
+          case "len":
           case "length":
             if (count !== 0) arityError("0 arguments");
             return INT;
@@ -3727,6 +3917,7 @@ export class TypeChecker {
             if (count > 1) arityError("0 to 1 arguments");
             return STRING;
           case "push":
+          case "append":
           case "unshift":
             return INT;
           case "pop":
@@ -3885,6 +4076,9 @@ export class TypeChecker {
       case "downcase":
       case "upcase":
       case "trim":
+      case "strip":
+      case "lower":
+      case "upper":
       case "trimStart":
       case "trimEnd":
       case "toLowerCase":
@@ -3896,6 +4090,7 @@ export class TypeChecker {
         return zeroString();
       case "size":
       case "count":
+      case "len":
       case "length":
         return this.checkCallArguments(
           { params: [], minArgs: 0, returnType: INT },
@@ -3917,6 +4112,7 @@ export class TypeChecker {
         );
       case "include?":
       case "includes":
+      case "contains":
         return this.checkCallArguments(
           { params: [STRING], minArgs: 1, returnType: BOOL },
           expr.args,
@@ -3991,6 +4187,7 @@ export class TypeChecker {
     switch (name) {
       case "include?":
       case "includes":
+      case "contains":
         return this.checkCallArguments(
           { params: [receiver.element], minArgs: 1, returnType: BOOL },
           expr.args,
@@ -4004,6 +4201,7 @@ export class TypeChecker {
         return zero(BOOL);
       case "size":
       case "count":
+      case "len":
       case "length":
         return zero(INT);
       case "join":
@@ -4045,6 +4243,7 @@ export class TypeChecker {
           expr.span,
         );
       case "push":
+      case "append":
       case "unshift": {
         for (let i = 0; i < expr.args.length; i++) {
           const arg = expr.args[i]!;
@@ -4241,7 +4440,7 @@ export class TypeChecker {
         this.checkUntypedArguments(expr.args, scope);
         this.addError(
           callee.span.start,
-          `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print"])}`,
+          `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print", "println", "echo", "say"])}`,
         );
         return ERROR_TYPE;
       }
@@ -4718,7 +4917,7 @@ export class TypeChecker {
           name: expr.property as ArrayZeroArgName,
         });
         if (expr.property === "empty?" || expr.property === "isEmpty") return BOOL;
-        if (expr.property === "size" || expr.property === "count") return INT;
+        if (expr.property === "size" || expr.property === "count" || expr.property === "len") return INT;
         return DYNAMIC;
       }
       if (STRING_ZERO_ARG_NAMES.has(expr.property)) {
@@ -4728,7 +4927,7 @@ export class TypeChecker {
         });
         return expr.property === "empty?" || expr.property === "isEmpty"
           ? BOOL
-          : expr.property === "size" || expr.property === "count"
+          : expr.property === "size" || expr.property === "count" || expr.property === "len"
             ? INT
             : STRING;
       }
@@ -4800,10 +4999,10 @@ export class TypeChecker {
           name: expr.property as StringZeroArgName,
         });
         if (expr.property === "empty?" || expr.property === "isEmpty") return BOOL;
-        if (expr.property === "size" || expr.property === "count") return INT;
+        if (expr.property === "size" || expr.property === "count" || expr.property === "len") return INT;
         return STRING;
       }
-      if (expr.property === "length" || expr.property === "size" || expr.property === "count") return INT;
+      if (expr.property === "length" || expr.property === "size" || expr.property === "count" || expr.property === "len") return INT;
       if (expr.property === "lines" || expr.property === "words" || expr.property === "chars") return arrayType(STRING);
       if (expr.property === "toInt") return INT;
       if (expr.property === "toFloat") return DOUBLE;
@@ -4822,7 +5021,7 @@ export class TypeChecker {
     }
 
     if (objectTypeValue.kind === "array") {
-      if (expr.property === "length") return INT;
+      if (expr.property === "length" || expr.property === "len") return INT;
       if (expr.property === "size" || expr.property === "count") {
         this.info.memberTargets.set(expr, { kind: "arrayAlias", name: expr.property as any });
         return INT;
@@ -4845,7 +5044,7 @@ export class TypeChecker {
           name: expr.property as ArrayZeroArgName,
         });
         if (expr.property === "empty?" || expr.property === "isEmpty") return BOOL;
-        if (expr.property === "size" || expr.property === "count") return INT;
+        if (expr.property === "size" || expr.property === "count" || expr.property === "len") return INT;
         if (expr.property === "first" || expr.property === "last") {
           return objectTypeValue.element;
         }

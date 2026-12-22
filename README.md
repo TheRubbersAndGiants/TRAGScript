@@ -74,6 +74,20 @@ puts(Greeting.greet("namespace"))
 - Emitted imports rewrite `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
 
+## v1.1.0
+
+v1.1.0 is a strictly additive, backwards-compatible TIMTOWTDI expansion:
+
+- **Polyglot blocks:** Added `luacode`, `pythoncode` / `pycode`, `rubycode` / `rbcode`, `dartcode`, `swiftcode`, `kotlincode`, `csharpcode`, and `cscode` raw blocks with browser-safe lowerings to JavaScript. Malicious-code scanning now also covers `os.execute`, `io.popen`, `subprocess`, and `Process.Start`.
+- **Two.js:** Added the ambient `Two` global alongside `THREE` and browser globals, plus default imports via `import Two from "two.js"`.
+- **Infinite-loop warnings:** `sleep(0)` / `wait(0)` (and other numeric literal arguments `<= 0`) no longer count as throttling, and statically falsy guarded `break` / `return` statements (e.g. `break if false`, `if 0 is 1 { break }`, `if 5 == 1 { return }`) are treated as unreachable when deciding whether an infinite loop exits.
+- **Ruby/Lua `do ... end` blocks:** Functions/methods, classes/structs/impls/interfaces, `if`/`elsif`/`else`, `while`/`until`/`loop`, `for ... do ... end`, and `try`/`catch`/`finally` accept `do ... end` bodies. Trailing Ruby call blocks work with `items.each do |x| ... end`, `items.map do (x) ... end`, and `5.times do ... end`. `do` / `end` remain valid property names after `.` and `?.`, and `do { ... } while (cond)` is preserved.
+- **Keyword/literal aliases:** `self` → `this`, `None` → `null`, `True` → `true`, `False` → `false`, `pass` as a no-op, `elseif` → `elsif`, `local` → `let`, `val` → `const`, `fun` → `function`, `when` / `switch` → match, `raise` → `throw`, and `except` → `catch`. All aliases remain valid as property names after `.` / `?.`.
+- **Type aliases:** `str` → `String`, `Int` → `int`, `UInt` → `uint`, `Float` → `float`, `Double` → `double`, `Boolean` → `bool`, `i32` / `i64` → `int` / `long`, `u32` / `u64` → `uint` / `ulong`, `f32` / `f64` → `float` / `double`, `Unit` → `void`, and `number` → `double`.
+- **Built-ins and helpers:** `println`, `echo`, and `say` compile to `console.log`; `.append` → `.push`, `.contains` → `.includes`, `.strip` → `.trim()`, `.lower` / `.upper` → `.toLowerCase()` / `.toUpperCase()`, and `.len` → `.length` for arrays, strings, and dynamic values. `.tap(callback)` works on any value: it calls the callback with the receiver and returns the receiver.
+- **Operators and literals:** Confirmed runtime/type support for `??=`, `||=`, `&&=`, hex/binary/octal numeric literals with underscores (`0xff`, `0b1010`, `0o17`, `1_000`), and `n.times` with the new aliases.
+- **Editor syntax:** Both TextMate grammars (and the VS Code wrapper) now highlight the new keywords, type aliases, globals, and `*code` block keywords.
+
 ## v1.0.0
 
 v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1 mappings):

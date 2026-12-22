@@ -106,8 +106,6 @@ const ASSIGNMENT_OPERATORS = new Set<TokenKind>([
 const UNSUPPORTED_ASSIGNMENT_OPERATORS = new Set<TokenKind>([]);
 
 const UNSUPPORTED_CONTROL_KEYWORDS = new Set<TokenKind>([
-  "do",
-  "switch",
   "case",
   "default",
 ]);
@@ -130,6 +128,36 @@ function describeToken(token: Token): string {
   if (token.kind === "number" || token.kind === "string") return token.lexeme;
   return `'${token.lexeme}'`;
 }
+
+const ALIAS_IDENTIFIER_LEXEMES: ReadonlySet<string> = new Set([
+  "variable",
+  "constant",
+  "procedure",
+  "sub",
+  "func",
+  "method",
+  "repeat",
+  "whenever",
+  "until",
+  "otherwise",
+  "elif",
+  "elseif",
+  "yields",
+  "nothing",
+  "nil",
+  "None",
+  "yes",
+  "no",
+  "True",
+  "False",
+  "self",
+  "local",
+  "val",
+  "fun",
+  "raise",
+  "except",
+  "when",
+]);
 
 export class Parser {
   private readonly tokens: Token[];
@@ -241,6 +269,14 @@ export class Parser {
     );
   }
 
+  private expectAliasableName(message: string): Token {
+    const token = this.current();
+    if (token.kind !== "identifier" && !ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme)) {
+      this.fail(token, message);
+    }
+    return this.advance();
+  }
+
   private expectWord(word: string, message?: string): Token {
     const token = this.current();
     if ((token.kind === "identifier" || /^[A-Za-z_$]/.test(token.lexeme)) && token.lexeme === word) return this.advance();
@@ -264,6 +300,17 @@ export class Parser {
 
   private parseStatement(): Statement {
     const token = this.current();
+
+    if (
+      ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme) &&
+      (this.peek().kind === "." ||
+        this.peek().kind === "?." ||
+        this.peek().kind === "(" ||
+        this.peek().kind === "[" ||
+        this.peek().kind === "=")
+    ) {
+      return this.parseExpressionOrAssignmentOrPostfix();
+    }
 
     switch (token.kind) {
       case "var":
@@ -303,10 +350,39 @@ export class Parser {
         return this.parseTryStatement();
       case "throw":
         return this.parseThrowStatement();
+      case "do":
+        if (this.peek().kind === "{") return this.parseDoWhileStatement();
+        return this.parseDoEndBlock();
+      case "switch":
+        return this.parseExpressionOrAssignmentOrPostfix();
       default:
         break;
     }
 
+    if (
+      token.kind === "identifier" &&
+      token.lexeme === "pass" &&
+      (this.peek().kind === ";" ||
+        this.peek().kind === "}" ||
+        this.peek().kind === "eof" ||
+        this.peek().kind === "else" ||
+        this.peek().kind === "elsif" ||
+        this.peek().kind === "catch" ||
+        this.peek().kind === "finally" ||
+        this.peek().lexeme === "end" ||
+        this.peek().lexeme === "elsif" ||
+        this.peek().lexeme === "catch" ||
+        this.peek().lexeme === "finally" ||
+        this.peek().leadingNewline)
+    ) {
+      const passToken = this.advance();
+      this.consumeStatementTerminator();
+      return {
+        kind: "Block",
+        statements: [],
+        span: passToken.span,
+      };
+    }
     if (token.kind === "identifier" && token.lexeme === "type" && this.peek().kind === "identifier") {
       return this.parseTypeAliasDeclaration();
     }
@@ -417,7 +493,8 @@ export class Parser {
     const importToken = this.expect("import");
     const bindings: ImportBinding[] = [];
 
-    if (this.match("{")) {
+    const parseNamedBindings = (): void => {
+      this.expect("{");
       if (this.check("}")) {
         this.fail(this.current(), "Expected at least one imported name");
       }
@@ -440,6 +517,11 @@ export class Parser {
         if (this.check("}")) break;
       }
       this.expect("}", "Expected '}' after import list");
+    };
+
+    if (this.match("{")) {
+      this.pos--;
+      parseNamedBindings();
     } else if (this.match("*")) {
       if (!this.match("as")) {
         this.fail(this.current(), "Expected 'as' after '*' in namespace import");
@@ -450,10 +532,31 @@ export class Parser {
         local: localToken.lexeme,
         span: localToken.span,
       });
+    } else if (this.isNameToken(this.current())) {
+      // Default import: `import Two from "two.js"`.
+      const localToken = this.advance();
+      bindings.push({
+        kind: "default",
+        local: localToken.lexeme,
+        span: localToken.span,
+      });
+      if (this.match(",")) {
+        if (this.check("{")) {
+          parseNamedBindings();
+        } else if (this.match("*")) {
+          if (!this.match("as")) {
+            this.fail(this.current(), "Expected 'as' after '*' in namespace import");
+          }
+          const nsToken = this.expect("identifier", "Expected namespace name after 'as'");
+          bindings.push({ kind: "namespace", local: nsToken.lexeme, span: nsToken.span });
+        } else {
+          this.fail(this.current(), "Expected '{ ... }' or '* as Name' after ',' in import");
+        }
+      }
     } else {
       this.fail(
         this.current(),
-        "Expected '{ ... }' or '* as Name' after 'import'",
+        "Expected '{ ... }', '* as Name', or a default import name after 'import'",
       );
     }
 
@@ -513,6 +616,73 @@ export class Parser {
     };
   }
 
+  private isEndToken(token: Token = this.current()): boolean {
+    return token.kind === "identifier" && token.lexeme === "end";
+  }
+
+  private parseDoEndBlock(): BlockStatement {
+    const open = this.expect("do");
+    const statements: Statement[] = [];
+    while (!this.isEndToken() && !this.check("}") && !this.check("eof")) {
+      if (this.match(";")) continue;
+      statements.push(this.parseStatement());
+    }
+    if (!this.isEndToken()) {
+      this.fail(this.current(), "Expected 'end' to close 'do' block");
+    }
+    const close = this.advance();
+    return {
+      kind: "Block",
+      statements,
+      span: { start: open.span.start, end: close.span.end },
+    };
+  }
+
+  private parseDoClauseBody(terminators: readonly string[]): BlockStatement {
+    const startToken = this.current();
+    const statements: Statement[] = [];
+    while (!this.check("eof")) {
+      const token = this.current();
+      if (
+        terminators.includes(token.lexeme) ||
+        terminators.includes(token.kind)
+      ) {
+        break;
+      }
+      if (this.isEndToken() || this.check("}")) break;
+      if (this.match(";")) continue;
+      statements.push(this.parseStatement());
+    }
+    const endLoc = this.previous().span.end;
+    return {
+      kind: "Block",
+      statements,
+      span: { start: startToken.span.start, end: endLoc },
+    };
+  }
+
+  private parseBodyOpen(context: string): "}" | "end" {
+    if (this.check("{")) {
+      this.advance();
+      return "}";
+    }
+    if (this.check("do")) {
+      this.advance();
+      return "end";
+    }
+    this.fail(this.current(), `Expected '{' or 'do' ${context}`);
+  }
+
+  private isBodyClose(close: "}" | "end"): boolean {
+    return close === "}" ? this.check("}") : this.isEndToken();
+  }
+
+  private expectBodyClose(close: "}" | "end", context: string): Token {
+    if (close === "}") return this.expect("}", `Expected '}' to close ${context}`);
+    if (this.isEndToken()) return this.advance();
+    this.fail(this.current(), `Expected 'end' to close ${context}`);
+  }
+
   private syntheticBlock(statement: Statement): BlockStatement {
     return {
       kind: "Block",
@@ -523,7 +693,28 @@ export class Parser {
 
   private parseStatementBody(): BlockStatement {
     if (this.check("{")) return this.parseBlockStatement();
+    if (this.check("do")) return this.parseDoEndBlock();
     return this.syntheticBlock(this.parseStatement());
+  }
+
+  private parseDoWhileStatement(): Statement {
+    const start = this.expect("do");
+    const body = this.parseBlockStatement();
+    this.expect("while", "Expected 'while' after 'do { ... }' block");
+    let test: Expression;
+    if (this.match("(")) {
+      test = this.parseExpression();
+      this.expect(")", "Expected ')' after do-while condition");
+    } else {
+      test = this.parseCondition();
+    }
+    this.consumeStatementTerminator();
+    return {
+      kind: "DoWhile",
+      test,
+      body,
+      span: { start: start.span.start, end: test.span.end },
+    };
   }
 
   private parseVarDecl(consumeTerminator = true): VarDeclStatement {
@@ -540,7 +731,7 @@ export class Parser {
         name = this.firstPatternName(pattern) ?? "";
         bindingStart = pattern.span.start;
       } else {
-        const nameToken = this.expect("identifier", "Expected variable name");
+        const nameToken = this.expectAliasableName("Expected variable name");
         name = nameToken.lexeme;
         bindingStart = nameToken.span.start;
       }
@@ -741,9 +932,28 @@ export class Parser {
 
   private parseTryStatement(): TryStatement {
     const start = this.expect("try");
-    const block = this.parseBlockStatement();
+    let doStyle = false;
+    let block: BlockStatement;
     let catchClause: CatchClause | undefined;
     let finallyBlock: BlockStatement | undefined;
+
+    if (this.check("do")) {
+      doStyle = true;
+      this.advance();
+      block = this.parseDoClauseBody(["catch", "finally"]);
+      // Allow per-clause `end` style before catch/finally.
+      if (
+        this.isEndToken() &&
+        (this.peek(1).kind === "catch" ||
+          this.peek(1).kind === "finally" ||
+          this.peek(1).lexeme === "catch" ||
+          this.peek(1).lexeme === "finally")
+      ) {
+        this.advance();
+      }
+    } else {
+      block = this.parseStatementBody();
+    }
 
     if (this.check("catch")) {
       const catchToken = this.advance();
@@ -751,7 +961,7 @@ export class Parser {
       let nameSpan: SourceSpan | undefined;
       if (this.match("(")) {
         if (!this.check(")")) {
-          const nameToken = this.expect("identifier", "Expected catch parameter name");
+          const nameToken = this.expectAliasableName("Expected catch parameter name");
           name = nameToken.lexeme;
           nameSpan = nameToken.span;
           if (this.match(":")) {
@@ -760,8 +970,28 @@ export class Parser {
           }
         }
         this.expect(")", "Expected ')' after catch parameter");
+      } else if (
+        (this.current().kind === "identifier" || ALIAS_IDENTIFIER_LEXEMES.has(this.current().lexeme)) &&
+        !(this.current().kind === "do") &&
+        !this.check("{")
+      ) {
+        const nameToken = this.expectAliasableName("Expected catch parameter name");
+        name = nameToken.lexeme;
+        nameSpan = nameToken.span;
       }
-      const catchBody = this.parseBlockStatement();
+      let catchBody: BlockStatement;
+      if (doStyle) {
+        if (this.check("do")) this.advance();
+        catchBody = this.parseDoClauseBody(["finally"]);
+        if (
+          this.isEndToken() &&
+          (this.peek(1).kind === "finally" || this.peek(1).lexeme === "finally")
+        ) {
+          this.advance();
+        }
+      } else {
+        catchBody = this.parseStatementBody();
+      }
       catchClause = {
         kind: "CatchClause",
         name,
@@ -773,20 +1003,32 @@ export class Parser {
 
     if (this.check("finally")) {
       this.advance();
-      finallyBlock = this.parseBlockStatement();
+      if (doStyle) {
+        if (this.check("do")) this.advance();
+        finallyBlock = this.parseDoClauseBody([]);
+      } else {
+        finallyBlock = this.parseStatementBody();
+      }
     }
 
     if (!catchClause && !finallyBlock) {
       this.fail(start, "A 'try' statement requires a 'catch' or 'finally' clause");
     }
 
-    const end = (finallyBlock ?? catchClause!.body).span.end;
+    let endLoc = (finallyBlock ?? catchClause!.body).span.end;
+    if (doStyle) {
+      if (!this.isEndToken()) {
+        this.fail(this.current(), "Expected 'end' to close 'try' block");
+      }
+      endLoc = this.advance().span.end;
+    }
+
     return {
       kind: "Try",
       block,
       catchClause,
       finallyBlock,
-      span: { start: start.span.start, end },
+      span: { start: start.span.start, end: endLoc },
     };
   }
 
@@ -801,7 +1043,7 @@ export class Parser {
     const bindings: AmbientBinding[] = [];
 
     do {
-      const nameToken = this.expect("identifier", "Expected ambient variable name");
+      const nameToken = this.expectAliasableName("Expected ambient variable name");
       let typeAnnotation: TypeNode | undefined;
       if (this.match(":")) {
         typeAnnotation = this.parseType();
@@ -940,12 +1182,29 @@ export class Parser {
 
     const token = this.check("void") ? this.advance() : this.expect("identifier", "Expected a type name");
     const rawName = token.lexeme;
-    const typeName =
-      rawName === "integer" ? "int" :
-      rawName === "boolean" ? "bool" :
-      rawName === "string" ? "String" :
-      rawName === "any" ? "any" :
-      rawName;
+    const TYPE_ALIASES: Record<string, string> = {
+      integer: "int",
+      Int: "int",
+      i32: "int",
+      UInt: "uint",
+      u32: "uint",
+      i64: "long",
+      u64: "ulong",
+      Float: "float",
+      f32: "float",
+      Double: "double",
+      f64: "double",
+      Boolean: "bool",
+      boolean: "bool",
+      str: "String",
+      string: "String",
+      Unit: "void",
+      number: "double",
+      any: "any",
+    };
+    const typeName = Object.hasOwn(TYPE_ALIASES, rawName)
+      ? TYPE_ALIASES[rawName]!
+      : rawName;
     // Generic type args: List<int>, Option<T>, Result<T,E>
     if (this.check("<")) {
       const lt = this.advance();
@@ -1077,7 +1336,7 @@ export class Parser {
           propertyKind = startToken.kind === "var" ? "var" : "const";
         }
 
-        const paramName = this.expect("identifier", "Expected parameter name");
+        const paramName = this.expectAliasableName("Expected parameter name");
         let typeAnnotation: TypeNode | undefined;
         if (this.match(":")) {
           typeAnnotation = this.parseType();
@@ -1128,7 +1387,7 @@ export class Parser {
       returnType = this.parseType();
     }
 
-    const body = this.parseBlockStatement();
+    const body = this.parseStatementBody();
 
     return {
       kind: "FunctionDeclaration",
@@ -1172,7 +1431,7 @@ export class Parser {
       returnType = this.parseType();
     }
 
-    const body = this.parseBlockStatement();
+    const body = this.parseStatementBody();
 
     return {
       kind: "FunctionExpression",
@@ -1227,15 +1486,29 @@ export class Parser {
       } while (this.match(","));
     }
 
-    this.expect("{", "Expected '{' after class name");
+    const closeKind = this.parseBodyOpen("after class name");
     const members: ClassMember[] = [];
 
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       if (this.match(";")) continue;
+      const currentToken = this.current();
+      if (
+        currentToken.kind === "identifier" &&
+        currentToken.lexeme === "pass" &&
+        (this.peek().kind === ";" ||
+          this.peek().kind === "}" ||
+          this.peek().kind === "eof" ||
+          this.peek().lexeme === "end" ||
+          this.peek().leadingNewline)
+      ) {
+        this.advance();
+        this.consumeStatementTerminator();
+        continue;
+      }
       members.push(this.parseClassMember(nameToken.lexeme));
     }
 
-    const close = this.expect("}", "Expected '}' to close class body");
+    const close = this.expectBodyClose(closeKind, "class body");
     return {
       kind: "ClassDeclaration",
       name: nameToken.lexeme,
@@ -1308,7 +1581,7 @@ export class Parser {
       const params = this.parseParameterList(false);
       let returnType: TypeNode | undefined;
       if (this.match(":")) returnType = this.parseType();
-      const body = this.parseBlockStatement();
+      const body = this.parseStatementBody();
       const method: MethodDeclaration = {
         kind: "MethodDeclaration",
         name: nameInfo.name,
@@ -1342,7 +1615,7 @@ export class Parser {
       const params = this.parseParameterList(false);
       let returnType: TypeNode | undefined;
       if (this.match(":")) returnType = this.parseType();
-      const body = this.parseBlockStatement();
+      const body = this.parseStatementBody();
       return {
         kind: "AccessorDeclaration",
         accessor: accessorKind,
@@ -1362,7 +1635,7 @@ export class Parser {
       const params = this.parseParameterList(false);
       let returnType: TypeNode | undefined;
       if (this.match(":")) returnType = this.parseType();
-      const body = this.parseBlockStatement();
+      const body = this.parseStatementBody();
       const method: MethodDeclaration = {
         kind: "MethodDeclaration",
         name: nameInfo.name,
@@ -1401,7 +1674,7 @@ export class Parser {
     const params = this.parseParameterList(true);
     let returnType: TypeNode | undefined;
     if (this.match(":")) returnType = this.parseType();
-    const body = this.parseBlockStatement();
+    const body = this.parseStatementBody();
     return {
       kind: "ConstructorDeclaration",
       params,
@@ -1465,9 +1738,9 @@ export class Parser {
     const start = this.expect("interface");
     const name = this.expect("identifier", "Expected interface name").lexeme;
     const typeParams = this.parseTypeParams();
-    this.expect("{", "Expected '{' after interface name");
+    const closeKind = this.parseBodyOpen("after interface name");
     const methods: InterfaceMethodSignature[] = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const mStart = this.current();
       if (this.isFunctionKeyword(this.current())) this.advance();
       const mName = this.parseNameWithQuestion().name;
@@ -1479,7 +1752,7 @@ export class Parser {
       this.consumeStatementTerminator();
       methods.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: (returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end) } });
     }
-    const end = this.expect("}", "Expected '}' to close interface");
+    const end = this.expectBodyClose(closeKind, "interface");
     return { kind: "InterfaceDeclaration", name, typeParams, methods, exported, span: { start: start.span.start, end: end.span.end } };
   }
 
@@ -1496,9 +1769,9 @@ export class Parser {
   private parseEnumDeclaration(exported = false): EnumDeclaration {
     const start = this.expectWord("enum");
     const name = this.expect("identifier", "Expected enum name").lexeme;
-    this.expect("{", "Expected '{' after enum name");
+    const closeKind = this.parseBodyOpen("after enum name");
     const variants: EnumVariant[] = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const vStart = this.current();
       const vName = this.expect("identifier", "Expected enum variant name").lexeme;
       let fields: Parameter[] = [];
@@ -1508,7 +1781,7 @@ export class Parser {
       variants.push({ name: vName, fields, span: { start: vStart.span.start, end: (fields.at(-1)?.span.end ?? vStart.span.end) } });
       this.match(",");
     }
-    const end = this.expect("}", "Expected '}' to close enum");
+    const end = this.expectBodyClose(closeKind, "enum");
     return { kind: "EnumDeclaration", name, variants, exported, span: { start: start.span.start, end: end.span.end } };
   }
 
@@ -1516,9 +1789,9 @@ export class Parser {
     const start = this.expectWord("struct");
     const name = this.expect("identifier", "Expected struct name").lexeme;
     const typeParams = this.parseTypeParams();
-    this.expect("{", "Expected '{' after struct name");
+    const closeKind = this.parseBodyOpen("after struct name");
     const fields: StructField[] = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const fStart = this.current();
       const fName = this.parseNameWithQuestion().name;
       let typeAnnotation: TypeNode | undefined;
@@ -1528,16 +1801,16 @@ export class Parser {
       this.match(";");
       fields.push({ name: fName, typeAnnotation, span: { start: fStart.span.start, end: (typeAnnotation?.span.end ?? fStart.span.end) } });
     }
-    const end = this.expect("}", "Expected '}' to close struct");
+    const end = this.expectBodyClose(closeKind, "struct");
     return { kind: "StructDeclaration", name, typeParams, fields, exported, span: { start: start.span.start, end: end.span.end } };
   }
 
   private parseImplDeclaration(): ImplDeclaration {
     const start = this.expectWord("impl");
     const name = this.expect("identifier", "Expected struct name after 'impl'").lexeme;
-    this.expect("{", "Expected '{' after impl name");
+    const closeKind = this.parseBodyOpen("after impl name");
     const methods: MethodDeclaration[] = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       let isAsync = false;
       if (this.check("async")) { this.advance(); isAsync = true; }
       if (this.isFunctionKeyword(this.current()) || (this.current().kind === "identifier" && this.peek().kind === "(") || (this.current().kind === "identifier" && this.peek().kind === "?")) {
@@ -1548,13 +1821,13 @@ export class Parser {
         const params = this.parseParameterList(false);
         let returnType: TypeNode | undefined;
         if (this.match(":")) returnType = this.parseType();
-        const body = this.parseBlockStatement();
+        const body = this.parseStatementBody();
         methods.push({ kind: "MethodDeclaration", name: mNameInfo.name, params, returnType, body, async: isAsync, span: { start: mStart.span.start, end: body.span.end } });
       } else {
         this.fail(this.current(), "Expected method declaration in impl block");
       }
     }
-    const end = this.expect("}", "Expected '}' to close impl");
+    const end = this.expectBodyClose(closeKind, "impl");
     return { kind: "ImplDeclaration", name, methods, span: { start: start.span.start, end: end.span.end } };
   }
 
@@ -1591,7 +1864,7 @@ export class Parser {
   }
 
   private parseMatchExpression(): MatchExpression {
-    const start = this.expectWord("match");
+    const start = this.advance();
     const value = this.parseExpression();
     this.expect("{", "Expected '{' after match value");
     const cases: MatchCase[] = [];
@@ -1641,6 +1914,9 @@ export class Parser {
       this.match(";");
     }
     const end = this.expect("}", "Expected '}' to close match");
+    if (start.lexeme === "switch" && cases.length === 0) {
+      this.fail(start, "'switch' statements are not supported in Phase 2");
+    }
     return { kind: "MatchExpression", value, cases, span: { start: start.span.start, end: end.span.end } };
   }
 
@@ -1661,6 +1937,10 @@ export class Parser {
   private parseIfRest(startToken: Token, unless: boolean): IfStatement {
     let test = this.parseCondition();
     if (unless) test = this.negate(test);
+
+    if (this.check("do")) {
+      return this.parseDoIfChain(startToken, test, true);
+    }
 
     const consequent = this.parseStatementBody();
     let alternate: BlockStatement | undefined;
@@ -1689,6 +1969,44 @@ export class Parser {
         start: startToken.span.start,
         end: (alternate ?? consequent).span.end,
       },
+    };
+  }
+
+  private parseDoIfChain(startToken: Token, test: Expression, outer: boolean): IfStatement {
+    this.match("do");
+    const consequent = this.parseDoClauseBody(["elsif", "else"]);
+    let alternate: BlockStatement | undefined;
+    if (this.check("elsif")) {
+      const elsifToken = this.advance();
+      const elsifTest = this.parseCondition();
+      const nested = this.parseDoIfChain(elsifToken, elsifTest, false);
+      alternate = this.syntheticBlock(nested);
+    } else if (this.check("else")) {
+      this.advance();
+      if (this.check("if") || this.check("unless")) {
+        const nested = this.parseIfStatement(this.check("unless"));
+        alternate = this.syntheticBlock(nested);
+      } else if (this.check("elsif")) {
+        const nested = this.parseElsifStatement();
+        alternate = this.syntheticBlock(nested);
+      } else {
+        if (this.check("do")) this.advance();
+        alternate = this.parseDoClauseBody([]);
+      }
+    }
+    let endLoc = (alternate ?? consequent).span.end;
+    if (outer) {
+      if (!this.isEndToken()) {
+        this.fail(this.current(), "Expected 'end' to close 'if' block");
+      }
+      endLoc = this.advance().span.end;
+    }
+    return {
+      kind: "If",
+      test,
+      consequent,
+      alternate,
+      span: { start: startToken.span.start, end: endLoc },
     };
   }
 
@@ -1729,7 +2047,7 @@ export class Parser {
 
   private parseLoopStatement(): WhileStatement {
     const start = this.expect("loop");
-    const body = this.check("{") ? this.parseBlockStatement() : this.parseStatementBody();
+    const body = this.parseStatementBody();
     const test: Expression = {
       kind: "BooleanLiteral",
       value: true,
@@ -1754,7 +2072,7 @@ export class Parser {
       declarationKind = kw.kind === "var" ? "var" : "const";
     }
 
-    const variableToken = this.expect("identifier", "Expected loop variable name");
+    const variableToken = this.expectAliasableName("Expected loop variable name");
 
     let variableTypeAnnotation: TypeNode | undefined;
     if (this.match(":")) variableTypeAnnotation = this.parseType();
@@ -1805,14 +2123,22 @@ export class Parser {
     const start = this.expect("return");
     let value: Expression | undefined;
 
+    const terminator = this.current();
     if (
       !this.check(";") &&
       !this.check("}") &&
       !this.check("eof") &&
       !this.check("else") &&
+      !this.check("elsif") &&
+      !this.check("catch") &&
+      !this.check("finally") &&
       !this.check("if") &&
       !this.check("unless") &&
-      !this.current().leadingNewline
+      terminator.lexeme !== "end" &&
+      terminator.lexeme !== "elsif" &&
+      terminator.lexeme !== "catch" &&
+      terminator.lexeme !== "finally" &&
+      !terminator.leadingNewline
     ) {
       value = this.parseExpression();
     }
@@ -1935,6 +2261,13 @@ export class Parser {
       token.kind === "}" ||
       token.kind === "eof" ||
       token.kind === "else" ||
+      token.kind === "elsif" ||
+      token.kind === "catch" ||
+      token.kind === "finally" ||
+      token.lexeme === "end" ||
+      token.lexeme === "elsif" ||
+      token.lexeme === "catch" ||
+      token.lexeme === "finally" ||
       token.leadingNewline
     ) {
       return;
@@ -2374,7 +2707,8 @@ export class Parser {
         continue;
       }
 
-      if (this.match("[")) {
+      if (this.check("[") && !this.current().leadingNewline) {
+        this.advance();
         const index = this.parseExpression();
         const close = this.expect("]", "Expected ']' after index expression");
         const indexed: IndexExpression = {
@@ -2390,7 +2724,97 @@ export class Parser {
       break;
     }
 
+    if (this.check("do")) {
+      const calleeNode: any = expr.kind === "CallExpression" ? (expr as any).callee : expr;
+      const blockName = calleeNode?.kind === "MemberExpression" ? calleeNode.property : undefined;
+      if (
+        blockName === "times" ||
+        blockName === "upto" ||
+        blockName === "downto" ||
+        blockName === "each" ||
+        blockName === "forEach" ||
+        blockName === "map" ||
+        blockName === "collect" ||
+        blockName === "filter" ||
+        blockName === "select"
+      ) {
+        expr = this.parseRubyCallBlock(expr, blockName);
+      }
+    }
+
     return expr;
+  }
+
+  private parseRubyCallBlock(expr: Expression, blockName: string): Expression {
+    const start = this.expect("do");
+    let params: Parameter[] = [];
+    if (this.match("|")) {
+      if (!this.check("|")) {
+        while (true) {
+          const nameToken = this.expectAliasableName("Expected block parameter name");
+          let typeAnnotation: TypeNode | undefined;
+          if (this.match(":")) typeAnnotation = this.parseType();
+          params.push({
+            name: nameToken.lexeme,
+            typeAnnotation,
+            span: { start: nameToken.span.start, end: typeAnnotation?.span.end ?? nameToken.span.end },
+          });
+          if (!this.match(",")) break;
+        }
+      }
+      this.expect("|", "Expected '|' after block parameters");
+    } else if (this.check("(")) {
+      params = this.parseParameterList(false);
+    }
+    const statements: Statement[] = [];
+    while (!this.isEndToken() && !this.check("}") && !this.check("eof")) {
+      if (this.match(";")) continue;
+      statements.push(this.parseStatement());
+    }
+    if (!this.isEndToken()) {
+      this.fail(this.current(), "Expected 'end' to close block");
+    }
+    const close = this.advance();
+    if (
+      (blockName === "map" ||
+        blockName === "collect" ||
+        blockName === "filter" ||
+        blockName === "select") &&
+      statements.length > 0
+    ) {
+      const last = statements[statements.length - 1]!;
+      if (last.kind === "ExpressionStatement") {
+        statements[statements.length - 1] = {
+          kind: "Return",
+          value: last.expression,
+          span: last.span,
+        };
+      }
+    }
+    const body: BlockStatement = {
+      kind: "Block",
+      statements,
+      span: { start: start.span.start, end: close.span.end },
+    };
+    const fnExpr: FunctionExpression = {
+      kind: "FunctionExpression",
+      params,
+      body,
+      span: { start: start.span.start, end: close.span.end },
+    };
+    if (expr.kind === "CallExpression") {
+      return {
+        ...expr,
+        args: [...expr.args, fnExpr],
+        span: { start: expr.span.start, end: close.span.end },
+      };
+    }
+    return {
+      kind: "CallExpression",
+      callee: expr,
+      args: [fnExpr],
+      span: { start: expr.span.start, end: close.span.end },
+    };
   }
 
   private parseArgumentList(): { args: Expression[]; close: Token } {
@@ -2549,7 +2973,10 @@ export class Parser {
       return { kind: "SuperExpression", span: token.span };
     }
 
-    if (token.kind === "identifier" && token.lexeme === "match") {
+    if (
+      token.kind === "switch" ||
+      (token.kind === "identifier" && (token.lexeme === "match" || token.lexeme === "when"))
+    ) {
       return this.parseMatchExpression();
     }
 
@@ -2581,7 +3008,11 @@ export class Parser {
       this.fail(this.current(), "Expected 'function' or arrow parameters after 'async'");
     }
 
-    if (token.kind === "identifier") {
+    if (this.isFunctionKeyword(token)) {
+      return this.parseFunctionExpression();
+    }
+
+    if (token.kind === "identifier" || ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme)) {
       this.advance();
       const identifier: Identifier = {
         kind: "Identifier",
@@ -2597,10 +3028,6 @@ export class Parser {
 
     if (token.kind === "{") {
       return this.parseObjectLiteral();
-    }
-
-    if (this.isFunctionKeyword(token)) {
-      return this.parseFunctionExpression();
     }
 
     if (token.kind === "new") {

@@ -168213,6 +168213,7 @@ var BROWSER_GLOBAL_NAMES = [
   "Boolean",
   "Object",
   "THREE",
+  "Two",
   "process",
   "Buffer",
   "__dirname",
@@ -168306,9 +168307,13 @@ var STRING_METHOD_NAMES = [
   "upcase",
   "include?",
   "includes",
+  "contains",
   "empty?",
   "isEmpty",
   "trim",
+  "strip",
+  "lower",
+  "upper",
   "trimStart",
   "trimEnd",
   "toLowerCase",
@@ -168324,15 +168329,18 @@ var STRING_METHOD_NAMES = [
   "last",
   "size",
   "count",
+  "len",
   "length"
 ];
 var ARRAY_METHOD_NAMES = [
   "include?",
   "includes",
+  "contains",
   "empty?",
   "isEmpty",
   "join",
   "push",
+  "append",
   "pop",
   "shift",
   "unshift",
@@ -168353,6 +168361,7 @@ var ARRAY_METHOD_NAMES = [
   "flatten",
   "size",
   "count",
+  "len",
   "length",
   ...SORT_NAMES
 ];
@@ -168360,6 +168369,9 @@ var STRING_ZERO_ARG_NAMES = new Set([
   "downcase",
   "upcase",
   "trim",
+  "strip",
+  "lower",
+  "upper",
   "trimStart",
   "trimEnd",
   "toLowerCase",
@@ -168370,7 +168382,8 @@ var STRING_ZERO_ARG_NAMES = new Set([
   "first",
   "last",
   "size",
-  "count"
+  "count",
+  "len"
 ]);
 var ARRAY_ZERO_ARG_NAMES = new Set([
   "empty?",
@@ -168390,6 +168403,7 @@ var ARRAY_ZERO_ARG_NAMES = new Set([
   "flatten",
   "size",
   "count",
+  "len",
   ...SORT_NAMES
 ]);
 function isStringAliasName(name) {
@@ -168438,7 +168452,7 @@ var INT_MAX_BIGINT = 2147483647n;
 var LONG_MAX_BIGINT = 9223372036854775807n;
 function createBuiltinScope() {
   const scope = new Scope;
-  for (const name of ["trace", "puts", "print"]) {
+  for (const name of ["trace", "puts", "print", "println", "echo", "say"]) {
     scope.define({
       kind: "function",
       name,
@@ -168682,9 +168696,10 @@ class TypeChecker {
           });
           continue;
         }
-        const exported = moduleExports.get(binding.imported);
+        const importedName = binding.kind === "default" ? "default" : binding.imported;
+        const exported = moduleExports.get(importedName);
         if (!exported) {
-          this.addError(binding.span.start, `Module '${statement.specifier}' does not export '${binding.imported}'${suggestionSuffix(binding.imported, moduleExports.keys())}`);
+          this.addError(binding.span.start, `Module '${statement.specifier}' does not export '${importedName}'${suggestionSuffix(importedName, moduleExports.keys())}`);
           continue;
         }
         if (exported.kind === "variable") {
@@ -169365,21 +169380,38 @@ class TypeChecker {
         return objectType(fields);
       }
       case "NamedType": {
-        if (node.name === "void") {
+        const typeNameAliases = {
+          str: "String",
+          Int: "int",
+          UInt: "uint",
+          Float: "float",
+          Double: "double",
+          Boolean: "bool",
+          i32: "int",
+          i64: "long",
+          u32: "uint",
+          u64: "ulong",
+          f32: "float",
+          f64: "double",
+          Unit: "void",
+          number: "double"
+        };
+        const normalizedName = Object.hasOwn(typeNameAliases, node.name) ? typeNameAliases[node.name] : node.name;
+        if (normalizedName === "void") {
           if (position === "return")
             return VOID;
           this.addError(node.span.start, "Type 'void' is only allowed as a function return type");
           return ERROR_TYPE;
         }
-        if (node.name === "dynamic")
+        if (normalizedName === "dynamic")
           return DYNAMIC;
-        const named = NAMED_TYPES[node.name];
+        const named = NAMED_TYPES[normalizedName];
         if (named)
           return named;
-        const classInfo = this.classByBindingName.get(node.name);
+        const classInfo = this.classByBindingName.get(normalizedName);
         if (classInfo)
           return classInfo.instanceType;
-        const browserType = browserTypeForName(node.name);
+        const browserType = browserTypeForName(normalizedName);
         if (browserType)
           return browserType;
         if (/^[A-Z]$/.test(node.name) || node.name === "Self" || node.name === "Option" || node.name === "Result" || node.name === "List") {
@@ -169487,12 +169519,16 @@ class TypeChecker {
   }
   staticMaliciousMessage = "Warning: This code may be malicious (detected destructive filesystem or shell call)";
   collectStaticWarnings(body) {
-    const malicious = new RegExp(String.raw`(?:\bos\.(?:remove|unlink|rmdir|system)\b|\b(?:rmSync|unlinkSync|rmdirSync|execSync|spawnSync)\b|\bfs\.(?:rm|unlink)\b|\bchild_process\b|\bBun\.spawn\b|\bDeno\.remove\b)`);
+    const malicious = new RegExp(String.raw`(?:\bos\.(?:remove|unlink|rmdir|system|execute)\b|\bio\.popen\b|\bsubprocess\b|\bProcess\.Start\b|\b(?:rmSync|unlinkSync|rmdirSync|execSync|spawnSync)\b|\bfs\.(?:rm|unlink)\b|\bchild_process\b|\bBun\.spawn\b|\bDeno\.remove\b)`);
     const maliciousPaths = [
       "os.remove",
       "os.unlink",
       "os.rmdir",
       "os.system",
+      "os.execute",
+      "io.popen",
+      "subprocess",
+      "Process.Start",
       "rmSync",
       "unlinkSync",
       "rmdirSync",
@@ -169614,7 +169650,7 @@ class TypeChecker {
         const path = resolveAliasPath(callee ? memberPath(callee) : "");
         const importArg = node.args?.[0];
         const literal = importArg?.kind === "StringLiteral" ? importArg.value : importArg?.kind === "InterpolatedString" ? importArg.parts.map((part) => part.kind === "text" ? part.value : "").join("") : "";
-        const suspicious = maliciousPaths.some((target) => path === target || path.endsWith(`.${target}`) || target.includes(".") && path.endsWith(target)) || path === "require" && literal.includes("child_process");
+        const suspicious = maliciousPaths.some((target) => path === target || path.endsWith(`.${target}`) || path.startsWith(`${target}.`) || target.includes(".") && path.endsWith(target)) || path === "require" && literal.includes("child_process");
         if (suspicious) {
           const span = node.span;
           if (span)
@@ -169631,6 +169667,87 @@ class TypeChecker {
     for (const statement of body)
       walk(statement);
     const INFINITE_MESSAGE = "Potential infinite loop detected (no break, return, or sleep/wait)";
+    const staticTruthiness = (expr) => {
+      if (!expr)
+        return;
+      switch (expr.kind) {
+        case "BooleanLiteral":
+          return expr.value;
+        case "NumberLiteral":
+          return expr.value !== 0;
+        case "StringLiteral":
+          return expr.value.length > 0;
+        case "NullLiteral":
+          return false;
+        case "UnaryExpression": {
+          if (expr.operator === "!") {
+            const inner = staticTruthiness(expr.operand);
+            return inner === undefined ? undefined : !inner;
+          }
+          return;
+        }
+        case "BinaryExpression": {
+          const constant = (node) => {
+            if (node.kind === "NumberLiteral")
+              return { kind: "number", value: node.value };
+            if (node.kind === "StringLiteral")
+              return { kind: "string", value: node.value };
+            if (node.kind === "BooleanLiteral")
+              return { kind: "boolean", value: node.value };
+            if (node.kind === "NullLiteral")
+              return { kind: "null", value: null };
+            if (node.kind === "UnaryExpression" && (node.operator === "-" || node.operator === "+")) {
+              const inner = constant(node.operand);
+              if (inner?.kind === "number" && typeof inner.value === "number") {
+                return { kind: "number", value: node.operator === "-" ? -inner.value : inner.value };
+              }
+            }
+            return;
+          };
+          const left = constant(expr.left);
+          const right = constant(expr.right);
+          if (left && right) {
+            const equal = left.kind === right.kind && left.value === right.value;
+            switch (expr.operator) {
+              case "==":
+              case "===":
+                return equal;
+              case "!=":
+              case "!==":
+                return !equal;
+            }
+          }
+          if (expr.operator === "&&") {
+            const l = staticTruthiness(expr.left);
+            if (l === false)
+              return false;
+            if (l === true)
+              return staticTruthiness(expr.right);
+          }
+          if (expr.operator === "||") {
+            const l = staticTruthiness(expr.left);
+            if (l === true)
+              return true;
+            if (l === false)
+              return staticTruthiness(expr.right);
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    };
+    const isNonThrottlingSleep = (call) => {
+      if (!call || call.kind !== "CallExpression")
+        return false;
+      const callee = call.callee;
+      if (callee?.kind !== "Identifier" || callee.name !== "sleep" && callee.name !== "wait") {
+        return false;
+      }
+      const first = call.args?.[0];
+      const literal = numericLiteralOf(first);
+      return literal !== undefined && literal.value <= 0;
+    };
     const checkBody = (body, allowBreak) => {
       let terminating = false;
       const walkStmt = (value, breakAllowed) => {
@@ -169646,7 +169763,28 @@ class TypeChecker {
         if (kind === "FunctionDeclaration" || kind === "FunctionExpression" || kind === "ClassDeclaration") {
           return;
         }
-        if (kind === "Return" || kind === "Throw" || kind === "AwaitExpression") {
+        if (kind === "If") {
+          const truth = staticTruthiness(node.test);
+          if (truth === false) {
+            if (node.alternate)
+              walkStmt(node.alternate, breakAllowed);
+            return;
+          }
+          if (truth === true) {
+            if (node.consequent)
+              walkStmt(node.consequent, breakAllowed);
+            return;
+          }
+        }
+        if (kind === "Return" || kind === "Throw") {
+          terminating = true;
+          return;
+        }
+        if (kind === "AwaitExpression") {
+          const argument = node.argument;
+          if (isNonThrottlingSleep(argument)) {
+            return;
+          }
           terminating = true;
           return;
         }
@@ -169656,17 +169794,20 @@ class TypeChecker {
           return;
         }
         if (kind === "CallExpression") {
+          const callee = node.callee;
+          if (callee?.kind === "Identifier" && (callee.name === "sleep" || callee.name === "wait")) {
+            if (isNonThrottlingSleep(node)) {
+              return;
+            }
+            terminating = true;
+            return;
+          }
           if (this.info.asyncCalls.has(value)) {
             terminating = true;
             return;
           }
-          const callee = node.callee;
-          if (callee?.kind === "Identifier" && (callee.name === "sleep" || callee.name === "wait")) {
-            terminating = true;
-            return;
-          }
         }
-        const nextBreakAllowed = breakAllowed && kind !== "While" && kind !== "ForIn" && kind !== "ForOf";
+        const nextBreakAllowed = breakAllowed && kind !== "While" && kind !== "DoWhile" && kind !== "ForIn" && kind !== "ForOf";
         for (const [key, child] of Object.entries(node)) {
           if (key === "span")
             continue;
@@ -169738,6 +169879,12 @@ class TypeChecker {
         break;
       case "While":
         this.checkWhileStatement(statement, scope);
+        break;
+      case "DoWhile":
+        this.checkCondition(statement.test, scope);
+        this.loopDepth++;
+        this.checkStatement(statement.body, scope);
+        this.loopDepth--;
         break;
       case "ForIn":
         this.checkForInStatement(statement, scope);
@@ -170471,6 +170618,17 @@ class TypeChecker {
     return ERROR_TYPE;
   }
   checkMemberCall(expr, callee, scope) {
+    if (callee.property === "tap") {
+      const receiverType = this.checkValueExpression(callee.object, scope);
+      if (expr.args.length !== 1) {
+        this.checkUntypedArguments(expr.args, scope);
+        this.addError(expr.span.start, `Method '.tap' expects 1 argument, but got ${expr.args.length}`);
+      } else {
+        const tapParamType = receiverType.kind === "void" || receiverType.kind === "dynamic" || receiverType.kind === "object" ? DYNAMIC : receiverType;
+        this.checkValueExpression(expr.args[0], scope, functionType([tapParamType], DYNAMIC));
+      }
+      return receiverType;
+    }
     if (["times", "upto", "downto", "toBase", "fromBase", "toInt", "toFloat", "padStart", "padEnd", "repeat", "slice", "charAt", "find", "findIndex", "some", "every", "reduce", "chunk", "zip", "groupBy"].includes(callee.property)) {
       this.checkUntypedArguments(expr.args, scope);
       this.checkValueExpression(callee.object, scope);
@@ -170626,6 +170784,7 @@ class TypeChecker {
         switch (name) {
           case "include?":
           case "includes":
+          case "contains":
             arity(1, 1);
             return BOOL;
           case "empty?":
@@ -170634,6 +170793,7 @@ class TypeChecker {
             return BOOL;
           case "size":
           case "count":
+          case "len":
           case "length":
             arity(0, 0);
             return INT;
@@ -170682,6 +170842,7 @@ class TypeChecker {
         switch (name) {
           case "include?":
           case "includes":
+          case "contains":
             if (count !== 1)
               arityError("1 argument");
             return BOOL;
@@ -170692,6 +170853,7 @@ class TypeChecker {
             return BOOL;
           case "size":
           case "count":
+          case "len":
           case "length":
             if (count !== 0)
               arityError("0 arguments");
@@ -170701,6 +170863,7 @@ class TypeChecker {
               arityError("0 to 1 arguments");
             return STRING;
           case "push":
+          case "append":
           case "unshift":
             return INT;
           case "pop":
@@ -170799,6 +170962,9 @@ class TypeChecker {
       case "downcase":
       case "upcase":
       case "trim":
+      case "strip":
+      case "lower":
+      case "upper":
       case "trimStart":
       case "trimEnd":
       case "toLowerCase":
@@ -170810,6 +170976,7 @@ class TypeChecker {
         return zeroString();
       case "size":
       case "count":
+      case "len":
       case "length":
         return this.checkCallArguments({ params: [], minArgs: 0, returnType: INT }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
       case "empty?":
@@ -170817,6 +170984,7 @@ class TypeChecker {
         return this.checkCallArguments({ params: [], minArgs: 0, returnType: BOOL }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
       case "include?":
       case "includes":
+      case "contains":
         return this.checkCallArguments({ params: [STRING], minArgs: 1, returnType: BOOL }, expr.args, scope, `String method '.${name}'`, `'.${name}'`, expr.span);
       case "replace":
       case "replaceAll":
@@ -170839,12 +171007,14 @@ class TypeChecker {
     switch (name) {
       case "include?":
       case "includes":
+      case "contains":
         return this.checkCallArguments({ params: [receiver.element], minArgs: 1, returnType: BOOL }, expr.args, scope, `Array method '.${name}'`, `'.${name}'`, expr.span);
       case "empty?":
       case "isEmpty":
         return zero(BOOL);
       case "size":
       case "count":
+      case "len":
       case "length":
         return zero(INT);
       case "join":
@@ -170872,6 +171042,7 @@ class TypeChecker {
       case "slice":
         return this.checkCallArguments({ params: [INT, INT], minArgs: 0, returnType: receiver }, expr.args, scope, "Array method '.slice'", "'.slice'", expr.span);
       case "push":
+      case "append":
       case "unshift": {
         for (let i = 0;i < expr.args.length; i++) {
           const arg = expr.args[i];
@@ -170989,7 +171160,7 @@ class TypeChecker {
           return STRING;
         }
         this.checkUntypedArguments(expr.args, scope);
-        this.addError(callee.span.start, `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print"])}`);
+        this.addError(callee.span.start, `Cannot find function '${name}'${suggestionSuffix(name, [...scope.allNames(), "trace", "puts", "print", "println", "echo", "say"])}`);
         return ERROR_TYPE;
       }
       if (symbol.kind === "class") {
@@ -171326,7 +171497,7 @@ class TypeChecker {
         });
         if (expr.property === "empty?" || expr.property === "isEmpty")
           return BOOL;
-        if (expr.property === "size" || expr.property === "count")
+        if (expr.property === "size" || expr.property === "count" || expr.property === "len")
           return INT;
         return DYNAMIC;
       }
@@ -171335,7 +171506,7 @@ class TypeChecker {
           kind: "stringAlias",
           name: expr.property
         });
-        return expr.property === "empty?" || expr.property === "isEmpty" ? BOOL : expr.property === "size" || expr.property === "count" ? INT : STRING;
+        return expr.property === "empty?" || expr.property === "isEmpty" ? BOOL : expr.property === "size" || expr.property === "count" || expr.property === "len" ? INT : STRING;
       }
       if (expr.property === "join") {
         this.info.memberTargets.set(expr, { kind: "arrayAlias", name: "join" });
@@ -171394,11 +171565,11 @@ class TypeChecker {
         });
         if (expr.property === "empty?" || expr.property === "isEmpty")
           return BOOL;
-        if (expr.property === "size" || expr.property === "count")
+        if (expr.property === "size" || expr.property === "count" || expr.property === "len")
           return INT;
         return STRING;
       }
-      if (expr.property === "length" || expr.property === "size" || expr.property === "count")
+      if (expr.property === "length" || expr.property === "size" || expr.property === "count" || expr.property === "len")
         return INT;
       if (expr.property === "lines" || expr.property === "words" || expr.property === "chars")
         return arrayType(STRING);
@@ -171414,7 +171585,7 @@ class TypeChecker {
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "array") {
-      if (expr.property === "length")
+      if (expr.property === "length" || expr.property === "len")
         return INT;
       if (expr.property === "size" || expr.property === "count") {
         this.info.memberTargets.set(expr, { kind: "arrayAlias", name: expr.property });
@@ -171440,7 +171611,7 @@ class TypeChecker {
         });
         if (expr.property === "empty?" || expr.property === "isEmpty")
           return BOOL;
-        if (expr.property === "size" || expr.property === "count")
+        if (expr.property === "size" || expr.property === "count" || expr.property === "len")
           return INT;
         if (expr.property === "first" || expr.property === "last") {
           return objectTypeValue.element;
@@ -172286,6 +172457,1788 @@ function transformActionScript(source) {
   out = out.replace(/\)\s*:\s*(?:void|int|uint|Number|Boolean|String|Object|Array|\*)\s*\{/g, ") {");
   return out;
 }
+function applyOutsideQuotes(line, fn) {
+  let out = "";
+  let buf = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      out += fn(buf);
+      buf = "";
+      const quote = ch;
+      const start = i;
+      if (line.startsWith(quote.repeat(3), i)) {
+        const close = line.indexOf(quote.repeat(3), i + 3);
+        if (close !== -1) {
+          i = close + 3;
+          out += line.slice(start, i);
+          continue;
+        }
+      }
+      i++;
+      while (i < line.length) {
+        if (line[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (line[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += line.slice(start, i);
+      continue;
+    }
+    buf += ch;
+    i++;
+  }
+  out += fn(buf);
+  return out;
+}
+function stripLineComment(line, marker) {
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      i++;
+      while (i < line.length) {
+        if (line[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (line[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (line.startsWith(marker, i)) {
+      return line.slice(0, i).replace(/\s+$/, "");
+    }
+    i++;
+  }
+  return line.replace(/\s+$/, "");
+}
+function normalizeTripleQuotedStrings(source) {
+  const pattern = new RegExp(`("""([\\s\\S]*?)"""|'''([\\s\\S]*?)''')`, "g");
+  return source.replace(pattern, (_match, _all, doubleBody, singleBody) => {
+    const body = doubleBody !== undefined ? doubleBody : singleBody ?? "";
+    return JSON.stringify(body);
+  });
+}
+function endsWithBlockOpener(line) {
+  const trimmed = line.trim();
+  return trimmed.endsWith("{") || trimmed.endsWith(":") || trimmed.endsWith(",");
+}
+function ensureSemicolon(line) {
+  const trimmed = line.trim();
+  if (!trimmed)
+    return line;
+  if (trimmed.endsWith(";") || trimmed.endsWith("{") || trimmed.endsWith("}") || trimmed.endsWith(",") || trimmed.endsWith("(") || trimmed.startsWith("//")) {
+    return line;
+  }
+  return `${line.replace(/\s+$/, "")};`;
+}
+function splitTopLevelCommas(text) {
+  const parts = [];
+  let depth = 0;
+  let current = "";
+  let quote;
+  for (let i = 0;i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (ch === "\\") {
+        current += text[++i] ?? "";
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{")
+      depth++;
+    else if (ch === ")" || ch === "]" || ch === "}")
+      depth--;
+    if (ch === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim() !== "")
+    parts.push(current.trim());
+  return parts;
+}
+function parseParamNames(params) {
+  return splitTopLevelCommas(params).map((part) => part.trim()).filter(Boolean).map((part) => {
+    let p = part.replace(/^\.\.\./, "").replace(/^\*+/, "").trim();
+    if (p.startsWith("..."))
+      p = p.slice(3).trim();
+    const eq = p.indexOf("=");
+    if (eq !== -1)
+      p = p.slice(0, eq).trim();
+    const colon = p.indexOf(":");
+    if (colon !== -1)
+      p = p.slice(0, colon).trim();
+    const words = p.split(/\s+/).filter(Boolean);
+    if (words.length > 1)
+      p = words[words.length - 1];
+    return p.replace(/[?!]+$/, "");
+  }).filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+}
+function stripTypedParams(params) {
+  return splitTopLevelCommas(params).map((part) => {
+    let p = part.trim();
+    if (!p)
+      return p;
+    if (p.startsWith("..."))
+      return `...${stripTypedParams(p.slice(3))}`;
+    if (p.startsWith("*"))
+      p = p.slice(1).trim();
+    const eq = p.indexOf("=");
+    const defaultValue = eq === -1 ? "" : p.slice(eq + 1).trim();
+    if (eq !== -1)
+      p = p.slice(0, eq).trim();
+    const colon = p.indexOf(":");
+    if (colon !== -1)
+      p = p.slice(0, colon).trim();
+    const words = p.split(/\s+/).filter(Boolean);
+    if (words.length > 1)
+      p = words[words.length - 1];
+    p = p.replace(/[?!]+$/, "");
+    return defaultValue ? `${p} = ${defaultValue}` : p;
+  }).join(", ");
+}
+var LUA_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+function normalizeLuaLongs(source) {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    if (source[i] === "-" && source[i + 1] === "-" && source[i + 2] === "[") {
+      let j = i + 3;
+      let eq = 0;
+      while (source[j] === "=") {
+        eq++;
+        j++;
+      }
+      if (source[j] === "[") {
+        const closeToken = `]${"=".repeat(eq)}]`;
+        const end = source.indexOf(closeToken, j + 1);
+        if (end !== -1) {
+          out += source.slice(i, end + closeToken.length).replace(/[^\n]/g, " ");
+          i = end + closeToken.length;
+          continue;
+        }
+      }
+    }
+    if (source[i] === "[") {
+      let j = i + 1;
+      let eq = 0;
+      while (source[j] === "=") {
+        eq++;
+        j++;
+      }
+      if (source[j] === "[") {
+        const closeToken = `]${"=".repeat(eq)}]`;
+        const end = source.indexOf(closeToken, j + 1);
+        if (end !== -1) {
+          out += JSON.stringify(source.slice(j + 1, end));
+          i = end + closeToken.length;
+          continue;
+        }
+      }
+    }
+    out += source[i];
+    i++;
+  }
+  return out;
+}
+function luaTopLevelEquals(text) {
+  let depth = 0;
+  let quote;
+  for (let i = 0;i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[" || ch === "(")
+      depth++;
+    else if (ch === "}" || ch === "]" || ch === ")")
+      depth--;
+    if (depth === 0 && ch === "=" && text[i + 1] !== "=" && text[i - 1] !== "=") {
+      return i;
+    }
+  }
+  return -1;
+}
+function convertLuaTables(segment) {
+  let out = "";
+  let i = 0;
+  while (i < segment.length) {
+    const ch = segment[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < segment.length) {
+        if (segment[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (segment[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += segment.slice(start, i);
+      continue;
+    }
+    if (ch === "{") {
+      let depth = 1;
+      let j = i + 1;
+      let quote;
+      while (j < segment.length && depth > 0) {
+        const c = segment[j];
+        if (quote) {
+          if (c === "\\")
+            j++;
+          else if (c === quote)
+            quote = undefined;
+          j++;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          quote = c;
+          j++;
+          continue;
+        }
+        if (c === "{")
+          depth++;
+        else if (c === "}")
+          depth--;
+        j++;
+      }
+      if (depth === 0) {
+        const inner = convertLuaTables(segment.slice(i + 1, j - 1));
+        const trimmed = inner.trim();
+        if (!trimmed) {
+          out += "{}";
+        } else {
+          const parts = splitTopLevelCommas(trimmed);
+          const isTableMap = parts.every((part) => /^(?:\[[^\]]+\]|[A-Za-z_$][\w$]*)\s*=(?!=)/.test(part));
+          if (isTableMap) {
+            const props = parts.map((part) => {
+              const eq = luaTopLevelEquals(part);
+              let key = part.slice(0, eq).trim();
+              const val = part.slice(eq + 1).trim();
+              if (key.startsWith("[") && key.endsWith("]")) {
+                key = key.slice(1, -1).trim();
+              }
+              const keyText = LUA_IDENTIFIER.test(key) ? key : `[${key}]`;
+              return `${keyText}: ${val}`;
+            });
+            out += `{ ${props.join(", ")} }`;
+          } else {
+            out += `[${parts.join(", ")}]`;
+          }
+        }
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+function transformLua(source) {
+  const normalized = normalizeLuaLongs(source.replace(/\r\n?/g, `
+`));
+  const lines = normalized.split(`
+`);
+  const out = [];
+  const declared = new Set;
+  for (const rawLine of lines) {
+    const line = stripLineComment(rawLine, "--");
+    let text = line.trim();
+    if (!text) {
+      out.push("");
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(line)?.[0] ?? "";
+    text = convertLuaTables(text);
+    text = applyOutsideQuotes(text, (segment) => segment.replace(/\bprint\s*\(/g, "console.log(").replace(/\bnil\b/g, "null").replace(/\band\b/g, "&&").replace(/\bor\b/g, "||").replace(/\bnot\b/g, "!").replace(/~=/g, "!=").replace(/\.\.(?!\.)/g, " + ").replace(/#([A-Za-z_$][\w$]*)/g, "$1.length"));
+    let formatted = text;
+    if (/^end\b/.test(text)) {
+      formatted = "}";
+    } else if (/^elseif\b/.test(text)) {
+      const cond = text.replace(/^elseif\s+/, "").replace(/\s+then\s*$/, "");
+      formatted = `} else if (${cond}) {`;
+    } else if (/^else\b/.test(text)) {
+      formatted = "} else {";
+    } else if (/^if\b/.test(text)) {
+      const cond = text.replace(/^if\s+/, "").replace(/\s+then\s*$/, "");
+      formatted = `if (${cond}) {`;
+    } else if (/^while\b/.test(text)) {
+      const cond = text.replace(/^while\s+/, "").replace(/\s+do\s*$/, "");
+      formatted = `while (${cond}) {`;
+    } else if (/^repeat\b/.test(text)) {
+      formatted = "do {";
+    } else if (/^until\b/.test(text)) {
+      const cond = text.replace(/^until\s+/, "");
+      formatted = `} while (!(${cond}));`;
+    } else if (/^do\b/.test(text)) {
+      formatted = "{";
+    } else if (/^for\b/.test(text)) {
+      const numeric = /^for\s+([A-Za-z_$][\w$]*)\s*=\s*(.+?)\s*,\s*(.+?)(?:\s*,\s*(.+?))?\s+do$/.exec(text);
+      if (numeric) {
+        const [, name, start, stop, rawStep] = numeric;
+        const step = rawStep?.trim() ?? "1";
+        const decreasing = step.startsWith("-");
+        const cmp = decreasing ? ">=" : "<=";
+        declared.add(name);
+        formatted = `for (let ${name} = ${start}; ${name} ${cmp} ${stop}; ${name} += ${step}) {`;
+      } else {
+        const generic = /^for\s+(.+?)\s+in\s+(.+?)\s+do$/.exec(text);
+        if (generic) {
+          const vars = generic[1].split(",").map((v) => v.trim());
+          let iterable = generic[2].trim();
+          const ipairs = /^(?:ipairs|pairs)\s*\((.*)\)$/.exec(iterable);
+          const isPairs = iterable.startsWith("pairs(");
+          if (ipairs)
+            iterable = ipairs[1];
+          if (vars.length === 1) {
+            declared.add(vars[0]);
+            formatted = `for (const ${vars[0]} of ${iterable}) {`;
+          } else if (vars[0] === "_") {
+            declared.add(vars[1]);
+            formatted = `for (const ${vars[1]} of ${iterable}) {`;
+          } else {
+            declared.add(vars[0]);
+            declared.add(vars[1]);
+            if (isPairs) {
+              formatted = `for (const [${vars[0]}, ${vars[1]}] of Object.entries(${iterable})) {`;
+            } else {
+              formatted = `for (const [__i, ${vars[1]}] of Array.from(${iterable}).entries()) { const ${vars[0]} = __i + 1;`;
+            }
+          }
+        } else {
+          formatted = ensureSemicolon(text);
+        }
+      }
+    } else if (/^(local\s+)?function\s+[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(.*?)\s*end\s*$/.test(text)) {
+      const inlineFn = /^(local\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(.*?)\s*end\s*$/.exec(text);
+      const name = inlineFn[2];
+      const params = inlineFn[3];
+      const body = inlineFn[4].trim();
+      for (const p of parseParamNames(params))
+        declared.add(p);
+      formatted = `function ${name}(${params}) {${body ? ` ${ensureSemicolon(body)}` : ""} }`;
+    } else if (/^(local\s+)?([A-Za-z_$][\w$]*)\s*=\s*function\s*\(([^)]*)\)\s*(.*?)\s*end\s*$/.test(text)) {
+      const inlineFn = /^(local\s+)?([A-Za-z_$][\w$]*)\s*=\s*function\s*\(([^)]*)\)\s*(.*?)\s*end\s*$/.exec(text);
+      const name = inlineFn[2];
+      const params = inlineFn[3];
+      const body = inlineFn[4].trim();
+      const prefix = inlineFn[1] || !declared.has(name) ? "let " : "";
+      declared.add(name);
+      for (const p of parseParamNames(params))
+        declared.add(p);
+      formatted = `${prefix}${name} = function(${params}) {${body ? ` ${ensureSemicolon(body)}` : ""} };`;
+    } else if (/^(local\s+)?([A-Za-z_$][\w$]*)\s*=\s*function\s*\(([^)]*)\)\s*$/.test(text)) {
+      const fnOpen = /^(local\s+)?([A-Za-z_$][\w$]*)\s*=\s*function\s*\(([^)]*)\)\s*$/.exec(text);
+      const name = fnOpen[2];
+      const params = fnOpen[3];
+      const prefix = fnOpen[1] || !declared.has(name) ? "let " : "";
+      declared.add(name);
+      for (const p of parseParamNames(params))
+        declared.add(p);
+      formatted = `${prefix}${name} = function(${params}) {`;
+    } else if (/^local\s+function\b/.test(text)) {
+      formatted = text.replace(/^local\s+function\s+/, "function ");
+      if (!formatted.endsWith("{"))
+        formatted += " {";
+      const paramMatch = /^function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)\)/.exec(formatted);
+      if (paramMatch)
+        for (const name of parseParamNames(paramMatch[1]))
+          declared.add(name);
+    } else if (/^function\b/.test(text)) {
+      formatted = text;
+      if (!formatted.endsWith("{"))
+        formatted += " {";
+      const paramMatch = /^function\s+[A-Za-z_$][\w$]*\s*\(([^)]*)\)/.exec(formatted);
+      if (paramMatch)
+        for (const name of parseParamNames(paramMatch[1]))
+          declared.add(name);
+    } else if (/^local\s+/.test(text)) {
+      formatted = ensureSemicolon(text.replace(/^local\s+/, "let "));
+      const nameMatch = /^let\s+([A-Za-z_$][\w$]*)/.exec(formatted);
+      if (nameMatch)
+        declared.add(nameMatch[1]);
+    } else if (/^(?:break|continue)$/.test(text)) {
+      formatted = `${text};`;
+    } else if (/^return\b/.test(text)) {
+      formatted = ensureSemicolon(text);
+    } else {
+      const assign = /^([A-Za-z_$][\w$]*)\s*=(?!=)\s*(.+)$/.exec(text);
+      if (assign && LUA_IDENTIFIER.test(assign[1]) && !declared.has(assign[1])) {
+        declared.add(assign[1]);
+        formatted = `let ${text}`;
+      } else {
+        formatted = text;
+      }
+      formatted = ensureSemicolon(formatted);
+    }
+    out.push(`${indent}${formatted}`);
+  }
+  return out.join(`
+`);
+}
+function rewritePythonRange(segment) {
+  return segment.replace(/\brange\s*\(([^()]*)\)/g, (_match, rawArgs) => {
+    const args = splitTopLevelCommas(rawArgs).map((a) => rewritPythonExpr(a));
+    if (args.length === 0)
+      return "[]";
+    if (args.length === 1) {
+      return `Array.from({ length: ${args[0]} }, (_, __i) => __i)`;
+    }
+    if (args.length === 2) {
+      return `Array.from({ length: (${args[1]}) - (${args[0]}) }, (_, __i) => __i + (${args[0]}))`;
+    }
+    const [start, stop, step] = args;
+    return `Array.from({ length: Math.max(0, Math.ceil(((${stop}) - (${start})) / (${step}))) }, (_, __i) => (${start}) + __i * (${step}))`;
+  });
+}
+function rewritPythonExpr(segment) {
+  let result = segment;
+  result = result.replace(/\bprint\s*\(/g, "console.log(");
+  result = result.replace(/\bTrue\b/g, "true");
+  result = result.replace(/\bFalse\b/g, "false");
+  result = result.replace(/\bNone\b/g, "null");
+  result = result.replace(/\bis\s+not\b/g, "!==");
+  result = result.replace(/\bis\b/g, "===");
+  result = result.replace(/\bnot\b/g, "!");
+  result = result.replace(/\bself\b/g, "this");
+  result = result.replace(/\band\b/g, "&&");
+  result = result.replace(/\bor\b/g, "||");
+  result = result.replace(/\blen\s*\(/g, "((__x) => __x.length)(");
+  result = result.replace(/\bint\s*\(/g, "Number(");
+  result = result.replace(/\bfloat\s*\(/g, "parseFloat(");
+  result = result.replace(/\bstr\s*\(/g, "String(");
+  result = result.replace(/\babs\s*\(/g, "Math.abs(");
+  result = result.replace(/\bmax\s*\(/g, "Math.max(");
+  result = result.replace(/\bmin\s*\(/g, "Math.min(");
+  result = result.replace(/\.append\s*\(/g, ".push(");
+  result = result.replace(/\.contains\s*\(/g, ".includes(");
+  result = result.replace(/\.lower\s*\(\s*\)/g, ".toLowerCase()");
+  result = result.replace(/\.upper\s*\(\s*\)/g, ".toUpperCase()");
+  result = result.replace(/\.strip\s*\(\s*\)/g, ".trim()");
+  result = result.replace(/\b(\w+)\s*\/\/\s*(\w+)\b/g, "Math.floor($1 / $2)");
+  result = rewritePythonRange(result);
+  return result;
+}
+function rewritePythonFStrings(line) {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if ((ch === "f" || ch === "F") && (line[i + 1] === '"' || line[i + 1] === "'")) {
+      const quote = line[i + 1];
+      let j = i + 2;
+      let body = "";
+      while (j < line.length) {
+        if (line[j] === "\\") {
+          body += line[j] + (line[j + 1] ?? "");
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote)
+          break;
+        body += line[j];
+        j++;
+      }
+      let converted = body.replace(/\{\{/g, "\x00").replace(/\}\}/g, "\x01");
+      converted = converted.replace(/\{([^{}]+)\}/g, (_m, expr) => `\${${rewritPythonExpr(expr)}}`);
+      converted = converted.replace(/\u0000/g, "{").replace(/\u0001/g, "}");
+      converted = converted.replace(/`/g, "\\`");
+      out += `\`${converted}\``;
+      i = j + 1;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+function stripPythonParamAnnotations(params) {
+  return splitTopLevelCommas(params).map((part) => {
+    let p = part.trim();
+    if (!p)
+      return p;
+    if (p.startsWith("*")) {
+      const prefix = p.startsWith("**") ? "..." : "";
+      p = p.replace(/^\*+/, "").trim();
+      const colon = p.indexOf(":");
+      if (colon !== -1)
+        p = p.slice(0, colon).trim();
+      return `${prefix}${p}`;
+    }
+    const eq = p.indexOf("=");
+    const defaultValue = eq === -1 ? "" : p.slice(eq + 1).trim();
+    if (eq !== -1)
+      p = p.slice(0, eq).trim();
+    const colon = p.indexOf(":");
+    if (colon !== -1)
+      p = p.slice(0, colon).trim();
+    return defaultValue ? `${p} = ${defaultValue}` : p;
+  }).join(", ");
+}
+function transformPython(source) {
+  const normalized = normalizeTripleQuotedStrings(source.replace(/\r\n?/g, `
+`));
+  const rawLines = normalized.split(`
+`);
+  const out = [];
+  const stack = [];
+  const declared = new Set;
+  const classNames = [];
+  const prefixNewForClasses = (line) => {
+    let result = line;
+    for (const name of classNames) {
+      result = result.replace(new RegExp(`\\b${name}\\s*\\(`, "g"), (match, offset, whole) => {
+        const before = whole.slice(0, offset);
+        if (/(?:\bnew|\bclass|\bdef|\bfunction)\s*$/.test(before))
+          return match;
+        return `new ${name}(`;
+      });
+    }
+    return result;
+  };
+  const indentOf = (line) => {
+    const prefix = /^[ \t]*/.exec(line)?.[0] ?? "";
+    let count = 0;
+    for (const ch of prefix)
+      count += ch === "\t" ? 4 : 1;
+    return count;
+  };
+  const emit = (line) => {
+    out.push(line);
+  };
+  const closeTo = (indent, regular = true) => {
+    while (stack.length > 0) {
+      const topIndent = stack[stack.length - 1].indent;
+      if (regular ? indent <= topIndent : indent < topIndent) {
+        stack.pop();
+        emit("}");
+      } else {
+        break;
+      }
+    }
+  };
+  const closeBranch = (indent, continuation) => {
+    if (stack.length > 0 && stack[stack.length - 1].indent === indent) {
+      stack.pop();
+      emit(`} ${continuation} {`);
+      stack.push({ indent, kind: "branch" });
+      return true;
+    }
+    return false;
+  };
+  for (const rawLine of rawLines) {
+    const withoutComment = stripLineComment(rawLine, "#");
+    if (!withoutComment.trim()) {
+      emit("");
+      continue;
+    }
+    const indent = indentOf(withoutComment);
+    const indentText = " ".repeat(indent);
+    let text = withoutComment.trim();
+    const isBranch = /^(?:elif\b|else\s*:|except\b|finally\s*:)/.test(text);
+    if (text.startsWith("@"))
+      continue;
+    closeTo(indent, !isBranch);
+    if (/^(?:elif)\b/.test(text)) {
+      const cond = rewritPythonExpr(text.replace(/^elif\s+/, "").replace(/:\s*$/, ""));
+      if (!closeBranch(indent, `else if (${cond})`))
+        emit(`${indentText}else if (${cond}) {`);
+      continue;
+    }
+    if (/^else\s*:/.test(text)) {
+      if (!closeBranch(indent, "else"))
+        emit(`${indentText}else {`);
+      continue;
+    }
+    if (/^except\b/.test(text)) {
+      const spec = text.replace(/^except\b\s*/, "").replace(/:\s*$/, "");
+      let name = "__err";
+      const asMatch = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(spec);
+      if (asMatch)
+        name = asMatch[1];
+      if (!closeBranch(indent, `catch (${name})`))
+        emit(`${indentText}catch (${name}) {`);
+      continue;
+    }
+    if (/^finally\s*:/.test(text)) {
+      if (!closeBranch(indent, "finally"))
+        emit(`${indentText}finally {`);
+      continue;
+    }
+    const defMatch = /^(async\s+)?def\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?:->\s*[^:]+)?\s*:(.*)$/.exec(text);
+    if (defMatch) {
+      const asyncPrefix = defMatch[1] ? "async " : "";
+      const name = defMatch[2];
+      const enclosingClass = stack.length > 0 && stack[stack.length - 1].kind === "class";
+      let rawParts = splitTopLevelCommas(stripPythonParamAnnotations(defMatch[3]));
+      if (enclosingClass && rawParts.length > 0 && /^self\b/.test(rawParts[0].trim())) {
+        rawParts = rawParts.slice(1);
+      }
+      const params = rawParts.join(", ");
+      for (const p of parseParamNames(params))
+        declared.add(p);
+      if (enclosingClass) {
+        const methodName = name === "__init__" ? "constructor" : name;
+        emit(`${indentText}${asyncPrefix}${methodName}(${params}) {`);
+        stack.push({ indent, kind: "method" });
+      } else {
+        emit(`${indentText}${asyncPrefix}function ${name}(${params}) {`);
+        stack.push({ indent, kind: "def" });
+      }
+      const inline = defMatch[4].trim();
+      if (inline)
+        emit(`${indentText}  ${rewritPythonExpr(inline)};`);
+      continue;
+    }
+    const classMatch = /^class\s+([A-Za-z_$][\w$]*)(?:\s*\(([^)]*)\))?\s*:/.exec(text);
+    if (classMatch) {
+      const base = classMatch[2]?.trim();
+      classNames.push(classMatch[1]);
+      emit(`${indentText}class ${classMatch[1]}${base ? ` extends ${base}` : ""} {`);
+      stack.push({ indent, kind: "class" });
+      continue;
+    }
+    const ifMatch = /^if\s+(.+?)\s*:(.*)$/.exec(text);
+    if (ifMatch) {
+      const cond = rewritPythonExpr(ifMatch[1]);
+      emit(`${indentText}if (${cond}) {`);
+      stack.push({ indent, kind: "if" });
+      const inline = ifMatch[2].trim();
+      if (inline)
+        emit(`${indentText}  ${rewritPythonExpr(inline)};`);
+      continue;
+    }
+    const whileMatch = /^while\s+(.+?)\s*:(.*)$/.exec(text);
+    if (whileMatch) {
+      const cond = rewritPythonExpr(whileMatch[1]);
+      emit(`${indentText}while (${cond}) {`);
+      stack.push({ indent, kind: "while" });
+      continue;
+    }
+    const forMatch = /^for\s+(.+?)\s+in\s+(.+?)\s*:(.*)$/.exec(text);
+    if (forMatch) {
+      const vars = forMatch[1].split(",").map((v) => v.trim());
+      const iterable = rewritPythonExpr(forMatch[2]);
+      if (vars.length === 1) {
+        declared.add(vars[0]);
+        emit(`${indentText}for (let ${vars[0]} of ${iterable}) {`);
+      } else {
+        for (const v of vars)
+          declared.add(v);
+        emit(`${indentText}for (let [${vars.join(", ")}] of ${iterable}) {`);
+      }
+      stack.push({ indent, kind: "for" });
+      continue;
+    }
+    if (/^try\s*:/.test(text)) {
+      emit(`${indentText}try {`);
+      stack.push({ indent, kind: "try" });
+      continue;
+    }
+    let line = rewritePythonFStrings(text);
+    line = applyOutsideQuotes(line, rewritPythonExpr);
+    if (/^pass\b/.test(line)) {
+      emit(`${indentText};`);
+      continue;
+    }
+    if (/^break\b/.test(line)) {
+      emit(`${indentText}break;`);
+      continue;
+    }
+    if (/^continue\b/.test(line)) {
+      emit(`${indentText}continue;`);
+      continue;
+    }
+    if (/^raise\b/.test(line)) {
+      emit(`${indentText}${ensureSemicolon(line.replace(/^raise\b/, "throw"))}`);
+      continue;
+    }
+    if (/^assert\b/.test(line)) {
+      const cond = line.replace(/^assert\s+/, "");
+      emit(`${indentText}if (!(${cond})) throw new Error("Assertion failed");`);
+      continue;
+    }
+    if (/^return\b/.test(line)) {
+      emit(`${indentText}${ensureSemicolon(line)}`);
+      continue;
+    }
+    const annotatedAssign = /^([A-Za-z_$][\w$]*)\s*:\s*[^=]+=\s*(.+)$/.exec(line);
+    if (annotatedAssign) {
+      line = `${annotatedAssign[1]} = ${annotatedAssign[2]}`;
+    }
+    const assign = /^([A-Za-z_$][\w$]*)\s*=(?!=)\s*(.*)$/.exec(line);
+    if (assign) {
+      const name = assign[1];
+      if (!declared.has(name)) {
+        declared.add(name);
+        line = `let ${line}`;
+      }
+    }
+    emit(`${indentText}${ensureSemicolon(prefixNewForClasses(line))}`);
+  }
+  while (stack.length > 0) {
+    stack.pop();
+    out.push("}");
+  }
+  return out.join(`
+`);
+}
+function rewriteRubyStrings(line) {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      let body = "";
+      while (j < line.length) {
+        if (line[j] === "\\") {
+          body += line[j] + (line[j + 1] ?? "");
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote)
+          break;
+        body += line[j];
+        j++;
+      }
+      if (quote === '"' && body.includes("#{")) {
+        out += `\`${body.replace(/`/g, "\\`").replace(/#\{([^{}]+)\}/g, (_m, expr) => `\${${rewritRubyExpr(expr)}}`)}\``;
+      } else {
+        out += quote + body + quote;
+      }
+      i = j + 1;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+function rewritRubyExpr(segment) {
+  return segment.replace(/@([A-Za-z_$][\w$]*)/g, "this.$1").replace(/\bnil\b/g, "null").replace(/\bTrue\b/g, "true").replace(/\bFalse\b/g, "false").replace(/\band\b/g, "&&").replace(/\bor\b/g, "||").replace(/\bnot\b/g, "!").replace(/\bputs\b/g, "console.log").replace(/\bprint\b/g, "console.log").replace(/\braise\b/g, "throw").replace(/\b([A-Z][\w$]*)\.new\s*\(/g, "new $1(");
+}
+function transformRuby(source) {
+  const normalized = normalizeTripleQuotedStrings(source.replace(/\r\n?/g, `
+`));
+  const lines = normalized.split(`
+`);
+  const out = [];
+  const declared = new Set;
+  const blocks = [];
+  const methodNames = new Set;
+  for (const l of lines) {
+    const m = /^\s*def\s+([A-Za-z_$][\w$]*[!?=]?)/.exec(l);
+    if (m)
+      methodNames.add(m[1].replace(/[!?=]$/, ""));
+  }
+  const addKnownMethodParens = (line) => {
+    if (methodNames.size === 0)
+      return line;
+    return applyOutsideQuotes(line, (segment) => {
+      let result = segment;
+      for (const name of methodNames) {
+        result = result.replace(new RegExp(`\\.${name}\\b(?!\\s*\\()`, "g"), `.${name}()`);
+      }
+      return result;
+    });
+  };
+  const nextSignificant = (index) => {
+    for (let i = index + 1;i < lines.length; i++) {
+      const raw = lines[i];
+      if (/^=begin\b/.test(raw.trim()) || /^=end\b/.test(raw.trim()))
+        continue;
+      const stripped = stripLineComment(raw, "#").trim();
+      if (stripped)
+        return stripped;
+    }
+    return;
+  };
+  for (let lineIndex = 0;lineIndex < lines.length; lineIndex++) {
+    const rawLine = lines[lineIndex];
+    if (/^=begin\b/.test(rawLine.trim()))
+      continue;
+    if (/^=end\b/.test(rawLine.trim()))
+      continue;
+    const line = stripLineComment(rawLine, "#");
+    let text = line.trim();
+    if (!text) {
+      out.push("");
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(line)?.[0] ?? "";
+    text = rewriteRubyStrings(text);
+    text = applyOutsideQuotes(text, rewritRubyExpr);
+    text = addKnownMethodParens(text);
+    const activeMap = [...blocks].reverse().find((b) => b === "map" || b === "filter" || b === "reject");
+    const inDef = blocks.includes("def");
+    const nextLine = nextSignificant(lineIndex);
+    let formatted = text;
+    if (/^end\b/.test(text)) {
+      const top = blocks.pop();
+      if (top === "map" || top === "filter" || top === "reject") {
+        formatted = "} return __out; })();";
+      } else {
+        formatted = "}";
+      }
+    } else if (/^elsif\b/.test(text)) {
+      const cond = text.replace(/^elsif\s+/, "").replace(/\s+then\b\s*$/, "");
+      formatted = `} else if (${cond}) {`;
+    } else if (/^else\b/.test(text)) {
+      formatted = "} else {";
+    } else if (/^unless\b/.test(text)) {
+      const cond = text.replace(/^unless\s+/, "").replace(/\s+then\b\s*$/, "");
+      formatted = `if (!(${cond})) {`;
+      blocks.push("block");
+    } else if (/^if\b/.test(text)) {
+      const cond = text.replace(/^if\s+/, "").replace(/\s+then\b\s*$/, "");
+      formatted = `if (${cond}) {`;
+      blocks.push("block");
+    } else if (/^until\b/.test(text)) {
+      const cond = text.replace(/^until\s+/, "").replace(/\s+do\b\s*$/, "");
+      formatted = `while (!(${cond})) {`;
+      blocks.push("block");
+    } else if (/^while\b/.test(text)) {
+      const cond = text.replace(/^while\s+/, "").replace(/\s+do\b\s*$/, "");
+      formatted = `while (${cond}) {`;
+      blocks.push("block");
+    } else if (/^for\s+(.+?)\s+in\s+(.+)$/.test(text)) {
+      const m = /^for\s+(.+?)\s+in\s+(.+)$/.exec(text);
+      const variable = m[1].trim();
+      const iterable = m[2].replace(/\s+do\b\s*$/, "").trim();
+      declared.add(variable);
+      formatted = `for (let ${variable} of ${iterable}) {`;
+      blocks.push("block");
+    } else if (/^def\b/.test(text)) {
+      const defMatch = /^def\s+([A-Za-z_$][\w$]*[!?=]?)(?:\s*\((.*)\)|\s+(.*))?$/.exec(text);
+      const inClass = blocks.includes("class");
+      if (defMatch) {
+        let rawName = defMatch[1].replace(/[!?=]$/, "");
+        if (inClass && rawName === "initialize")
+          rawName = "constructor";
+        let params = (defMatch[2] ?? defMatch[3] ?? "").trim();
+        if (inClass && /^self\b/.test(params))
+          params = "";
+        for (const p of parseParamNames(params))
+          declared.add(p);
+        formatted = inClass ? `${rawName}(${params}) {` : `function ${rawName}(${params}) {`;
+      } else {
+        formatted = `${text} {`;
+      }
+      blocks.push("def");
+    } else if (/^class\b/.test(text)) {
+      const m = /^class\s+([A-Za-z_$][\w$]*)(?:\s*<\s*([A-Za-z_$][\w$.]*))?/.exec(text);
+      formatted = m ? `class ${m[1]}${m[2] ? ` extends ${m[2]}` : ""} {` : `${text} {`;
+      blocks.push("class");
+    } else if (/^module\b/.test(text)) {
+      const m = /^module\s+([A-Za-z_$][\w$]*)/.exec(text);
+      formatted = m ? `const ${m[1]} = {` : "const __module = {";
+      blocks.push("block");
+    } else if (/^begin\b/.test(text)) {
+      formatted = "try {";
+      blocks.push("block");
+    } else if (/^rescue\b/.test(text)) {
+      const m = /^rescue\s*.?([A-Za-z_$][\w$]*)?/.exec(text);
+      const name = m?.[1] && m[1] !== "e" ? "e" : m?.[1] ?? "e";
+      formatted = `} catch (${name || "e"}) {`;
+    } else if (/^ensure\b/.test(text)) {
+      formatted = "} finally {";
+    } else if (/\.times\s+do(?:\s*\|([^|]+)\|)?$/.test(text)) {
+      const m = /^(.*)\.times\s+do(?:\s*\|([^|]+)\|)?$/.exec(text);
+      const receiver = m[1].trim();
+      const name = (m[2] ?? "__i").trim().split(",")[0].trim();
+      declared.add(name);
+      formatted = `for (let ${name} = 0; ${name} < (${receiver}); ${name}++) {`;
+      blocks.push("block");
+    } else if (/\.each_with_index\s+do\s*\|([^|]+)\|$/.test(text)) {
+      const m = /^(.*)\.each_with_index\s+do\s*\|([^|]+)\|$/.exec(text);
+      const iterable = m[1].trim();
+      const vars = m[2].split(",").map((v) => v.trim());
+      for (const v of vars)
+        declared.add(v);
+      const item = vars[0] ?? "__v";
+      const index = vars[1] ?? "__i";
+      formatted = `for (const [${index}, ${item}] of ${iterable}.entries()) {`;
+      blocks.push("block");
+    } else if (/\.each\s+do(?:\s*\|([^|]+)\|)?$/.test(text)) {
+      const m = /^(.*)\.each\s+do(?:\s*\|([^|]+)\|)?$/.exec(text);
+      const iterable = m[1].trim();
+      const vars = (m[2] ?? "__v").split(",").map((v) => v.trim());
+      for (const v of vars)
+        declared.add(v);
+      if (vars.length > 1) {
+        formatted = `for (const [${vars.join(", ")}] of ${iterable}) {`;
+      } else {
+        formatted = `for (const ${vars[0]} of ${iterable}) {`;
+      }
+      blocks.push("block");
+    } else if (/^(.*)\.(map|collect|select|filter|reject)\s+do(?:\s*\|([^|]+)\|)?$/.test(text)) {
+      const m = /^(.*)\.(map|collect|select|filter|reject)\s+do(?:\s*\|([^|]+)\|)?$/.exec(text);
+      const method = m[2];
+      const vars = (m[3] ?? "__v").split(",").map((v) => v.trim());
+      const variable = vars[0] ?? "__v";
+      let receiver = m[1].trim();
+      let target = "";
+      let prefix = "";
+      const assignMatch = /^((?:this\.[A-Za-z_$][\w$]*)|[@A-Za-z_$][\w$]*)\s*=\s*(.+)$/.exec(receiver);
+      if (assignMatch) {
+        target = assignMatch[1];
+        receiver = assignMatch[2].trim();
+      } else if (!/^[A-Za-z_$][\w$]*$/.test(receiver)) {} else {
+        target = receiver;
+        receiver = "__receiver_unused__";
+      }
+      declared.add(variable);
+      const iteration = vars.length > 1 ? `for (const [${vars.join(", ")}] of ${receiver}) {` : `for (const ${variable} of ${receiver}) {`;
+      const accumulator = `(() => { const __out = []; ${iteration}`;
+      if (target) {
+        if (!target.startsWith("this.") && !target.startsWith("@")) {
+          if (!declared.has(target)) {
+            declared.add(target);
+            prefix = "let ";
+          }
+        }
+        formatted = `${prefix}${target} = ${accumulator}`;
+      } else {
+        formatted = accumulator;
+      }
+      blocks.push(method === "reject" ? "reject" : method === "map" || method === "collect" ? "map" : "filter");
+    } else if (/^(?:puts|print|p)\s+(.+)$/.test(text)) {
+      const m = /^(?:puts|print|p)\s+(.+)$/.exec(text);
+      formatted = `console.log(${m[1]});`;
+    } else if (/^console\.log\s+(.+)$/.test(text)) {
+      const m = /^console\.log\s+(.+)$/.exec(text);
+      formatted = `console.log(${m[1].replace(/;$/, "")});`;
+    } else if (/^break\b/.test(text)) {
+      formatted = "break;";
+    } else if (/^next\b/.test(text)) {
+      formatted = "continue;";
+    } else if (/^return\b/.test(text)) {
+      formatted = ensureSemicolon(text);
+    } else {
+      const assign = /^((?:this\.[A-Za-z_$][\w$]*)|[@A-Za-z_$][\w$]*)\s*=(?!=)\s*(.+)$/.exec(text);
+      if (assign) {
+        const name = assign[1];
+        if (!name.startsWith("this.") && !name.startsWith("@") && !declared.has(name)) {
+          declared.add(name);
+          formatted = `let ${text}`;
+        } else {
+          formatted = text;
+        }
+        formatted = ensureSemicolon(formatted);
+      } else if (activeMap !== undefined) {
+        const expr = text.replace(/;\s*$/, "");
+        if (activeMap === "map") {
+          formatted = `__out.push(${expr});`;
+        } else if (activeMap === "filter") {
+          formatted = `const __v = ${expr}; if (__v) __out.push(__v);`;
+        } else {
+          formatted = `const __v = ${expr}; if (!__v) __out.push(__v);`;
+        }
+      } else {
+        const isImplicitReturn = inDef && nextLine !== undefined && /^(?:end\b|else\b|elsif\b|rescue\b|ensure\b)/.test(nextLine);
+        formatted = ensureSemicolon(isImplicitReturn ? `return ${text.replace(/;\s*$/, "")}` : text);
+      }
+    }
+    out.push(`${indent}${formatted}`);
+  }
+  return out.join(`
+`);
+}
+function prefixThisForFields(line, fields, locals) {
+  if (fields.size === 0)
+    return line;
+  const withInterpolations = line.replace(/\$\{([^{}]+)\}/g, (match, expr) => fields.size === 0 ? match : `\${${prefixThisForFields(expr, fields, locals)}}`);
+  return applyOutsideQuotes(withInterpolations, (segment) => {
+    let result = segment;
+    for (const field of fields) {
+      if (locals?.has(field))
+        continue;
+      result = result.replace(new RegExp(`(?<![\\w$.'"])\\b${field}\\b(?!\\s*:)`, "g"), `this.${field}`);
+    }
+    return result;
+  });
+}
+function extractParamNames(params) {
+  const names = new Set;
+  for (const part of splitTopLevelCommas(params)) {
+    const cleaned = part.replace(/^\.\.\./, "").replace(/^\*+/, "").trim();
+    if (!cleaned)
+      continue;
+    const colon = cleaned.indexOf(":");
+    const eq = cleaned.indexOf("=");
+    let namePart = cleaned;
+    if (colon !== -1)
+      namePart = namePart.slice(0, colon);
+    if (eq !== -1)
+      namePart = namePart.slice(0, eq);
+    const words = namePart.trim().split(/\s+/).filter(Boolean);
+    const name = words[words.length - 1]?.replace(/[?!]+$/, "");
+    if (name && LUA_IDENTIFIER.test(name))
+      names.add(name);
+  }
+  return names;
+}
+function rewriteDartSwiftKotlinStrings(line, mode) {
+  if (mode === "csharp") {
+    let out = "";
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === "$" && line[i + 1] === '"') {
+        let j = i + 2;
+        let body = "";
+        while (j < line.length) {
+          if (line[j] === "\\") {
+            body += line[j] + (line[j + 1] ?? "");
+            j += 2;
+            continue;
+          }
+          if (line[j] === '"')
+            break;
+          body += line[j];
+          j++;
+        }
+        out += `\`${body.replace(/`/g, "\\`").replace(/\{([^{}]+)\}/g, (_m, expr) => `\${${expr}}`)}\``;
+        i = j + 1;
+        continue;
+      }
+      out += line[i];
+      i++;
+    }
+    return out;
+  }
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      let body = "";
+      while (j < line.length) {
+        if (line[j] === "\\") {
+          body += line[j] + (line[j + 1] ?? "");
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote)
+          break;
+        body += line[j];
+        j++;
+      }
+      let converted = body;
+      if (mode === "swift") {
+        converted = converted.replace(/\\\(([^()]*)\)/g, (_m, expr) => `\${${expr}}`);
+      } else {
+        converted = converted.replace(/\$\{([^{}]+)\}/g, (_m, expr) => `\${${expr}}`).replace(/\$([A-Za-z_$][\w$]*)/g, (_m, name) => `\${${name}}`);
+      }
+      if (converted !== body) {
+        out += `\`${converted.replace(/`/g, "\\`")}\``;
+      } else {
+        out += quote + body + quote;
+      }
+      i = j + 1;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+function transformDart(source) {
+  const normalized = normalizeTripleQuotedStrings(source.replace(/\r\n?/g, `
+`));
+  const lines = normalized.split(`
+`);
+  const out = [];
+  const classNames = [];
+  const classFields = [];
+  const declaredClassNames = [];
+  const scopes = [];
+  const isDirectClassMember = () => scopes.length > 0 && scopes[scopes.length - 1].kind === "class";
+  const currentClass = () => classNames[classNames.length - 1];
+  const currentFields = () => classFields.length > 0 ? classFields[classFields.length - 1] : new Set;
+  const activeLocals = () => {
+    const locals = new Set;
+    for (const scope of scopes) {
+      if (scope.kind === "method" && scope.locals) {
+        for (const name of scope.locals)
+          locals.add(name);
+      }
+    }
+    return locals;
+  };
+  const inMethod = () => {
+    for (let i = scopes.length - 1;i >= 0; i--) {
+      if (scopes[i].kind === "class")
+        return false;
+      if (scopes[i].kind === "method")
+        return true;
+    }
+    return false;
+  };
+  const rewriteFields = (line) => inMethod() ? prefixThisForFields(line, currentFields(), activeLocals()) : line;
+  const prefixNewForClasses = (line) => {
+    let result = line;
+    for (const name of declaredClassNames) {
+      result = result.replace(new RegExp(`\\b${name}\\s*\\(`, "g"), (match, offset, whole) => {
+        const before = whole.slice(0, offset);
+        if (/(?:\bnew|\bclass|\bfunction)\s*$/.test(before))
+          return match;
+        return `new ${name}(`;
+      });
+    }
+    return result;
+  };
+  for (const rawLine of lines) {
+    const withoutComment = stripLineComment(rawLine, "//");
+    if (!withoutComment.trim()) {
+      out.push("");
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(withoutComment)?.[0] ?? "";
+    let text = withoutComment.trim();
+    if (/^\}/.test(text)) {
+      const count = (text.match(/^\}+/) ?? [""])[0].length;
+      for (let i = 0;i < count; i++) {
+        const scope = scopes.pop();
+        if (scope?.kind === "class") {
+          classNames.pop();
+          classFields.pop();
+        }
+      }
+    }
+    const directClassMember = isDirectClassMember();
+    if (!/^(?:if|for|while|switch|catch|return|throw|print)\b/.test(text)) {
+      const decl = /^(?:(late)\s+)?(?:(final|const|var)\s+)?((?:[A-Za-z_$][\w$]*(?:<[^>]*>)?\s+)+)?([A-Za-z_$][\w$]*)\s*=(?!=)(.*)$/.exec(text);
+      if (decl && (decl[1] || decl[2] || decl[3])) {
+        const kind = decl[2] === "const" ? "const" : "let";
+        text = `${kind} ${decl[4]} =${decl[5]}`;
+      }
+    }
+    text = rewriteDartSwiftKotlinStrings(text, "dart");
+    text = applyOutsideQuotes(text, (segment) => {
+      let s = segment;
+      s = s.replace(/\bprint\s*\(/g, "console.log(");
+      s = s.replace(/\bfinal\b/g, "let");
+      s = s.replace(/\bvar\b/g, "let");
+      s = s.replace(/\b(?:late)\s+/g, "");
+      s = s.replace(/\b(?:List|Map|Set|String|int|double|num|bool|dynamic|Object)(?:\s*<[^>]*>)?\s+(?=[A-Za-z_$][\w$]*\s*[=;,)])/g, "");
+      return s;
+    });
+    const classMatch = /^(?:(?:abstract|final|sealed|base|interface)\s+)*class\s+([A-Za-z_$][\w$]*)[^{]*\{$/.exec(text);
+    if (classMatch) {
+      classNames.push(classMatch[1]);
+      classFields.push(new Set);
+      if (!declaredClassNames.includes(classMatch[1])) {
+        declaredClassNames.push(classMatch[1]);
+      }
+      out.push(`${indent}class ${classMatch[1]} {`);
+      scopes.push({ kind: "class" });
+      continue;
+    }
+    if (directClassMember && currentClass()) {
+      const ctorMatch = new RegExp(`^${currentClass()}\\s*\\(([^)]*)\\)\\s*(?:;|\\{(.*)\\})$`).exec(text);
+      if (ctorMatch) {
+        const rawParams = splitTopLevelCommas(ctorMatch[1]);
+        const params = [];
+        const assignments = [];
+        for (const part of rawParams) {
+          const p = part.trim();
+          if (!p)
+            continue;
+          const thisParam = /^this\.([A-Za-z_$][\w$]*)/.exec(p);
+          if (thisParam) {
+            params.push(thisParam[1]);
+            assignments.push(`this.${thisParam[1]} = ${thisParam[1]};`);
+          } else {
+            const stripped = stripTypedParams(p);
+            if (stripped)
+              params.push(stripped);
+          }
+        }
+        const body = ctorMatch[2] ? ` ${ctorMatch[2]} ` : ` ${assignments.join(" ")} `;
+        text = `constructor(${params.join(", ")}) {${body}}`;
+        if (text.endsWith("{"))
+          scopes.push({ kind: "method", locals: new Set(params) });
+        out.push(`${indent}${text}`);
+        continue;
+      }
+    }
+    const arrowFn = /^(?:[A-Za-z_$][\w$<>?,\s]*\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*=>\s*(.+?);?$/.exec(text);
+    const singleFn = /^(?:[A-Za-z_$][\w$<>?,\s]*\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?:async\s*)?\{(.*)\}$/.exec(text);
+    const fn = /^(?:[A-Za-z_$][\w$<>?,\s]*\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?:async\s*)?\{$/.exec(text);
+    const isControl = /^(?:if|for|while|switch|catch|else)\b/.test(text);
+    let pushedMethodScope = false;
+    if (arrowFn && !isControl) {
+      const params = stripTypedParams(arrowFn[2]);
+      if (directClassMember) {
+        text = `${arrowFn[1]}(${params}) { return ${arrowFn[3]}; }`;
+      } else {
+        text = `function ${arrowFn[1]}(${params}) { return ${arrowFn[3]}; }`;
+      }
+    } else if (singleFn && !isControl) {
+      const name = singleFn[1];
+      const params = stripTypedParams(singleFn[2]);
+      const locals = extractParamNames(params);
+      if (directClassMember) {
+        if (name === currentClass()) {
+          text = `constructor(${params}) {${singleFn[3]}}`;
+        } else {
+          const body = prefixThisForFields(singleFn[3], currentFields(), locals);
+          text = `${name}(${params}) {${body}}`;
+        }
+      } else {
+        text = `function ${name}(${params}) {${singleFn[3]}}`;
+      }
+    } else if (fn && !isControl) {
+      const name = fn[1];
+      const params = stripTypedParams(fn[2]);
+      const locals = extractParamNames(params);
+      if (directClassMember) {
+        text = name === currentClass() ? `constructor(${params}) {` : `${name}(${params}) {`;
+        scopes.push({ kind: "method", locals });
+        pushedMethodScope = true;
+      } else {
+        text = `function ${name}(${params}) {`;
+      }
+    } else {
+      text = text.replace(/\(([^()]*)\)\s*=>/g, (_m, params) => `(${stripTypedParams(params)}) =>`);
+    }
+    if (directClassMember && !/\([^)]*\)\s*\{/.test(text)) {
+      const bareField = /^(?:let|const\s+)?([A-Za-z_$][\w$]*)\s*(?:=\s*.+)?;$/.exec(text.trim());
+      if (bareField)
+        currentFields().add(bareField[1]);
+    }
+    if (directClassMember && !/\([^)]*\)\s*\{/.test(text) && /^(?:let|const)\s+/.test(text)) {
+      const fieldMatch = /^(?:let|const)\s+([A-Za-z_$][\w$]*)/.exec(text);
+      if (fieldMatch)
+        currentFields().add(fieldMatch[1]);
+      text = text.replace(/^(?:let|const)\s+/, "");
+    }
+    if (!isControl && !/^function\s+/.test(text) && !/^class\s+/.test(text) && !/^constructor\s*\(/.test(text) && !(directClassMember && /^[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{/.test(text))) {
+      text = prefixNewForClasses(text);
+    }
+    text = rewriteFields(text);
+    if (/^(?:return|throw|break|continue)\b/.test(text.trim())) {
+      text = ensureSemicolon(text);
+    } else if (!endsWithBlockOpener(text) && !/^\}$/.test(text.trim())) {
+      text = ensureSemicolon(text);
+    }
+    if (text.endsWith("{") && !pushedMethodScope)
+      scopes.push({ kind: "block" });
+    out.push(`${indent}${text}`);
+  }
+  return out.join(`
+`);
+}
+function stripSwiftCallLabels(segment) {
+  return segment.replace(/\b([A-Za-z_$][\w$]*)\s*\(([^()]*)\)/g, (match, name, rawArgs) => {
+    if (/^(?:if|while|for|switch|func|guard|return)$/.test(name))
+      return match;
+    const stripped = splitTopLevelCommas(rawArgs).map((arg) => arg.replace(/^([A-Za-z_$][\w$]*)\s*:\s*(?!=)/, "")).join(", ");
+    return `${name}(${stripped})`;
+  });
+}
+function transformSwift(source) {
+  const normalized = normalizeTripleQuotedStrings(source.replace(/\r\n?/g, `
+`));
+  const lines = normalized.split(`
+`);
+  const out = [];
+  const declaredClasses = [];
+  const classes = [];
+  const scopes = [];
+  const directClass = () => scopes.length > 0 && scopes[scopes.length - 1].kind === "class";
+  const currentClass = () => classes.length > 0 ? classes[classes.length - 1] : undefined;
+  const activeLocals = () => {
+    const locals = new Set;
+    for (const scope of scopes) {
+      if (scope.kind === "method" && scope.locals) {
+        for (const name of scope.locals)
+          locals.add(name);
+      }
+    }
+    return locals;
+  };
+  const inMethod = () => {
+    for (let i = scopes.length - 1;i >= 0; i--) {
+      if (scopes[i].kind === "class")
+        return false;
+      if (scopes[i].kind === "method")
+        return true;
+    }
+    return false;
+  };
+  const prefixNewForClasses = (line) => {
+    let result = line;
+    for (const name of declaredClasses) {
+      result = result.replace(new RegExp(`\\b${name}\\s*\\(`, "g"), (match, offset, whole) => {
+        const before = whole.slice(0, offset);
+        if (/(?:\bnew|\bclass|\bfunction)\s*$/.test(before))
+          return match;
+        return `new ${name}(`;
+      });
+    }
+    return result;
+  };
+  const rewriteFields = (line) => inMethod() ? prefixThisForFields(line, currentClass()?.fields ?? new Set, activeLocals()) : line;
+  const popScopes = (count) => {
+    for (let i = 0;i < count; i++) {
+      const popped = scopes.pop();
+      if (popped?.kind === "class")
+        classes.pop();
+    }
+  };
+  for (const rawLine of lines) {
+    const withoutComment = stripLineComment(rawLine, "//");
+    if (!withoutComment.trim()) {
+      out.push("");
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(withoutComment)?.[0] ?? "";
+    let text = withoutComment.trim();
+    if (/^\}/.test(text)) {
+      popScopes((text.match(/^\}+/) ?? [""])[0].length);
+    }
+    text = rewriteDartSwiftKotlinStrings(text, "swift");
+    const classMatch = /^(?:(?:public|private|internal|open|final|fileprivate)\s+)*class\s+([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$.]*))?\s*\{$/.exec(text);
+    if (classMatch) {
+      const name = classMatch[1];
+      if (!declaredClasses.includes(name))
+        declaredClasses.push(name);
+      classes.push({ name, fields: new Set });
+      scopes.push({ kind: "class" });
+      out.push(`${indent}class ${name}${classMatch[2] ? ` extends ${classMatch[2]}` : ""} {`);
+      continue;
+    }
+    const initInline = /^(?:(?:public|private|internal|open|final|convenience|required)\s+)*init\s*\(([^)]*)\)\s*\{(.*)\}$/.exec(text);
+    const initOpen = /^(?:(?:public|private|internal|open|final|convenience|required)\s+)*init\s*\(([^)]*)\)\s*\{$/.exec(text);
+    if (initInline || initOpen) {
+      const params = stripTypedParams((initInline ?? initOpen)[1]);
+      const locals = extractParamNames(params);
+      if (initInline) {
+        let body = applyOutsideQuotes(initInline[2], (seg) => seg.replace(/\bself\b/g, "this").replace(/\bnil\b/g, "null"));
+        body = prefixThisForFields(body, currentClass()?.fields ?? new Set, locals);
+        out.push(`${indent}constructor(${params}) {${body}}`);
+      } else {
+        out.push(`${indent}constructor(${params}) {`);
+        scopes.push({ kind: "method", locals });
+      }
+      continue;
+    }
+    const funcInline = /^(?:(?:public|private|internal|open|final|fileprivate|static|class|override|mutating|@discardableResult)\s+)*func\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?:->\s*[^{]+)?\{(.*)\}$/.exec(text);
+    const funcOpen = /^(?:(?:public|private|internal|open|final|fileprivate|static|class|override|mutating|@discardableResult)\s+)*func\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?:->\s*[^{]+)?\{$/.exec(text);
+    if (funcInline || funcOpen) {
+      const match = funcInline ?? funcOpen;
+      const name = match[1];
+      const params = stripTypedParams(match[2]);
+      const locals = extractParamNames(params);
+      const isMethod = directClass();
+      const head = isMethod ? `${name}(${params})` : `function ${name}(${params})`;
+      if (funcInline) {
+        let body = applyOutsideQuotes(funcInline[3], (seg) => seg.replace(/\bprint\s*\(/g, "console.log(").replace(/\bnil\b/g, "null").replace(/\bself\b/g, "this"));
+        if (isMethod) {
+          body = prefixThisForFields(body, currentClass()?.fields ?? new Set, locals);
+        }
+        out.push(`${indent}${head} {${body}}`);
+      } else {
+        out.push(`${indent}${head} {`);
+        scopes.push({ kind: isMethod ? "method" : "block", locals: isMethod ? locals : undefined });
+      }
+      continue;
+    }
+    if (directClass()) {
+      const fieldMatch = /^(?:(?:public|private|internal|open|final|lazy|weak|unowned)\s+)*(?:var|let)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(.+)$/.exec(text);
+      if (fieldMatch) {
+        const name = fieldMatch[1];
+        currentClass().fields.add(name);
+        const value = applyOutsideQuotes(fieldMatch[2].replace(/;\s*$/, ""), (segment) => segment.replace(/\bnil\b/g, "null").replace(/\bself\b/g, "this"));
+        out.push(`${indent}${name} = ${value};`);
+        continue;
+      }
+    }
+    text = applyOutsideQuotes(text, (segment) => segment.replace(/\bprint\s*\(/g, "console.log(").replace(/\bnil\b/g, "null").replace(/\bself\b/g, "this").replace(/\bvar\b/g, "let").replace(/\blet\s+([A-Za-z_$][\w$]*)\s*:\s*[^=]+=/g, "let $1 =").replace(/\b([A-Za-z_$][\w$]*)\s*:\s*(?:Int|Double|Float|String|Bool|Character|Void|Any)\b/g, "$1").replace(/\b(?:Int|Double|Float|String|Bool|Character|Void|Any)\b/g, ""));
+    if (/^if\s+/.test(text)) {
+      const m = /^if\s+(.+?)\s*\{$/.exec(text);
+      if (m)
+        text = `if (${m[1]}) {`;
+      else
+        text = text.replace(/^if\s+([^{]+?)\s*\{/, "if ($1) {");
+    } else if (/^while\s+/.test(text)) {
+      const m = /^while\s+(.+?)\s*\{$/.exec(text);
+      if (m)
+        text = `while (${m[1]}) {`;
+    } else if (/^for\s+(.+?)\s+in\s+(.+?)\s*\{$/.test(text)) {
+      const m = /^for\s+(.+?)\s+in\s+(.+?)\s*\{$/.exec(text);
+      const variable = m[1].trim();
+      const range = /^(.+?)\s*(\.\.<|\.\.\.)\s*(.+)$/.exec(m[2].trim());
+      if (range) {
+        const op = range[2] === "..<" ? "<" : "<=";
+        text = `for (let ${variable} = ${range[1]}; ${variable} ${op} ${range[3]}; ${variable}++) {`;
+      } else {
+        text = `for (const ${variable} of ${m[2]}) {`;
+      }
+    } else if (/^guard\s+/.test(text)) {
+      const m = /^guard\s+(.+?)\s+else\s*\{$/.exec(text);
+      if (m)
+        text = `if (!(${m[1]})) {`;
+    } else {
+      text = stripSwiftCallLabels(text);
+      if (!/^function\s+/.test(text) && !/^class\s+/.test(text) && !/^constructor\s*\(/.test(text)) {
+        text = prefixNewForClasses(text);
+      }
+      text = rewriteFields(text);
+      if (!endsWithBlockOpener(text) && !/^\}$/.test(text.trim())) {
+        text = ensureSemicolon(text);
+      }
+    }
+    if (text.endsWith("{"))
+      scopes.push({ kind: "block" });
+    out.push(`${indent}${text}`);
+  }
+  return out.join(`
+`);
+}
+function transformKotlin(source) {
+  const normalized = normalizeTripleQuotedStrings(source.replace(/\r\n?/g, `
+`));
+  const lines = normalized.split(`
+`);
+  const out = [];
+  const declaredClasses = [];
+  const classes = [];
+  const scopes = [];
+  const directClass = () => scopes.length > 0 && scopes[scopes.length - 1].kind === "class";
+  const currentClass = () => classes.length > 0 ? classes[classes.length - 1] : undefined;
+  const activeLocals = () => {
+    const locals = new Set;
+    for (const scope of scopes) {
+      if (scope.kind === "method" && scope.locals) {
+        for (const name of scope.locals)
+          locals.add(name);
+      }
+    }
+    return locals;
+  };
+  const inMethod = () => {
+    for (let i = scopes.length - 1;i >= 0; i--) {
+      if (scopes[i].kind === "class")
+        return false;
+      if (scopes[i].kind === "method")
+        return true;
+    }
+    return false;
+  };
+  const prefixNewForClasses = (line) => {
+    let result = line;
+    for (const name of declaredClasses) {
+      result = result.replace(new RegExp(`\\b${name}\\s*\\(`, "g"), (match, offset, whole) => {
+        const before = whole.slice(0, offset);
+        if (/(?:\bnew|\bclass|\bfunction)\s*$/.test(before))
+          return match;
+        return `new ${name}(`;
+      });
+    }
+    return result;
+  };
+  const rewriteFields = (line) => inMethod() ? prefixThisForFields(line, currentClass()?.fields ?? new Set, activeLocals()) : line;
+  const popScopes = (count) => {
+    for (let i = 0;i < count; i++) {
+      const popped = scopes.pop();
+      if (popped?.kind === "class")
+        classes.pop();
+    }
+  };
+  for (const rawLine of lines) {
+    const withoutComment = stripLineComment(rawLine, "//");
+    if (!withoutComment.trim()) {
+      out.push("");
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(withoutComment)?.[0] ?? "";
+    let text = withoutComment.trim();
+    if (/^\}/.test(text)) {
+      popScopes((text.match(/^\}+/) ?? [""])[0].length);
+    }
+    text = rewriteDartSwiftKotlinStrings(text, "kotlin");
+    const classMatch = /^(?:(?:public|private|internal|open|data|sealed|abstract|final|enum|annotation|value)\s+)*class\s+([A-Za-z_$][\w$]*)(?:\s*<[^>]*>)?\s*(?:\(([^)]*)\))?\s*(?::\s*[^{]+)?(\{)?$/.exec(text);
+    if (classMatch) {
+      const name = classMatch[1];
+      if (!declaredClasses.includes(name))
+        declaredClasses.push(name);
+      const rawCtor = classMatch[2]?.trim() ?? "";
+      const hasBody = Boolean(classMatch[3]);
+      const fields = new Set;
+      const params = [];
+      const assignments = [];
+      if (rawCtor) {
+        for (const part of splitTopLevelCommas(rawCtor)) {
+          const p = part.trim();
+          if (!p)
+            continue;
+          const prop = /^(?:(?:private|public|protected|internal)\s+)?(?:val|var)\s+([A-Za-z_$][\w$]*)/.exec(p);
+          const stripped = stripTypedParams(p.replace(/^(?:(?:private|public|protected|internal)\s+)?/, ""));
+          if (!stripped)
+            continue;
+          params.push(stripped);
+          if (prop) {
+            fields.add(prop[1]);
+            assignments.push(`this.${prop[1]} = ${prop[1]};`);
+          }
+        }
+      }
+      const ctor = params.length > 0 ? `constructor(${params.join(", ")}) { ${assignments.join(" ")} }` : "";
+      if (hasBody) {
+        out.push(`${indent}class ${name} {`);
+        if (ctor)
+          out.push(`${indent}  ${ctor}`);
+        classes.push({ name, fields });
+        scopes.push({ kind: "class" });
+      } else {
+        out.push(`${indent}class ${name} {${ctor ? ` ${ctor} ` : ""}}`);
+      }
+      continue;
+    }
+    if (directClass()) {
+      const fieldMatch = /^(?:(?:private|public|protected|internal|override|lateinit)\s+)*(val|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?(?:=\s*(.+))?$/.exec(text);
+      if (fieldMatch) {
+        const name = fieldMatch[2];
+        currentClass().fields.add(name);
+        const value = fieldMatch[3];
+        out.push(`${indent}${name}${value !== undefined ? ` = ${value.replace(/;\s*$/, "")}` : ""};`);
+        continue;
+      }
+    }
+    const funExpr = /^(?:(?:private|public|internal|protected|suspend|inline|override|open|operator|infix|tailrec)\s+)*fun\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*[^{=]+)?=\s*(.+)$/.exec(text);
+    const funInline = /^(?:(?:private|public|internal|protected|suspend|inline|override|open|operator|infix|tailrec)\s+)*fun\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*[^{=]+)?\{(.*)\}$/.exec(text);
+    const funOpen = /^(?:(?:private|public|internal|protected|suspend|inline|override|open|operator|infix|tailrec)\s+)*fun\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*[^{=]+)?\{$/.exec(text);
+    if (funExpr || funInline || funOpen) {
+      const match = funExpr ?? funInline ?? funOpen;
+      const name = match[1];
+      const params = stripTypedParams(match[2]);
+      const locals = extractParamNames(params);
+      const isMethod = directClass();
+      const head = isMethod ? `${name}(${params})` : `function ${name}(${params})`;
+      if (funExpr) {
+        let body = `return ${funExpr[3].replace(/;\s*$/, "")};`;
+        body = applyOutsideQuotes(body, (seg) => seg.replace(/\bself\b/g, "this"));
+        if (isMethod)
+          body = prefixThisForFields(body, currentClass()?.fields ?? new Set, locals);
+        out.push(`${indent}${head} { ${body} }`);
+      } else if (funInline) {
+        let body = applyOutsideQuotes(funInline[3], (seg) => seg.replace(/\bprintln\s*\(/g, "console.log(").replace(/\bprint\s*\(/g, "console.log(").replace(/\bself\b/g, "this"));
+        if (isMethod)
+          body = prefixThisForFields(body, currentClass()?.fields ?? new Set, locals);
+        out.push(`${indent}${head} {${body}}`);
+      } else {
+        out.push(`${indent}${head} {`);
+        scopes.push({ kind: isMethod ? "method" : "block", locals: isMethod ? locals : undefined });
+      }
+      continue;
+    }
+    text = applyOutsideQuotes(text, (segment) => {
+      let result = segment.replace(/\bprintln\s*\(/g, "console.log(").replace(/\bprint\s*\(/g, "console.log(").replace(/\bnil\b/g, "null").replace(/\bself\b/g, "this");
+      const valMatch = /^(val|var)\s+([A-Za-z_$][\w$]*)(?:\s*:\s*[^=]+)?\s*=(?!=)\s*(.*)$/.exec(result);
+      if (valMatch) {
+        result = `${valMatch[1] === "val" ? "const" : "let"} ${valMatch[2]} = ${valMatch[3]}`;
+      } else {
+        const bareVal = /^(val|var)\s+([A-Za-z_$][\w$]*)(?:\s*:\s*[^=]+)?$/.exec(result);
+        if (bareVal) {
+          result = `${bareVal[1] === "val" ? "const" : "let"} ${bareVal[2]};`;
+        }
+      }
+      return result;
+    });
+    const forUntil = /^for\s*\(\s*([A-Za-z_$][\w$]*)\s+in\s+(.+?)\s+until\s+(.+?)\s*\)\s*\{$/.exec(text);
+    if (forUntil) {
+      text = `for (let ${forUntil[1]} = ${forUntil[2]}; ${forUntil[1]} < ${forUntil[3]}; ${forUntil[1]}++) {`;
+    } else {
+      const forRange = /^for\s*\(\s*([A-Za-z_$][\w$]*)\s+in\s+(.+?)\.\.(.+?)\s*\)\s*\{$/.exec(text);
+      if (forRange) {
+        text = `for (let ${forRange[1]} = ${forRange[2]}; ${forRange[1]} <= ${forRange[3]}; ${forRange[1]}++) {`;
+      } else {
+        const forIn = /^for\s*\(\s*([A-Za-z_$][\w$]*)\s+in\s+(.+?)\s*\)\s*\{$/.exec(text);
+        if (forIn)
+          text = `for (const ${forIn[1]} of ${forIn[2]}) {`;
+      }
+    }
+    if (/^if\s+/.test(text)) {
+      const m = /^if\s+(.+?)\s*\{$/.exec(text);
+      if (m)
+        text = `if (${m[1]}) {`;
+    } else if (/^while\s+/.test(text)) {
+      const m = /^while\s+(.+?)\s*\{$/.exec(text);
+      if (m)
+        text = `while (${m[1]}) {`;
+    }
+    if (!/^(?:function|class|constructor)\b/.test(text) && !/^(?:if|for|while|else|return|throw|break|continue)\b/.test(text)) {
+      text = prefixNewForClasses(text);
+    }
+    text = rewriteFields(text);
+    if (!endsWithBlockOpener(text) && !/^\}$/.test(text.trim())) {
+      text = ensureSemicolon(text);
+    }
+    if (text.endsWith("{"))
+      scopes.push({ kind: "block" });
+    out.push(`${indent}${text}`);
+  }
+  return out.join(`
+`);
+}
+function transformCSharp(source) {
+  const normalized = normalizeTripleQuotedStrings(source.replace(/\r\n?/g, `
+`));
+  const lines = normalized.split(`
+`);
+  const out = [];
+  const classes = [];
+  const scopes = [];
+  const directClass = () => scopes.length > 0 && scopes[scopes.length - 1].kind === "class";
+  const currentClass = () => classes.length > 0 ? classes[classes.length - 1] : undefined;
+  const activeLocals = () => {
+    const locals = new Set;
+    for (const scope of scopes) {
+      if (scope.kind === "method" && scope.locals) {
+        for (const name of scope.locals)
+          locals.add(name);
+      }
+    }
+    return locals;
+  };
+  const inMethod = () => {
+    for (let i = scopes.length - 1;i >= 0; i--) {
+      if (scopes[i].kind === "class")
+        return false;
+      if (scopes[i].kind === "method")
+        return true;
+    }
+    return false;
+  };
+  const rewriteFields = (line) => inMethod() ? prefixThisForFields(line, currentClass()?.fields ?? new Set, activeLocals()) : line;
+  const popScopes = (count) => {
+    for (let i = 0;i < count; i++) {
+      const popped = scopes.pop();
+      if (popped?.kind === "class")
+        classes.pop();
+    }
+  };
+  const convertCSharpExpr = (value) => applyOutsideQuotes(value, (segment) => segment.replace(/\bConsole\.WriteLine\s*\(/g, "console.log(").replace(/\bConsole\.Write\s*\(/g, "console.log(").replace(/\bthrow\s+new\s+Exception\s*\(/g, "throw new Error(").replace(/\bnew\s+[A-Za-z_$][\w$]*(?:<[^>]*>)?\s*\[\s*\]\s*\{([^{}]*)\}/g, "[$1]").replace(/\bnew\s+(?:List|HashSet)<[^>]*>\s*\{([^{}]*)\}/g, "[$1]").replace(/\bnew\s+(?:List|HashSet)<[^>]*>\s*\(\)/g, "[]").replace(/\bnew\s+Dictionary<[^>]*>\s*\(\)/g, "({})").replace(/\b(?:List|Dictionary|HashSet|IEnumerable|IList)(?:<[^>]*>)?\s+([A-Za-z_$][\w$]*)\s*=/g, "let $1 =").replace(/\b(?:string|int|long|double|float|bool|decimal|char|object|[A-Z][\w$]*(?:<[^>]*>)?)\s+([A-Za-z_$][\w$]*)\s*=(?!=)/g, "let $1 =").replace(/\bvar\s+([A-Za-z_$][\w$]*)\s*=/g, "let $1 =").replace(/\.Add\s*\(/g, ".push(").replace(/\.Contains\s*\(/g, ".includes(").replace(/\.Count\b/g, ".length").replace(/\.Length\b/g, ".length").replace(/\[[A-Za-z_$][\w$]*(?:\([^)]*\))?\]\s*/g, ""));
+  for (const rawLine of lines) {
+    const withoutComment = stripLineComment(rawLine, "//");
+    if (!withoutComment.trim()) {
+      out.push("");
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(withoutComment)?.[0] ?? "";
+    let text = withoutComment.trim();
+    if (/^\}/.test(text)) {
+      popScopes((text.match(/^\}+/) ?? [""])[0].length);
+    }
+    if (/^using\s+[^;]+;$/.test(text))
+      continue;
+    text = rewriteDartSwiftKotlinStrings(text, "csharp");
+    const namespaceMatch = /^namespace\s+[A-Za-z_$][\w$.]*\s*\{$/.exec(text);
+    if (namespaceMatch) {
+      out.push(`${indent}{`);
+      scopes.push({ kind: "block" });
+      continue;
+    }
+    const classMatch = /^(?:(?:public|private|internal|protected|static|abstract|sealed|partial)\s+)*class\s+([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$.]*))?\s*\{$/.exec(text);
+    if (classMatch) {
+      const name = classMatch[1];
+      classes.push({ name, fields: new Set });
+      scopes.push({ kind: "class" });
+      out.push(`${indent}class ${name}${classMatch[2] ? ` extends ${classMatch[2]}` : ""} {`);
+      continue;
+    }
+    if (directClass() && currentClass()) {
+      const fieldMatch = /^(?:(?:public|private|protected|internal|static|readonly|volatile|new)\s+)*(?:const\s+)?(?:[A-Za-z_$][\w$.]*(?:\s*<[^>]*>)?(?:\s*\[\s*\])?\??)\s+([A-Za-z_$][\w$]*)\s*(?:=\s*(.+?))?\s*;$/.exec(text);
+      if (fieldMatch) {
+        const name = fieldMatch[1];
+        currentClass().fields.add(name);
+        const value = fieldMatch[2];
+        out.push(`${indent}${name}${value !== undefined ? ` = ${convertCSharpExpr(value)}` : ""};`);
+        continue;
+      }
+    }
+    const isControl = /^(?:if|for|foreach|while|switch|catch|else|try|do|lock|using|finally)\b/.test(text);
+    const singleMethod = /^(?:(?:public|private|protected|internal|static|virtual|override|async|sealed|new)\s+)*(?:[A-Za-z_$][\w$<>\[\]?,]*\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{(.*)\}$/.exec(text);
+    const methodMatch = /^(?:(?:public|private|protected|internal|static|virtual|override|async|sealed|new)\s+)*(?:[A-Za-z_$][\w$<>\[\]?,]*\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{$/.exec(text);
+    const isInClass = classes.length > 0;
+    if ((singleMethod || methodMatch) && !isControl) {
+      const match = singleMethod ?? methodMatch;
+      const name = match[1];
+      const className = currentClass()?.name;
+      const isCtor = className !== undefined && name === className;
+      const params = stripTypedParams(match[2]);
+      const locals = extractParamNames(params);
+      const head = isInClass ? isCtor ? `constructor(${params})` : `${name}(${params})` : `function ${name}(${params})`;
+      if (singleMethod) {
+        let body = convertCSharpExpr(singleMethod[3]);
+        if (isInClass)
+          body = prefixThisForFields(body, currentClass().fields, locals);
+        out.push(`${indent}${head} {${body}}`);
+      } else {
+        out.push(`${indent}${head} {`);
+        scopes.push({ kind: isInClass ? "method" : "block", locals: isInClass ? locals : undefined });
+      }
+      continue;
+    }
+    text = convertCSharpExpr(text);
+    text = applyOutsideQuotes(text, (segment) => segment.replace(/\bforeach\s*\(\s*(?:var|string|int|double|bool)\s+([A-Za-z_$][\w$]*)\s+in\s+(.+?)\s*\)\s*\{/g, "for (const $1 of $2) {").replace(/\bfor\s*\(\s*(?:int|var)\s+([A-Za-z_$][\w$]*)\s*=/g, "for (let $1 =").replace(/\b(?:string|int|long|double|float|bool|decimal|char|object|[A-Z][\w$]*(?:<[^>]*>)?)\s+([A-Za-z_$][\w$]*)\s*;/g, "let $1;"));
+    if (!isControl && !/^(?:function|class|constructor)\b/.test(text)) {
+      text = rewriteFields(text);
+    }
+    if (!endsWithBlockOpener(text) && !/^\}$/.test(text.trim())) {
+      text = ensureSemicolon(text);
+    }
+    if (text.endsWith("{"))
+      scopes.push({ kind: "block" });
+    out.push(`${indent}${text}`);
+  }
+  return out.join(`
+`);
+}
 function transformPolyglot(language, code) {
   switch (language ?? "js") {
     case "js":
@@ -172303,6 +174256,20 @@ function transformPolyglot(language, code) {
       return transformCoffee(code);
     case "as":
       return transformActionScript(code);
+    case "lua":
+      return transformLua(code);
+    case "python":
+      return transformPython(code);
+    case "ruby":
+      return transformRuby(code);
+    case "dart":
+      return transformDart(code);
+    case "swift":
+      return transformSwift(code);
+    case "kotlin":
+      return transformKotlin(code);
+    case "csharp":
+      return transformCSharp(code);
     default:
       return code;
   }
@@ -172429,6 +174396,9 @@ var STRING_CALL_ZERO = new Set([
   "downcase",
   "upcase",
   "trim",
+  "strip",
+  "lower",
+  "upper",
   "trimStart",
   "trimEnd",
   "toLowerCase",
@@ -172440,6 +174410,7 @@ var STRING_CALL_ZERO = new Set([
   "last",
   "size",
   "count",
+  "len",
   "length"
 ]);
 var ARRAY_CALL_ZERO = new Set([
@@ -172460,6 +174431,7 @@ var ARRAY_CALL_ZERO = new Set([
   "flatten",
   "size",
   "count",
+  "len",
   "length",
   ...Object.keys(SORT_HELPER_KEYS)
 ]);
@@ -172890,7 +174862,12 @@ class CodeGenerator {
         case "toUpperCase":
           return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
         case "trim":
+        case "strip":
           return { code: `${object}.trim()`, precedence: PRECEDENCE.POSTFIX };
+        case "lower":
+          return { code: `${object}.toLowerCase()`, precedence: PRECEDENCE.POSTFIX };
+        case "upper":
+          return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
         case "trimStart":
           return { code: `${object}.trimStart()`, precedence: PRECEDENCE.POSTFIX };
         case "trimEnd":
@@ -172912,6 +174889,7 @@ class CodeGenerator {
           };
         case "size":
         case "count":
+        case "len":
         case "length":
           return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
       }
@@ -172956,6 +174934,7 @@ class CodeGenerator {
         return { code: `${object}.flat(Infinity)`, precedence: PRECEDENCE.POSTFIX };
       case "size":
       case "count":
+      case "len":
       case "length":
         return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
       case "alphabeticalsort":
@@ -173116,6 +175095,8 @@ class CodeGenerator {
         return this.emitIfStatement(statement, level);
       case "While":
         return this.emitWhileStatement(statement, level);
+      case "DoWhile":
+        return this.emitDoWhileStatement(statement, level);
       case "ForIn":
         return this.emitForInStatement(statement, level);
       case "ForOf":
@@ -173157,18 +175138,23 @@ class CodeGenerator {
     }
   }
   emitImportDeclaration(statement, level) {
+    const defaultBinding = statement.bindings.find((binding) => binding.kind === "default");
     const namespace = statement.bindings.find((binding) => binding.kind === "namespace");
-    let clause;
+    const named = statement.bindings.filter((binding) => binding.kind === "named");
+    const clauses = [];
+    if (defaultBinding)
+      clauses.push(defaultBinding.local);
     if (namespace) {
-      clause = `* as ${namespace.local}`;
-    } else {
-      const names = statement.bindings.map((binding) => {
+      clauses.push(`* as ${namespace.local}`);
+    } else if (named.length > 0) {
+      const names = named.map((binding) => {
         if (binding.kind !== "named")
           return "";
         return binding.imported === binding.local ? binding.imported : `${binding.imported} as ${binding.local}`;
       });
-      clause = `{ ${names.join(", ")} }`;
+      clauses.push(`{ ${names.join(", ")} }`);
     }
+    const clause = clauses.join(", ");
     const spec = isExternalModuleSpecifier(statement.specifier) ? statement.specifier : rewriteModuleSpecifier(statement.specifier);
     return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
@@ -173409,6 +175395,10 @@ ${this.indent(level)}}`;
     const test = this.emitExpression(statement.test, 0, level);
     return `${this.indent(level)}while (${test})${this.emitBodyAfterHeader(statement.body, level)}`;
   }
+  emitDoWhileStatement(statement, level) {
+    const test = this.emitExpression(statement.test, 0, level);
+    return `${this.indent(level)}do${this.emitBodyAfterHeader(statement.body, level)} while (${test});`;
+  }
   emitForInStatement(statement, level) {
     const temps = this.freshForInTemps();
     const iterable = this.emitExpression(statement.iterable, 0, level + 1);
@@ -173525,6 +175515,12 @@ ${this.indent(level)}}`;
           return { code: `${object}.trim().split(/\\s+/)`, precedence: PRECEDENCE.POSTFIX };
         if (prop === "chars")
           return { code: `[...${object}]`, precedence: PRECEDENCE.PRIMARY };
+        if (prop === "len") {
+          return {
+            code: expr.optional ? optionalPropertyAccess(object, "length") : propertyAccess(object, "length"),
+            precedence: PRECEDENCE.POSTFIX
+          };
+        }
         return {
           code: expr.optional ? optionalPropertyAccess(object, expr.property) : propertyAccess(object, expr.property),
           precedence: PRECEDENCE.POSTFIX
@@ -173857,6 +175853,13 @@ ${this.indent(level)}}`,
     if (expr.callee.kind === "MemberExpression") {
       const prop = expr.callee.property;
       const objCode = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
+      if (prop === "tap") {
+        const cb = argsArr[0] ?? "(() => {})";
+        return {
+          code: `(() => { const __trag_tap = ${objCode}; (${cb})(__trag_tap); return __trag_tap; })()`,
+          precedence: PRECEDENCE.PRIMARY
+        };
+      }
       const zeroArgBuiltins = {
         hex: "hexEncode",
         unhex: "hexDecode",
@@ -173932,7 +175935,7 @@ ${this.indent(level)}}`,
     }
     if (target?.kind === "stringAlias" && expr.callee.kind === "MemberExpression") {
       const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
-      if (target.name === "include?" || target.name === "includes") {
+      if (target.name === "include?" || target.name === "includes" || target.name === "contains") {
         return {
           code: `${object}.includes(${args})`,
           precedence: PRECEDENCE.POSTFIX
@@ -173948,9 +175951,15 @@ ${this.indent(level)}}`,
     }
     if (target?.kind === "arrayAlias" && expr.callee.kind === "MemberExpression") {
       const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
-      if (target.name === "include?" || target.name === "includes") {
+      if (target.name === "include?" || target.name === "includes" || target.name === "contains") {
         return {
           code: `${object}.includes(${args})`,
+          precedence: PRECEDENCE.POSTFIX
+        };
+      }
+      if (target.name === "append") {
+        return {
+          code: `${object}.push(${args})`,
           precedence: PRECEDENCE.POSTFIX
         };
       }
@@ -174112,11 +176121,22 @@ var KEYWORD_ALIASES = {
   until: "while",
   otherwise: "else",
   elif: "elsif",
+  elseif: "elsif",
   yields: "return",
   nothing: "null",
   nil: "null",
+  None: "null",
   yes: "true",
-  no: "false"
+  no: "false",
+  True: "true",
+  False: "false",
+  self: "this",
+  local: "let",
+  val: "const",
+  fun: "function",
+  raise: "throw",
+  except: "catch",
+  when: "switch"
 };
 var POLYGLOT_LANGUAGES = {
   jscode: "js",
@@ -174126,7 +176146,17 @@ var POLYGLOT_LANGUAGES = {
   flowcode: "flow",
   assemblycode: "assembly",
   coffeecode: "coffee",
-  ascode: "as"
+  ascode: "as",
+  luacode: "lua",
+  pythoncode: "python",
+  pycode: "python",
+  rubycode: "ruby",
+  rbcode: "ruby",
+  dartcode: "dart",
+  swiftcode: "swift",
+  kotlincode: "kotlin",
+  csharpcode: "csharp",
+  cscode: "csharp"
 };
 var POLYGLOT_REGEX_PREFIX_KEYWORDS = new Set([
   "await",
@@ -174352,7 +176382,14 @@ class Lexer {
         return rawToken;
     }
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme) ? WORD_OPERATOR_ALIASES[lexeme] : undefined;
-    const keywordAlias = Object.hasOwn(KEYWORD_ALIASES, lexeme) ? KEYWORD_ALIASES[lexeme] : undefined;
+    let keywordAlias = Object.hasOwn(KEYWORD_ALIASES, lexeme) ? KEYWORD_ALIASES[lexeme] : undefined;
+    if (lexeme === "None") {
+      let look = this.index;
+      while (look < this.source.length && /\s/.test(this.source[look]))
+        look++;
+      if (this.source[look] === "(")
+        keywordAlias = undefined;
+    }
     const kind = KEYWORD_SET.has(lexeme) ? lexeme : alias ?? keywordAlias ?? "identifier";
     return {
       kind,
@@ -174385,6 +176422,11 @@ class Lexer {
     while (!this.atEnd()) {
       const ch = this.peek();
       if (ch === '"' || ch === "'") {
+        if (this.peek(1) === ch && this.peek(2) === ch && (language === "python" || language === "ruby" || language === "dart" || language === "swift" || language === "kotlin" || language === "csharp")) {
+          this.skipTripleQuoted(ch, start);
+          regexAllowed = false;
+          continue;
+        }
         this.skipJsQuoted(ch, start);
         regexAllowed = false;
         continue;
@@ -174394,7 +176436,27 @@ class Lexer {
         regexAllowed = false;
         continue;
       }
-      if (ch === "#" && this.peek(1) === "#" && this.peek(2) === "#") {
+      if (language === "lua" && ch === "[") {
+        const level = this.luaLongBracketLevelAt(0);
+        if (level !== null) {
+          this.skipLuaLongBracket(level, start);
+          regexAllowed = false;
+          continue;
+        }
+      }
+      if (language === "lua" && ch === "-" && this.peek(1) === "-") {
+        this.advance();
+        this.advance();
+        const level = this.luaLongBracketLevelAt(0);
+        if (level !== null) {
+          this.skipLuaLongBracket(level, start);
+        } else {
+          while (!this.atEnd() && !isLineTerminator(this.peek()))
+            this.advance();
+        }
+        continue;
+      }
+      if (language === "coffee" && ch === "#" && this.peek(1) === "#" && this.peek(2) === "#") {
         this.advance();
         this.advance();
         this.advance();
@@ -174596,6 +176658,57 @@ class Lexer {
       this.advance();
     }
     this.fail(blockStart, "Unterminated jscode block");
+  }
+  luaLongBracketLevelAt(offset) {
+    const src = this.source;
+    let i = this.index + offset;
+    if (src[i] !== "[")
+      return null;
+    let level = 0;
+    i++;
+    while (src[i] === "=") {
+      level++;
+      i++;
+    }
+    return src[i] === "[" ? level : null;
+  }
+  skipLuaLongBracket(level, blockStart) {
+    this.advance();
+    for (let i = 0;i < level; i++)
+      this.advance();
+    this.advance();
+    const close = `]${"=".repeat(level)}]`;
+    while (!this.atEnd()) {
+      if (this.source.startsWith(close, this.index)) {
+        for (let i = 0;i < close.length; i++)
+          this.advance();
+        return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated polyglot long bracket");
+  }
+  skipTripleQuoted(quote, blockStart) {
+    this.advance();
+    this.advance();
+    this.advance();
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === "\\") {
+        this.advance();
+        if (!this.atEnd())
+          this.advance();
+        continue;
+      }
+      if (ch === quote && this.peek(1) === quote && this.peek(2) === quote) {
+        this.advance();
+        this.advance();
+        this.advance();
+        return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated polyglot string literal");
   }
   skipJsTemplate(blockStart) {
     this.advance();
@@ -175217,8 +177330,6 @@ var ASSIGNMENT_OPERATORS = new Set([
 ]);
 var UNSUPPORTED_ASSIGNMENT_OPERATORS = new Set([]);
 var UNSUPPORTED_CONTROL_KEYWORDS = new Set([
-  "do",
-  "switch",
   "case",
   "default"
 ]);
@@ -175242,6 +177353,35 @@ function describeToken(token) {
     return token.lexeme;
   return `'${token.lexeme}'`;
 }
+var ALIAS_IDENTIFIER_LEXEMES = new Set([
+  "variable",
+  "constant",
+  "procedure",
+  "sub",
+  "func",
+  "method",
+  "repeat",
+  "whenever",
+  "until",
+  "otherwise",
+  "elif",
+  "elseif",
+  "yields",
+  "nothing",
+  "nil",
+  "None",
+  "yes",
+  "no",
+  "True",
+  "False",
+  "self",
+  "local",
+  "val",
+  "fun",
+  "raise",
+  "except",
+  "when"
+]);
 
 class Parser {
   tokens;
@@ -175324,6 +177464,13 @@ class Parser {
       return this.advance();
     this.fail(this.current(), message ?? `Expected ${kind === "identifier" ? "an identifier" : `'${kind}'`}, but found ${describeToken(this.current())}`);
   }
+  expectAliasableName(message) {
+    const token = this.current();
+    if (token.kind !== "identifier" && !ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme)) {
+      this.fail(token, message);
+    }
+    return this.advance();
+  }
   expectWord(word, message) {
     const token = this.current();
     if ((token.kind === "identifier" || /^[A-Za-z_$]/.test(token.lexeme)) && token.lexeme === word)
@@ -175342,6 +177489,9 @@ class Parser {
   }
   parseStatement() {
     const token = this.current();
+    if (ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme) && (this.peek().kind === "." || this.peek().kind === "?." || this.peek().kind === "(" || this.peek().kind === "[" || this.peek().kind === "=")) {
+      return this.parseExpressionOrAssignmentOrPostfix();
+    }
     switch (token.kind) {
       case "var":
       case "let":
@@ -175380,8 +177530,23 @@ class Parser {
         return this.parseTryStatement();
       case "throw":
         return this.parseThrowStatement();
+      case "do":
+        if (this.peek().kind === "{")
+          return this.parseDoWhileStatement();
+        return this.parseDoEndBlock();
+      case "switch":
+        return this.parseExpressionOrAssignmentOrPostfix();
       default:
         break;
+    }
+    if (token.kind === "identifier" && token.lexeme === "pass" && (this.peek().kind === ";" || this.peek().kind === "}" || this.peek().kind === "eof" || this.peek().kind === "else" || this.peek().kind === "elsif" || this.peek().kind === "catch" || this.peek().kind === "finally" || this.peek().lexeme === "end" || this.peek().lexeme === "elsif" || this.peek().lexeme === "catch" || this.peek().lexeme === "finally" || this.peek().leadingNewline)) {
+      const passToken = this.advance();
+      this.consumeStatementTerminator();
+      return {
+        kind: "Block",
+        statements: [],
+        span: passToken.span
+      };
     }
     if (token.kind === "identifier" && token.lexeme === "type" && this.peek().kind === "identifier") {
       return this.parseTypeAliasDeclaration();
@@ -175472,7 +177637,8 @@ class Parser {
   parseImportDeclaration() {
     const importToken = this.expect("import");
     const bindings = [];
-    if (this.match("{")) {
+    const parseNamedBindings = () => {
+      this.expect("{");
       if (this.check("}")) {
         this.fail(this.current(), "Expected at least one imported name");
       }
@@ -175497,6 +177663,10 @@ class Parser {
           break;
       }
       this.expect("}", "Expected '}' after import list");
+    };
+    if (this.match("{")) {
+      this.pos--;
+      parseNamedBindings();
     } else if (this.match("*")) {
       if (!this.match("as")) {
         this.fail(this.current(), "Expected 'as' after '*' in namespace import");
@@ -175507,8 +177677,28 @@ class Parser {
         local: localToken.lexeme,
         span: localToken.span
       });
+    } else if (this.isNameToken(this.current())) {
+      const localToken = this.advance();
+      bindings.push({
+        kind: "default",
+        local: localToken.lexeme,
+        span: localToken.span
+      });
+      if (this.match(",")) {
+        if (this.check("{")) {
+          parseNamedBindings();
+        } else if (this.match("*")) {
+          if (!this.match("as")) {
+            this.fail(this.current(), "Expected 'as' after '*' in namespace import");
+          }
+          const nsToken = this.expect("identifier", "Expected namespace name after 'as'");
+          bindings.push({ kind: "namespace", local: nsToken.lexeme, span: nsToken.span });
+        } else {
+          this.fail(this.current(), "Expected '{ ... }' or '* as Name' after ',' in import");
+        }
+      }
     } else {
-      this.fail(this.current(), "Expected '{ ... }' or '* as Name' after 'import'");
+      this.fail(this.current(), "Expected '{ ... }', '* as Name', or a default import name after 'import'");
     }
     if (!this.isContextualWord("from")) {
       this.fail(this.current(), "Expected 'from' after import bindings");
@@ -175556,6 +177746,69 @@ class Parser {
       span: { start: open.span.start, end: close.span.end }
     };
   }
+  isEndToken(token = this.current()) {
+    return token.kind === "identifier" && token.lexeme === "end";
+  }
+  parseDoEndBlock() {
+    const open = this.expect("do");
+    const statements = [];
+    while (!this.isEndToken() && !this.check("}") && !this.check("eof")) {
+      if (this.match(";"))
+        continue;
+      statements.push(this.parseStatement());
+    }
+    if (!this.isEndToken()) {
+      this.fail(this.current(), "Expected 'end' to close 'do' block");
+    }
+    const close = this.advance();
+    return {
+      kind: "Block",
+      statements,
+      span: { start: open.span.start, end: close.span.end }
+    };
+  }
+  parseDoClauseBody(terminators) {
+    const startToken = this.current();
+    const statements = [];
+    while (!this.check("eof")) {
+      const token = this.current();
+      if (terminators.includes(token.lexeme) || terminators.includes(token.kind)) {
+        break;
+      }
+      if (this.isEndToken() || this.check("}"))
+        break;
+      if (this.match(";"))
+        continue;
+      statements.push(this.parseStatement());
+    }
+    const endLoc = this.previous().span.end;
+    return {
+      kind: "Block",
+      statements,
+      span: { start: startToken.span.start, end: endLoc }
+    };
+  }
+  parseBodyOpen(context) {
+    if (this.check("{")) {
+      this.advance();
+      return "}";
+    }
+    if (this.check("do")) {
+      this.advance();
+      return "end";
+    }
+    this.fail(this.current(), `Expected '{' or 'do' ${context}`);
+  }
+  isBodyClose(close) {
+    return close === "}" ? this.check("}") : this.isEndToken();
+  }
+  expectBodyClose(close, context) {
+    if (close === "}")
+      return this.expect("}", `Expected '}' to close ${context}`);
+    if (this.isEndToken())
+      return this.advance();
+    this.fail(this.current(), `Expected 'end' to close ${context}`);
+  }
   syntheticBlock(statement) {
     return {
       kind: "Block",
@@ -175566,7 +177819,28 @@ class Parser {
   parseStatementBody() {
     if (this.check("{"))
       return this.parseBlockStatement();
+    if (this.check("do"))
+      return this.parseDoEndBlock();
     return this.syntheticBlock(this.parseStatement());
+  }
+  parseDoWhileStatement() {
+    const start = this.expect("do");
+    const body = this.parseBlockStatement();
+    this.expect("while", "Expected 'while' after 'do { ... }' block");
+    let test;
+    if (this.match("(")) {
+      test = this.parseExpression();
+      this.expect(")", "Expected ')' after do-while condition");
+    } else {
+      test = this.parseCondition();
+    }
+    this.consumeStatementTerminator();
+    return {
+      kind: "DoWhile",
+      test,
+      body,
+      span: { start: start.span.start, end: test.span.end }
+    };
   }
   parseVarDecl(consumeTerminator = true) {
     const keyword = this.advance();
@@ -175581,7 +177855,7 @@ class Parser {
         name = this.firstPatternName(pattern) ?? "";
         bindingStart = pattern.span.start;
       } else {
-        const nameToken = this.expect("identifier", "Expected variable name");
+        const nameToken = this.expectAliasableName("Expected variable name");
         name = nameToken.lexeme;
         bindingStart = nameToken.span.start;
       }
@@ -175777,16 +178051,27 @@ class Parser {
   }
   parseTryStatement() {
     const start = this.expect("try");
-    const block = this.parseBlockStatement();
+    let doStyle = false;
+    let block;
     let catchClause;
     let finallyBlock;
+    if (this.check("do")) {
+      doStyle = true;
+      this.advance();
+      block = this.parseDoClauseBody(["catch", "finally"]);
+      if (this.isEndToken() && (this.peek(1).kind === "catch" || this.peek(1).kind === "finally" || this.peek(1).lexeme === "catch" || this.peek(1).lexeme === "finally")) {
+        this.advance();
+      }
+    } else {
+      block = this.parseStatementBody();
+    }
     if (this.check("catch")) {
       const catchToken = this.advance();
       let name;
       let nameSpan;
       if (this.match("(")) {
         if (!this.check(")")) {
-          const nameToken = this.expect("identifier", "Expected catch parameter name");
+          const nameToken = this.expectAliasableName("Expected catch parameter name");
           name = nameToken.lexeme;
           nameSpan = nameToken.span;
           if (this.match(":")) {
@@ -175794,8 +178079,22 @@ class Parser {
           }
         }
         this.expect(")", "Expected ')' after catch parameter");
+      } else if ((this.current().kind === "identifier" || ALIAS_IDENTIFIER_LEXEMES.has(this.current().lexeme)) && !(this.current().kind === "do") && !this.check("{")) {
+        const nameToken = this.expectAliasableName("Expected catch parameter name");
+        name = nameToken.lexeme;
+        nameSpan = nameToken.span;
       }
-      const catchBody = this.parseBlockStatement();
+      let catchBody;
+      if (doStyle) {
+        if (this.check("do"))
+          this.advance();
+        catchBody = this.parseDoClauseBody(["finally"]);
+        if (this.isEndToken() && (this.peek(1).kind === "finally" || this.peek(1).lexeme === "finally")) {
+          this.advance();
+        }
+      } else {
+        catchBody = this.parseStatementBody();
+      }
       catchClause = {
         kind: "CatchClause",
         name,
@@ -175806,18 +178105,30 @@ class Parser {
     }
     if (this.check("finally")) {
       this.advance();
-      finallyBlock = this.parseBlockStatement();
+      if (doStyle) {
+        if (this.check("do"))
+          this.advance();
+        finallyBlock = this.parseDoClauseBody([]);
+      } else {
+        finallyBlock = this.parseStatementBody();
+      }
     }
     if (!catchClause && !finallyBlock) {
       this.fail(start, "A 'try' statement requires a 'catch' or 'finally' clause");
     }
-    const end = (finallyBlock ?? catchClause.body).span.end;
+    let endLoc = (finallyBlock ?? catchClause.body).span.end;
+    if (doStyle) {
+      if (!this.isEndToken()) {
+        this.fail(this.current(), "Expected 'end' to close 'try' block");
+      }
+      endLoc = this.advance().span.end;
+    }
     return {
       kind: "Try",
       block,
       catchClause,
       finallyBlock,
-      span: { start: start.span.start, end }
+      span: { start: start.span.start, end: endLoc }
     };
   }
   parseAmbientDeclaration() {
@@ -175830,7 +178141,7 @@ class Parser {
     const declarationKind = keyword.kind === "var" ? "var" : "const";
     const bindings = [];
     do {
-      const nameToken = this.expect("identifier", "Expected ambient variable name");
+      const nameToken = this.expectAliasableName("Expected ambient variable name");
       let typeAnnotation;
       if (this.match(":")) {
         typeAnnotation = this.parseType();
@@ -175950,7 +178261,27 @@ class Parser {
     }
     const token = this.check("void") ? this.advance() : this.expect("identifier", "Expected a type name");
     const rawName = token.lexeme;
-    const typeName = rawName === "integer" ? "int" : rawName === "boolean" ? "bool" : rawName === "string" ? "String" : rawName === "any" ? "any" : rawName;
+    const TYPE_ALIASES = {
+      integer: "int",
+      Int: "int",
+      i32: "int",
+      UInt: "uint",
+      u32: "uint",
+      i64: "long",
+      u64: "ulong",
+      Float: "float",
+      f32: "float",
+      Double: "double",
+      f64: "double",
+      Boolean: "bool",
+      boolean: "bool",
+      str: "String",
+      string: "String",
+      Unit: "void",
+      number: "double",
+      any: "any"
+    };
+    const typeName = Object.hasOwn(TYPE_ALIASES, rawName) ? TYPE_ALIASES[rawName] : rawName;
     if (this.check("<")) {
       const lt = this.advance();
       const args = [];
@@ -176068,7 +178399,7 @@ class Parser {
           startToken = this.advance();
           propertyKind = startToken.kind === "var" ? "var" : "const";
         }
-        const paramName = this.expect("identifier", "Expected parameter name");
+        const paramName = this.expectAliasableName("Expected parameter name");
         let typeAnnotation;
         if (this.match(":")) {
           typeAnnotation = this.parseType();
@@ -176113,7 +178444,7 @@ class Parser {
     if (this.match(":")) {
       returnType = this.parseType();
     }
-    const body = this.parseBlockStatement();
+    const body = this.parseStatementBody();
     return {
       kind: "FunctionDeclaration",
       name: nameInfo.name,
@@ -176151,7 +178482,7 @@ class Parser {
     if (this.match(":")) {
       returnType = this.parseType();
     }
-    const body = this.parseBlockStatement();
+    const body = this.parseStatementBody();
     return {
       kind: "FunctionExpression",
       params,
@@ -176191,14 +178522,20 @@ class Parser {
         implementsNames.push(this.expect("identifier", "Expected interface name after 'implements'").lexeme);
       } while (this.match(","));
     }
-    this.expect("{", "Expected '{' after class name");
+    const closeKind = this.parseBodyOpen("after class name");
     const members = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       if (this.match(";"))
         continue;
+      const currentToken = this.current();
+      if (currentToken.kind === "identifier" && currentToken.lexeme === "pass" && (this.peek().kind === ";" || this.peek().kind === "}" || this.peek().kind === "eof" || this.peek().lexeme === "end" || this.peek().leadingNewline)) {
+        this.advance();
+        this.consumeStatementTerminator();
+        continue;
+      }
       members.push(this.parseClassMember(nameToken.lexeme));
     }
-    const close = this.expect("}", "Expected '}' to close class body");
+    const close = this.expectBodyClose(closeKind, "class body");
     return {
       kind: "ClassDeclaration",
       name: nameToken.lexeme,
@@ -176271,7 +178608,7 @@ class Parser {
       let returnType;
       if (this.match(":"))
         returnType = this.parseType();
-      const body = this.parseBlockStatement();
+      const body = this.parseStatementBody();
       const method = {
         kind: "MethodDeclaration",
         name: nameInfo.name,
@@ -176309,7 +178646,7 @@ class Parser {
       let returnType;
       if (this.match(":"))
         returnType = this.parseType();
-      const body = this.parseBlockStatement();
+      const body = this.parseStatementBody();
       return {
         kind: "AccessorDeclaration",
         accessor: accessorKind,
@@ -176328,7 +178665,7 @@ class Parser {
       let returnType;
       if (this.match(":"))
         returnType = this.parseType();
-      const body = this.parseBlockStatement();
+      const body = this.parseStatementBody();
       const method = {
         kind: "MethodDeclaration",
         name: nameInfo.name,
@@ -176361,7 +178698,7 @@ class Parser {
     let returnType;
     if (this.match(":"))
       returnType = this.parseType();
-    const body = this.parseBlockStatement();
+    const body = this.parseStatementBody();
     return {
       kind: "ConstructorDeclaration",
       params,
@@ -176423,9 +178760,9 @@ class Parser {
     const start = this.expect("interface");
     const name = this.expect("identifier", "Expected interface name").lexeme;
     const typeParams = this.parseTypeParams();
-    this.expect("{", "Expected '{' after interface name");
+    const closeKind = this.parseBodyOpen("after interface name");
     const methods = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const mStart = this.current();
       if (this.isFunctionKeyword(this.current()))
         this.advance();
@@ -176439,7 +178776,7 @@ class Parser {
       this.consumeStatementTerminator();
       methods.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end } });
     }
-    const end = this.expect("}", "Expected '}' to close interface");
+    const end = this.expectBodyClose(closeKind, "interface");
     return { kind: "InterfaceDeclaration", name, typeParams, methods, exported, span: { start: start.span.start, end: end.span.end } };
   }
   parseTypeAliasDeclaration(exported = false) {
@@ -176454,9 +178791,9 @@ class Parser {
   parseEnumDeclaration(exported = false) {
     const start = this.expectWord("enum");
     const name = this.expect("identifier", "Expected enum name").lexeme;
-    this.expect("{", "Expected '{' after enum name");
+    const closeKind = this.parseBodyOpen("after enum name");
     const variants = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const vStart = this.current();
       const vName = this.expect("identifier", "Expected enum variant name").lexeme;
       let fields = [];
@@ -176466,16 +178803,16 @@ class Parser {
       variants.push({ name: vName, fields, span: { start: vStart.span.start, end: fields.at(-1)?.span.end ?? vStart.span.end } });
       this.match(",");
     }
-    const end = this.expect("}", "Expected '}' to close enum");
+    const end = this.expectBodyClose(closeKind, "enum");
     return { kind: "EnumDeclaration", name, variants, exported, span: { start: start.span.start, end: end.span.end } };
   }
   parseStructDeclaration(exported = false) {
     const start = this.expectWord("struct");
     const name = this.expect("identifier", "Expected struct name").lexeme;
     const typeParams = this.parseTypeParams();
-    this.expect("{", "Expected '{' after struct name");
+    const closeKind = this.parseBodyOpen("after struct name");
     const fields = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const fStart = this.current();
       const fName = this.parseNameWithQuestion().name;
       let typeAnnotation;
@@ -176487,15 +178824,15 @@ class Parser {
       this.match(";");
       fields.push({ name: fName, typeAnnotation, span: { start: fStart.span.start, end: typeAnnotation?.span.end ?? fStart.span.end } });
     }
-    const end = this.expect("}", "Expected '}' to close struct");
+    const end = this.expectBodyClose(closeKind, "struct");
     return { kind: "StructDeclaration", name, typeParams, fields, exported, span: { start: start.span.start, end: end.span.end } };
   }
   parseImplDeclaration() {
     const start = this.expectWord("impl");
     const name = this.expect("identifier", "Expected struct name after 'impl'").lexeme;
-    this.expect("{", "Expected '{' after impl name");
+    const closeKind = this.parseBodyOpen("after impl name");
     const methods = [];
-    while (!this.check("}") && !this.check("eof")) {
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       let isAsync = false;
       if (this.check("async")) {
         this.advance();
@@ -176510,13 +178847,13 @@ class Parser {
         let returnType;
         if (this.match(":"))
           returnType = this.parseType();
-        const body = this.parseBlockStatement();
+        const body = this.parseStatementBody();
         methods.push({ kind: "MethodDeclaration", name: mNameInfo.name, params, returnType, body, async: isAsync, span: { start: mStart.span.start, end: body.span.end } });
       } else {
         this.fail(this.current(), "Expected method declaration in impl block");
       }
     }
-    const end = this.expect("}", "Expected '}' to close impl");
+    const end = this.expectBodyClose(closeKind, "impl");
     return { kind: "ImplDeclaration", name, methods, span: { start: start.span.start, end: end.span.end } };
   }
   parseGuardStatement() {
@@ -176546,7 +178883,7 @@ class Parser {
     return this.parseExpression();
   }
   parseMatchExpression() {
-    const start = this.expectWord("match");
+    const start = this.advance();
     const value = this.parseExpression();
     this.expect("{", "Expected '{' after match value");
     const cases = [];
@@ -176597,6 +178934,9 @@ class Parser {
       this.match(";");
     }
     const end = this.expect("}", "Expected '}' to close match");
+    if (start.lexeme === "switch" && cases.length === 0) {
+      this.fail(start, "'switch' statements are not supported in Phase 2");
+    }
     return { kind: "MatchExpression", value, cases, span: { start: start.span.start, end: end.span.end } };
   }
   parseIfStatement(unless) {
@@ -176611,6 +178951,9 @@ class Parser {
     let test = this.parseCondition();
     if (unless)
       test = this.negate(test);
+    if (this.check("do")) {
+      return this.parseDoIfChain(startToken, test, true);
+    }
     const consequent = this.parseStatementBody();
     let alternate;
     if (this.match("else")) {
@@ -176636,6 +178979,44 @@ class Parser {
         start: startToken.span.start,
         end: (alternate ?? consequent).span.end
       }
+    };
+  }
+  parseDoIfChain(startToken, test, outer) {
+    this.match("do");
+    const consequent = this.parseDoClauseBody(["elsif", "else"]);
+    let alternate;
+    if (this.check("elsif")) {
+      const elsifToken = this.advance();
+      const elsifTest = this.parseCondition();
+      const nested = this.parseDoIfChain(elsifToken, elsifTest, false);
+      alternate = this.syntheticBlock(nested);
+    } else if (this.check("else")) {
+      this.advance();
+      if (this.check("if") || this.check("unless")) {
+        const nested = this.parseIfStatement(this.check("unless"));
+        alternate = this.syntheticBlock(nested);
+      } else if (this.check("elsif")) {
+        const nested = this.parseElsifStatement();
+        alternate = this.syntheticBlock(nested);
+      } else {
+        if (this.check("do"))
+          this.advance();
+        alternate = this.parseDoClauseBody([]);
+      }
+    }
+    let endLoc = (alternate ?? consequent).span.end;
+    if (outer) {
+      if (!this.isEndToken()) {
+        this.fail(this.current(), "Expected 'end' to close 'if' block");
+      }
+      endLoc = this.advance().span.end;
+    }
+    return {
+      kind: "If",
+      test,
+      consequent,
+      alternate,
+      span: { start: startToken.span.start, end: endLoc }
     };
   }
   negate(expression) {
@@ -176670,7 +179051,7 @@ class Parser {
   }
   parseLoopStatement() {
     const start = this.expect("loop");
-    const body = this.check("{") ? this.parseBlockStatement() : this.parseStatementBody();
+    const body = this.parseStatementBody();
     const test = {
       kind: "BooleanLiteral",
       value: true,
@@ -176692,7 +179073,7 @@ class Parser {
       const kw = this.advance();
       declarationKind = kw.kind === "var" ? "var" : "const";
     }
-    const variableToken = this.expect("identifier", "Expected loop variable name");
+    const variableToken = this.expectAliasableName("Expected loop variable name");
     let variableTypeAnnotation;
     if (this.match(":"))
       variableTypeAnnotation = this.parseType();
@@ -176737,7 +179118,8 @@ class Parser {
   parseReturnOrPostfix() {
     const start = this.expect("return");
     let value;
-    if (!this.check(";") && !this.check("}") && !this.check("eof") && !this.check("else") && !this.check("if") && !this.check("unless") && !this.current().leadingNewline) {
+    const terminator = this.current();
+    if (!this.check(";") && !this.check("}") && !this.check("eof") && !this.check("else") && !this.check("elsif") && !this.check("catch") && !this.check("finally") && !this.check("if") && !this.check("unless") && terminator.lexeme !== "end" && terminator.lexeme !== "elsif" && terminator.lexeme !== "catch" && terminator.lexeme !== "finally" && !terminator.leadingNewline) {
       value = this.parseExpression();
     }
     const statement = {
@@ -176830,7 +179212,7 @@ class Parser {
     if (this.match(";"))
       return;
     const token = this.current();
-    if (token.kind === "}" || token.kind === "eof" || token.kind === "else" || token.leadingNewline) {
+    if (token.kind === "}" || token.kind === "eof" || token.kind === "else" || token.kind === "elsif" || token.kind === "catch" || token.kind === "finally" || token.lexeme === "end" || token.lexeme === "elsif" || token.lexeme === "catch" || token.lexeme === "finally" || token.leadingNewline) {
       return;
     }
     this.fail(token, `Expected ';' or a line break after statement, but found ${describeToken(token)}`);
@@ -177208,7 +179590,8 @@ class Parser {
         expr = member;
         continue;
       }
-      if (this.match("[")) {
+      if (this.check("[") && !this.current().leadingNewline) {
+        this.advance();
         const index = this.parseExpression();
         const close = this.expect("]", "Expected ']' after index expression");
         const indexed = {
@@ -177222,7 +179605,82 @@ class Parser {
       }
       break;
     }
+    if (this.check("do")) {
+      const calleeNode = expr.kind === "CallExpression" ? expr.callee : expr;
+      const blockName = calleeNode?.kind === "MemberExpression" ? calleeNode.property : undefined;
+      if (blockName === "times" || blockName === "upto" || blockName === "downto" || blockName === "each" || blockName === "forEach" || blockName === "map" || blockName === "collect" || blockName === "filter" || blockName === "select") {
+        expr = this.parseRubyCallBlock(expr, blockName);
+      }
+    }
     return expr;
+  }
+  parseRubyCallBlock(expr, blockName) {
+    const start = this.expect("do");
+    let params = [];
+    if (this.match("|")) {
+      if (!this.check("|")) {
+        while (true) {
+          const nameToken = this.expectAliasableName("Expected block parameter name");
+          let typeAnnotation;
+          if (this.match(":"))
+            typeAnnotation = this.parseType();
+          params.push({
+            name: nameToken.lexeme,
+            typeAnnotation,
+            span: { start: nameToken.span.start, end: typeAnnotation?.span.end ?? nameToken.span.end }
+          });
+          if (!this.match(","))
+            break;
+        }
+      }
+      this.expect("|", "Expected '|' after block parameters");
+    } else if (this.check("(")) {
+      params = this.parseParameterList(false);
+    }
+    const statements = [];
+    while (!this.isEndToken() && !this.check("}") && !this.check("eof")) {
+      if (this.match(";"))
+        continue;
+      statements.push(this.parseStatement());
+    }
+    if (!this.isEndToken()) {
+      this.fail(this.current(), "Expected 'end' to close block");
+    }
+    const close = this.advance();
+    if ((blockName === "map" || blockName === "collect" || blockName === "filter" || blockName === "select") && statements.length > 0) {
+      const last = statements[statements.length - 1];
+      if (last.kind === "ExpressionStatement") {
+        statements[statements.length - 1] = {
+          kind: "Return",
+          value: last.expression,
+          span: last.span
+        };
+      }
+    }
+    const body = {
+      kind: "Block",
+      statements,
+      span: { start: start.span.start, end: close.span.end }
+    };
+    const fnExpr = {
+      kind: "FunctionExpression",
+      params,
+      body,
+      span: { start: start.span.start, end: close.span.end }
+    };
+    if (expr.kind === "CallExpression") {
+      return {
+        ...expr,
+        args: [...expr.args, fnExpr],
+        span: { start: expr.span.start, end: close.span.end }
+      };
+    }
+    return {
+      kind: "CallExpression",
+      callee: expr,
+      args: [fnExpr],
+      span: { start: expr.span.start, end: close.span.end }
+    };
   }
   parseArgumentList() {
     this.expect("(");
@@ -177367,7 +179825,7 @@ class Parser {
       this.advance();
       return { kind: "SuperExpression", span: token.span };
     }
-    if (token.kind === "identifier" && token.lexeme === "match") {
+    if (token.kind === "switch" || token.kind === "identifier" && (token.lexeme === "match" || token.lexeme === "when")) {
       return this.parseMatchExpression();
     }
     if (token.kind === "if") {
@@ -177396,7 +179854,10 @@ class Parser {
       }
       this.fail(this.current(), "Expected 'function' or arrow parameters after 'async'");
     }
-    if (token.kind === "identifier") {
+    if (this.isFunctionKeyword(token)) {
+      return this.parseFunctionExpression();
+    }
+    if (token.kind === "identifier" || ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme)) {
       this.advance();
       const identifier = {
         kind: "Identifier",
@@ -177410,9 +179871,6 @@ class Parser {
     }
     if (token.kind === "{") {
       return this.parseObjectLiteral();
-    }
-    if (this.isFunctionKeyword(token)) {
-      return this.parseFunctionExpression();
     }
     if (token.kind === "new") {
       return this.parseNewExpression();
@@ -178123,7 +180581,7 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "1.0.0";
+var VERSION = "1.1.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]

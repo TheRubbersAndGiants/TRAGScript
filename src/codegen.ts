@@ -193,6 +193,9 @@ const STRING_CALL_ZERO = new Set<string>([
   "downcase",
   "upcase",
   "trim",
+  "strip",
+  "lower",
+  "upper",
   "trimStart",
   "trimEnd",
   "toLowerCase",
@@ -204,6 +207,7 @@ const STRING_CALL_ZERO = new Set<string>([
   "last",
   "size",
   "count",
+  "len",
   "length",
 ]);
 
@@ -225,6 +229,7 @@ const ARRAY_CALL_ZERO = new Set<string>([
   "flatten",
   "size",
   "count",
+  "len",
   "length",
   ...Object.keys(SORT_HELPER_KEYS),
 ]);
@@ -668,7 +673,12 @@ export class CodeGenerator {
         case "toUpperCase":
           return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
         case "trim":
+        case "strip":
           return { code: `${object}.trim()`, precedence: PRECEDENCE.POSTFIX };
+        case "lower":
+          return { code: `${object}.toLowerCase()`, precedence: PRECEDENCE.POSTFIX };
+        case "upper":
+          return { code: `${object}.toUpperCase()`, precedence: PRECEDENCE.POSTFIX };
         case "trimStart":
           return { code: `${object}.trimStart()`, precedence: PRECEDENCE.POSTFIX };
         case "trimEnd":
@@ -690,6 +700,7 @@ export class CodeGenerator {
           };
         case "size":
         case "count":
+        case "len":
         case "length":
           return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
       }
@@ -735,6 +746,7 @@ export class CodeGenerator {
         return { code: `${object}.flat(Infinity)`, precedence: PRECEDENCE.POSTFIX };
       case "size":
       case "count":
+      case "len":
       case "length":
         return { code: `${object}.length`, precedence: PRECEDENCE.POSTFIX };
       case "alphabeticalsort":
@@ -915,6 +927,8 @@ export class CodeGenerator {
         return this.emitIfStatement(statement, level);
       case "While":
         return this.emitWhileStatement(statement, level);
+      case "DoWhile":
+        return this.emitDoWhileStatement(statement as any, level);
       case "ForIn":
         return this.emitForInStatement(statement, level);
       case "ForOf":
@@ -958,19 +972,23 @@ export class CodeGenerator {
   }
 
   private emitImportDeclaration(statement: ImportDeclaration, level: number): string {
+    const defaultBinding = statement.bindings.find((binding) => binding.kind === "default");
     const namespace = statement.bindings.find((binding) => binding.kind === "namespace");
-    let clause: string;
+    const named = statement.bindings.filter((binding) => binding.kind === "named");
+    const clauses: string[] = [];
+    if (defaultBinding) clauses.push(defaultBinding.local);
     if (namespace) {
-      clause = `* as ${namespace.local}`;
-    } else {
-      const names = statement.bindings.map((binding) => {
+      clauses.push(`* as ${namespace.local}`);
+    } else if (named.length > 0) {
+      const names = named.map((binding) => {
         if (binding.kind !== "named") return "";
         return binding.imported === binding.local
           ? binding.imported
           : `${binding.imported} as ${binding.local}`;
       });
-      clause = `{ ${names.join(", ")} }`;
+      clauses.push(`{ ${names.join(", ")} }`);
     }
+    const clause = clauses.join(", ");
     const spec = isExternalModuleSpecifier(statement.specifier)
       ? statement.specifier
       : rewriteModuleSpecifier(statement.specifier);
@@ -1258,6 +1276,14 @@ export class CodeGenerator {
     )}`;
   }
 
+  private emitDoWhileStatement(statement: any, level: number): string {
+    const test = this.emitExpression(statement.test, 0, level);
+    return `${this.indent(level)}do${this.emitBodyAfterHeader(
+      statement.body,
+      level,
+    )} while (${test});`;
+  }
+
   private emitForInStatement(statement: ForInStatement, level: number): string {
     const temps = this.freshForInTemps();
     const iterable = this.emitExpression(statement.iterable, 0, level + 1);
@@ -1404,6 +1430,14 @@ export class CodeGenerator {
         if (prop === "lines") return { code: `${object}.split(/\\r?\\n/)`, precedence: PRECEDENCE.POSTFIX };
         if (prop === "words") return { code: `${object}.trim().split(/\\s+/)`, precedence: PRECEDENCE.POSTFIX };
         if (prop === "chars") return { code: `[...${object}]`, precedence: PRECEDENCE.PRIMARY };
+        if (prop === "len") {
+          return {
+            code: expr.optional
+              ? optionalPropertyAccess(object, "length")
+              : propertyAccess(object, "length"),
+            precedence: PRECEDENCE.POSTFIX,
+          };
+        }
         return {
           code: expr.optional
             ? optionalPropertyAccess(object, expr.property)
@@ -1778,6 +1812,13 @@ export class CodeGenerator {
     if (expr.callee.kind === "MemberExpression") {
       const prop = expr.callee.property;
       const objCode = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
+      if (prop === "tap") {
+        const cb = argsArr[0] ?? "(() => {})";
+        return {
+          code: `(() => { const __trag_tap = ${objCode}; (${cb})(__trag_tap); return __trag_tap; })()`,
+          precedence: PRECEDENCE.PRIMARY,
+        };
+      }
       const zeroArgBuiltins: Record<string, string> = {
         hex: "hexEncode", unhex: "hexDecode",
         base32: "base32Encode", unbase32: "base32Decode",
@@ -1833,7 +1874,7 @@ export class CodeGenerator {
         PRECEDENCE.POSTFIX,
         level,
       );
-      if (target.name === "include?" || target.name === "includes") {
+      if (target.name === "include?" || target.name === "includes" || target.name === "contains") {
         return {
           code: `${object}.includes(${args})`,
           precedence: PRECEDENCE.POSTFIX,
@@ -1856,9 +1897,15 @@ export class CodeGenerator {
         PRECEDENCE.POSTFIX,
         level,
       );
-      if (target.name === "include?" || target.name === "includes") {
+      if (target.name === "include?" || target.name === "includes" || target.name === "contains") {
         return {
           code: `${object}.includes(${args})`,
+          precedence: PRECEDENCE.POSTFIX,
+        };
+      }
+      if (target.name === "append") {
+        return {
+          code: `${object}.push(${args})`,
           precedence: PRECEDENCE.POSTFIX,
         };
       }

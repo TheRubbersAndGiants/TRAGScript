@@ -92,11 +92,22 @@ const KEYWORD_ALIASES: Readonly<Record<string, TokenKind>> = {
   until: "while",
   otherwise: "else",
   elif: "elsif",
+  elseif: "elsif",
   yields: "return",
   nothing: "null",
   nil: "null",
+  None: "null",
   yes: "true",
   no: "false",
+  True: "true",
+  False: "false",
+  self: "this",
+  local: "let",
+  val: "const",
+  fun: "function",
+  raise: "throw",
+  except: "catch",
+  when: "switch",
 };
 
 /** Polyglot raw-code block keywords mapped to their language identifier. */
@@ -109,6 +120,16 @@ const POLYGLOT_LANGUAGES: Readonly<Record<string, string>> = {
   assemblycode: "assembly",
   coffeecode: "coffee",
   ascode: "as",
+  luacode: "lua",
+  pythoncode: "python",
+  pycode: "python",
+  rubycode: "ruby",
+  rbcode: "ruby",
+  dartcode: "dart",
+  swiftcode: "swift",
+  kotlincode: "kotlin",
+  csharpcode: "csharp",
+  cscode: "csharp",
 };
 
 /** Keywords after which a `/` inside a polyglot block begins a regex literal. */
@@ -375,9 +396,16 @@ export class Lexer {
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme)
       ? WORD_OPERATOR_ALIASES[lexeme]
       : undefined;
-    const keywordAlias = Object.hasOwn(KEYWORD_ALIASES, lexeme)
+    let keywordAlias = Object.hasOwn(KEYWORD_ALIASES, lexeme)
       ? KEYWORD_ALIASES[lexeme]
       : undefined;
+    // Keep `None(...)` working as the Option built-in constructor while
+    // allowing bare `None` to normalize to `null`.
+    if (lexeme === "None") {
+      let look = this.index;
+      while (look < this.source.length && /\s/.test(this.source[look]!)) look++;
+      if (this.source[look] === "(") keywordAlias = undefined;
+    }
     const kind: TokenKind = KEYWORD_SET.has(lexeme)
       ? (lexeme as TokenKind)
       : (alias ?? keywordAlias ?? "identifier");
@@ -424,6 +452,20 @@ export class Lexer {
     while (!this.atEnd()) {
       const ch = this.peek();
       if (ch === '"' || ch === "'") {
+        if (
+          this.peek(1) === ch &&
+          this.peek(2) === ch &&
+          (language === "python" ||
+            language === "ruby" ||
+            language === "dart" ||
+            language === "swift" ||
+            language === "kotlin" ||
+            language === "csharp")
+        ) {
+          this.skipTripleQuoted(ch, start);
+          regexAllowed = false;
+          continue;
+        }
         this.skipJsQuoted(ch, start);
         regexAllowed = false;
         continue;
@@ -433,7 +475,26 @@ export class Lexer {
         regexAllowed = false;
         continue;
       }
-      if (ch === "#" && this.peek(1) === "#" && this.peek(2) === "#") {
+      if (language === "lua" && ch === "[") {
+        const level = this.luaLongBracketLevelAt(0);
+        if (level !== null) {
+          this.skipLuaLongBracket(level, start);
+          regexAllowed = false;
+          continue;
+        }
+      }
+      if (language === "lua" && ch === "-" && this.peek(1) === "-") {
+        this.advance();
+        this.advance();
+        const level = this.luaLongBracketLevelAt(0);
+        if (level !== null) {
+          this.skipLuaLongBracket(level, start);
+        } else {
+          while (!this.atEnd() && !isLineTerminator(this.peek())) this.advance();
+        }
+        continue;
+      }
+      if (language === "coffee" && ch === "#" && this.peek(1) === "#" && this.peek(2) === "#") {
         this.advance(); this.advance(); this.advance();
         let closed = false;
         while (!this.atEnd()) {
@@ -631,6 +692,59 @@ export class Lexer {
       this.advance();
     }
     this.fail(blockStart, "Unterminated jscode block");
+  }
+
+  /** Returns the `=` level of a Lua long bracket starting at the offset, or null. */
+  private luaLongBracketLevelAt(offset: number): number | null {
+    const src = this.source;
+    let i = this.index + offset;
+    if (src[i] !== "[") return null;
+    let level = 0;
+    i++;
+    while (src[i] === "=") {
+      level++;
+      i++;
+    }
+    return src[i] === "[" ? level : null;
+  }
+
+  /** Skips a Lua long string or long-bracket comment `[=[ ... ]=]`. */
+  private skipLuaLongBracket(level: number, blockStart: SourceLocation): void {
+    this.advance(); // [
+    for (let i = 0; i < level; i++) this.advance(); // =
+    this.advance(); // [
+    const close = `]${"=".repeat(level)}]`;
+    while (!this.atEnd()) {
+      if (this.source.startsWith(close, this.index)) {
+        for (let i = 0; i < close.length; i++) this.advance();
+        return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated polyglot long bracket");
+  }
+
+  /** Skips a triple-quoted string literal inside a polyglot block. */
+  private skipTripleQuoted(quote: string, blockStart: SourceLocation): void {
+    this.advance();
+    this.advance();
+    this.advance();
+    while (!this.atEnd()) {
+      const ch = this.peek();
+      if (ch === "\\") {
+        this.advance();
+        if (!this.atEnd()) this.advance();
+        continue;
+      }
+      if (ch === quote && this.peek(1) === quote && this.peek(2) === quote) {
+        this.advance();
+        this.advance();
+        this.advance();
+        return;
+      }
+      this.advance();
+    }
+    this.fail(blockStart, "Unterminated polyglot string literal");
   }
 
   /** Skips a JS/TS template literal inside a polyglot block. */

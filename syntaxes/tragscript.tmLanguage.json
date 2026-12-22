@@ -153,11 +153,11 @@
       "patterns": [
         {
           "name": "constant.language.tragscript",
-          "match": "\\b(?:true|false|null|nil|nothing|yes|no)\\b"
+          "match": "\\b(?:true|false|null|nil|nothing|yes|no|True|False|None)\\b"
         },
         {
           "name": "keyword.other.tragscript",
-          "match": "\\b(?:var|variable|const|constant|let|declare|function|fn|def|procedure|sub|func|method|class|extends|super|constructor|new|static|public|private|protected|internal|if|else|elsif|elif|otherwise|unless|guard|while|whenever|until|loop|repeat|for|in|of|return|yields|break|continue|try|catch|finally|throw|defer|instanceof|typeof|import|export|from|as|and|or|not|is|isnt|gains|loses|xor|nand|nor|xnor|bitand|bitor|bitxor|bitnot|shl|shr|ushr|enum|struct|impl|interface|type|match|get|set|async|await|jscode|ecmacode|jscriptcode|tscode|flowcode|assemblycode|coffeecode|ascode)\\b"
+          "match": "\\b(?:var|variable|const|constant|let|local|val|declare|function|fn|def|fun|procedure|sub|func|method|self|class|extends|super|constructor|new|static|public|private|protected|internal|if|else|elsif|elseif|elif|otherwise|unless|guard|while|whenever|until|loop|repeat|for|in|of|return|yields|break|continue|try|catch|except|finally|throw|raise|defer|pass|do|end|instanceof|typeof|import|export|from|as|and|or|not|is|isnt|gains|loses|xor|nand|nor|xnor|bitand|bitor|bitxor|bitnot|shl|shr|ushr|enum|struct|impl|interface|type|match|when|switch|get|set|async|await|jscode|ecmacode|jscriptcode|tscode|flowcode|assemblycode|coffeecode|ascode|luacode|pythoncode|pycode|rubycode|rbcode|dartcode|swiftcode|kotlincode|csharpcode|cscode)\\b"
         }
       ]
     },
@@ -165,7 +165,7 @@
       "patterns": [
         {
           "name": "storage.type.tragscript",
-          "match": "\\b(?:bool|boolean|byte|int|integer|uint|long|ulong|float|double|String|string|void|dynamic|any|Array|RegExp|Date|Promise|URL|URLSearchParams|HTMLElement|Event|KeyboardEvent|MouseEvent)\\b"
+          "match": "\\b(?:bool|boolean|Boolean|byte|int|Int|integer|uint|UInt|long|ulong|float|Float|double|Double|i32|i64|u32|u64|f32|f64|number|String|str|string|Unit|void|dynamic|any|Array|RegExp|Date|Promise|URL|URLSearchParams|HTMLElement|Event|KeyboardEvent|MouseEvent)\\b"
         }
       ]
     },
@@ -173,7 +173,7 @@
       "patterns": [
         {
           "name": "support.variable.global.tragscript",
-          "match": "\\b(?:document|window|localStorage|sessionStorage|navigator|location|Math|JSON|Array|RegExp|fetch|URL|URLSearchParams|Date|Promise|console|setTimeout|clearTimeout|setInterval|clearInterval|performance|globalThis|crypto|Map|Set|Error|TypeError|RangeError|Number|String|Boolean|Object|THREE|process|Buffer|__dirname|__filename|require|module|exports|Bun|Deno|Function|btoa|atob|encodeURIComponent|decodeURIComponent|encodeURI|decodeURI|history|requestAnimationFrame|cancelAnimationFrame|trace|puts|print|sleep|wait|js|pp|dbg|hex|unhex|base32|unbase32|base58|unbase58|base64|unbase64|base64Decode|base64url|unbase64url|sha1|sha256|sha512|aesEncrypt|aesDecrypt|Some|None|Ok|Err|toBase|fromBase)\\b"
+          "match": "\\b(?:document|window|localStorage|sessionStorage|navigator|location|Math|JSON|Array|RegExp|fetch|URL|URLSearchParams|Date|Promise|console|setTimeout|clearTimeout|setInterval|clearInterval|performance|globalThis|crypto|Map|Set|Error|TypeError|RangeError|Number|String|Boolean|Object|THREE|Two|process|Buffer|__dirname|__filename|require|module|exports|Bun|Deno|Function|btoa|atob|encodeURIComponent|decodeURIComponent|encodeURI|decodeURI|history|requestAnimationFrame|cancelAnimationFrame|trace|puts|print|println|echo|say|sleep|wait|js|pp|dbg|hex|unhex|base32|unbase32|base58|unbase58|base64|unbase64|base64Decode|base64url|unbase64url|sha1|sha256|sha512|aesEncrypt|aesDecrypt|Some|None|Ok|Err|toBase|fromBase)\\b"
         }
       ]
     },
@@ -181,7 +181,7 @@
       "patterns": [
         {
           "name": "constant.numeric.tragscript",
-          "match": "(?:\\b0[xX][0-9a-fA-F]+\\b|(?:\\b\\d+\\.\\d*|\\.\\d+|\\b\\d+)(?:[eE][+-]?\\d+)?)"
+          "match": "(?:\\b0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*\\b|\\b0[bB][01](?:_?[01])*\\b|\\b0[oO][0-7](?:_?[0-7])*\\b|(?:\\b\\d(?:_?\\d)*\\.\\d*(?:_?\\d)*|\\.\\d(?:_?\\d)*|\\b\\d(?:_?\\d)*)(?:[eE][+-]?\\d+)?)"
         }
       ]
     },
@@ -189,13 +189,13 @@
       "patterns": [
         {
           "name": "keyword.operator.tragscript",
-          "match": "(?:===|!==|==|!=|<=|>=|&&|\\|\\||\\?\\?|\\?\\.|=>|\\.\\.\\.|\\.\\.|\\+=|-=|\\*=|/=|%=|<<=|>>=|&=|\\^=|\\|=|<<|>>|\\+\\+|--|[+\\-*/%=<>!&|^~?:])"
+          "match": "(?:===|!==|==|!=|<=|>=|&&=|\\|\\|=|\\?\\?=|&&|\\|\\||\\?\\?|\\?\\.|=>|\\.\\.\\.|\\.\\.|\\+=|-=|\\*=|/=|%=|<<=|>>=|&=|\\^=|\\|=|<<|>>|\\+\\+|--|[+\\-*/%=<>!&|^~?:])"
         }
       ]
     },
     "jscode": {
       "name": "meta.embedded.block.js.tragscript",
-      "begin": "\\b(jscode|ecmacode|jscriptcode|tscode|flowcode|assemblycode|coffeecode|ascode)\\s*(\\{)",
+      "begin": "\\b(jscode|ecmacode|jscriptcode|tscode|flowcode|assemblycode|coffeecode|ascode|luacode|pythoncode|pycode|rubycode|rbcode|dartcode|swiftcode|kotlincode|csharpcode|cscode)\\s*(\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.control.jscode.tragscript"

@@ -128,6 +128,11 @@ export type ImportBinding =
       span: SourceSpan;
     }
   | {
+      kind: "default";
+      local: string;
+      span: SourceSpan;
+    }
+  | {
       kind: "namespace";
       local: string;
       span: SourceSpan;
@@ -305,6 +310,12 @@ export interface WhileStatement extends BaseNode {
   loop?: boolean;
 }
 
+export interface DoWhileStatement extends BaseNode {
+  kind: "DoWhile";
+  test: Expression;
+  body: BlockStatement;
+}
+
 export interface ForInStatement extends BaseNode {
   kind: "ForIn";
   variable: string;
@@ -411,6 +422,7 @@ export type Statement =
   | BlockStatement
   | IfStatement
   | WhileStatement
+  | DoWhileStatement
   | ForInStatement
   | ForOfStatement
   | BreakStatement
