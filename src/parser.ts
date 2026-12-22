@@ -939,6 +939,13 @@ export class Parser {
     }
 
     const token = this.check("void") ? this.advance() : this.expect("identifier", "Expected a type name");
+    const rawName = token.lexeme;
+    const typeName =
+      rawName === "integer" ? "int" :
+      rawName === "boolean" ? "bool" :
+      rawName === "string" ? "String" :
+      rawName === "any" ? "any" :
+      rawName;
     // Generic type args: List<int>, Option<T>, Result<T,E>
     if (this.check("<")) {
       const lt = this.advance();
@@ -950,19 +957,22 @@ export class Parser {
         }
       }
       const close = this.consumeClosingAngle();
-      if (token.lexeme === "List") {
+      if (typeName === "List") {
         const el = args[0] ?? { kind: "StarType", span: token.span } as TypeNode;
         return { kind: "ArrayType", elementType: el, span: { start: token.span.start, end: close.span.end } };
       }
       // Erase unknown generic args for now (Option/Result treated as named)
-      return { kind: "NamedType", name: token.lexeme, span: { start: token.span.start, end: close.span.end } };
+      return { kind: "NamedType", name: typeName, span: { start: token.span.start, end: close.span.end } };
     }
-    if (token.lexeme === "List") {
+    if (typeName === "List") {
       return { kind: "ArrayType", elementType: { kind: "StarType", span: token.span }, span: token.span };
+    }
+    if (typeName === "any") {
+      return { kind: "StarType", span: token.span };
     }
     return {
       kind: "NamedType",
-      name: token.lexeme,
+      name: typeName,
       span: token.span,
     };
   }
@@ -1596,8 +1606,9 @@ export class Parser {
         const t = this.advance();
         pattern = { kind: "Identifier", name: "_", span: t.span } as Identifier;
         isElse = true;
-      } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && this.peek().kind === "=>") {
-        pattern = this.parseExpression();
+      } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && (this.peek().kind === "=>" || this.peek().kind === "if")) {
+        const t = this.advance();
+        pattern = { kind: "Identifier", name: "_", span: t.span } as Identifier;
       } else {
         // Parse pattern: identifier, literal, or variant destructure Name(a,b)
         if (this.current().kind === "identifier" && this.peek().kind === "(") {
@@ -1698,7 +1709,15 @@ export class Parser {
 
   private parseWhileStatement(): WhileStatement {
     const start = this.expect("while");
-    const test = this.parseCondition();
+    let test = this.parseCondition();
+    if (start.lexeme === "until") {
+      test = {
+        kind: "UnaryExpression",
+        operator: "!",
+        operand: test,
+        span: test.span,
+      };
+    }
     const body = this.parseStatementBody();
     return {
       kind: "While",

@@ -1397,7 +1397,7 @@ export class CodeGenerator {
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         const prop = expr.property;
         const zeroArgBuiltins: Record<string, string> = { hex: "hexEncode", unhex: "hexDecode", base32: "base32Encode", unbase32: "base32Decode", base58: "base58Encode", unbase58: "base58Decode", base64: "base64Encode", unbase64: "base64Decode", base64url: "base64UrlEncode", unbase64url: "base64UrlDecode" };
-        if (prop in zeroArgBuiltins) return { code: `${this.ensureHelper((zeroArgBuiltins as any)[prop])}(${object})`, precedence: PRECEDENCE.POSTFIX };
+        if (Object.hasOwn(zeroArgBuiltins, prop)) return { code: `${this.ensureHelper((zeroArgBuiltins as any)[prop])}(${object})`, precedence: PRECEDENCE.POSTFIX };
         if (prop === "sha1") return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-1")`, precedence: PRECEDENCE.UNARY };
         if (prop === "sha256") return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-256")`, precedence: PRECEDENCE.UNARY };
         if (prop === "sha512") return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-512")`, precedence: PRECEDENCE.UNARY };
@@ -1785,7 +1785,7 @@ export class CodeGenerator {
         base64: "base64Encode", unbase64: "base64Decode", base64Decode: "base64Decode",
         base64url: "base64UrlEncode", unbase64url: "base64UrlDecode",
       };
-      if (prop in zeroArgBuiltins) {
+      if (Object.hasOwn(zeroArgBuiltins, prop)) {
         return { code: `${this.ensureHelper((zeroArgBuiltins as any)[prop])}(${objCode})`, precedence: PRECEDENCE.POSTFIX };
       }
       if (prop === "sha1") return { code: `await ${this.ensureHelper("shaHex")}(${objCode}, "SHA-1")`, precedence: PRECEDENCE.UNARY };

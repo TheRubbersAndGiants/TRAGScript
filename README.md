@@ -74,6 +74,19 @@ puts(Greeting.greet("namespace"))
 - Emitted imports rewrite `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
 
+## v1.0.0
+
+v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1 mappings):
+
+- **Declarations:** `variable` → `var`, `constant` → `const`
+- **Functions/methods:** `procedure` / `sub` / `func` → `function`; `method` → `function` (class/struct/impl/interface bodies)
+- **Control flow:** `repeat` → `loop`, `whenever` → `while`, `until` → negated `while (!(...))`, `otherwise` → `else`, `elif` → `elsif`, `yields` → `return`
+- **Types:** `integer` → `int`, `boolean` → `bool`, `string` → `String`, `any` → `dynamic` (`*`)
+- **Literals:** `nil` / `nothing` → `null`, `yes` → `true`, `no` → `false`
+- **Match polish:** `match` supports `case _ => ...` and `else => ...` wildcard catch-all arms (without treating `_` as an undefined variable lookup).
+- **Interop polish:** `.constructor` is not accidentally rewritten for property access (fixes `Object.getPrototypeOf(...).constructor` and other inherited-property-name cases).
+- All aliases remain valid as property names after `.` / `?.` (e.g. `obj.variable`, `obj.yes`).
+
 ## Language features
 
 - **Types:** `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `String`, dynamic `*` (`dynamic`), and `void` (return position only). Browser types (`HTMLElement`, `Event`, `KeyboardEvent`, `MouseEvent`), arrays (`T[]`, `Array<T>`, `Array.<T>`, `[]T`), function types, and structural object types are built in and erased in emitted JavaScript.

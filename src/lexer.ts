@@ -79,6 +79,26 @@ const HEX_DIGITS = /^[0-9a-fA-F]$/;
  *  are parsed as identifiers so they can also be used as property names after '.'/'?.'. */
 const WORD_OPERATOR_ALIASES: Readonly<Record<string, TokenKind>> = {};
 
+/** TIMTOWTDI keyword aliases mapped to existing token kinds. */
+const KEYWORD_ALIASES: Readonly<Record<string, TokenKind>> = {
+  variable: "var",
+  constant: "const",
+  procedure: "function",
+  sub: "function",
+  func: "function",
+  method: "function",
+  repeat: "loop",
+  whenever: "while",
+  until: "while",
+  otherwise: "else",
+  elif: "elsif",
+  yields: "return",
+  nothing: "null",
+  nil: "null",
+  yes: "true",
+  no: "false",
+};
+
 /** Polyglot raw-code block keywords mapped to their language identifier. */
 const POLYGLOT_LANGUAGES: Readonly<Record<string, string>> = {
   jscode: "js",
@@ -355,9 +375,12 @@ export class Lexer {
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme)
       ? WORD_OPERATOR_ALIASES[lexeme]
       : undefined;
+    const keywordAlias = Object.hasOwn(KEYWORD_ALIASES, lexeme)
+      ? KEYWORD_ALIASES[lexeme]
+      : undefined;
     const kind: TokenKind = KEYWORD_SET.has(lexeme)
       ? (lexeme as TokenKind)
-      : (alias ?? "identifier");
+      : (alias ?? keywordAlias ?? "identifier");
     return {
       kind,
       lexeme,

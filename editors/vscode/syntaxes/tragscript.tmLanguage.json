@@ -152,8 +152,12 @@
     "keywords": {
       "patterns": [
         {
+          "name": "constant.language.tragscript",
+          "match": "\\b(?:true|false|null|nil|nothing|yes|no)\\b"
+        },
+        {
           "name": "keyword.other.tragscript",
-          "match": "\\b(?:var|const|let|declare|function|fn|def|class|extends|super|constructor|new|static|public|private|protected|internal|if|else|elsif|unless|guard|while|loop|for|in|of|return|break|continue|try|catch|finally|throw|defer|instanceof|typeof|import|export|from|as|and|or|not|is|isnt|gains|loses|xor|nand|nor|xnor|bitand|bitor|bitxor|bitnot|shl|shr|ushr|enum|struct|impl|interface|type|match|get|set|async|await|jscode|ecmacode|jscriptcode|tscode|flowcode|assemblycode|coffeecode|ascode)\\b"
+          "match": "\\b(?:var|variable|const|constant|let|declare|function|fn|def|procedure|sub|func|method|class|extends|super|constructor|new|static|public|private|protected|internal|if|else|elsif|elif|otherwise|unless|guard|while|whenever|until|loop|repeat|for|in|of|return|yields|break|continue|try|catch|finally|throw|defer|instanceof|typeof|import|export|from|as|and|or|not|is|isnt|gains|loses|xor|nand|nor|xnor|bitand|bitor|bitxor|bitnot|shl|shr|ushr|enum|struct|impl|interface|type|match|get|set|async|await|jscode|ecmacode|jscriptcode|tscode|flowcode|assemblycode|coffeecode|ascode)\\b"
         }
       ]
     },
@@ -161,7 +165,7 @@
       "patterns": [
         {
           "name": "storage.type.tragscript",
-          "match": "\\b(?:bool|byte|int|uint|long|ulong|float|double|String|void|dynamic|Array|RegExp|Date|Promise|URL|URLSearchParams|HTMLElement|Event|KeyboardEvent|MouseEvent)\\b"
+          "match": "\\b(?:bool|boolean|byte|int|integer|uint|long|ulong|float|double|String|string|void|dynamic|any|Array|RegExp|Date|Promise|URL|URLSearchParams|HTMLElement|Event|KeyboardEvent|MouseEvent)\\b"
         }
       ]
     },

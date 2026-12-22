@@ -171161,11 +171161,17 @@ class TypeChecker {
         let out = DYNAMIC;
         for (const c of expr.cases ?? []) {
           if (c.pattern) {
-            if (c.pattern.kind === "CallExpression") {
-              for (const a of c.pattern.args ?? [])
-                this.checkExpression(a, scope);
-            } else {
-              this.checkExpression(c.pattern, scope);
+            const isWildcard = c.pattern.kind === "Identifier" && (c.pattern.name === "_" || c.pattern.name === "else");
+            if (!isWildcard) {
+              if (c.pattern.kind === "CallExpression") {
+                for (const a of c.pattern.args ?? []) {
+                  if (a.kind === "Identifier" && a.name === "_")
+                    continue;
+                  this.checkExpression(a, scope);
+                }
+              } else {
+                this.checkExpression(c.pattern, scope);
+              }
             }
           }
           if (c.guard)
@@ -173505,7 +173511,7 @@ ${this.indent(level)}}`;
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         const prop = expr.property;
         const zeroArgBuiltins = { hex: "hexEncode", unhex: "hexDecode", base32: "base32Encode", unbase32: "base32Decode", base58: "base58Encode", unbase58: "base58Decode", base64: "base64Encode", unbase64: "base64Decode", base64url: "base64UrlEncode", unbase64url: "base64UrlDecode" };
-        if (prop in zeroArgBuiltins)
+        if (Object.hasOwn(zeroArgBuiltins, prop))
           return { code: `${this.ensureHelper(zeroArgBuiltins[prop])}(${object})`, precedence: PRECEDENCE.POSTFIX };
         if (prop === "sha1")
           return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-1")`, precedence: PRECEDENCE.UNARY };
@@ -173864,7 +173870,7 @@ ${this.indent(level)}}`,
         base64url: "base64UrlEncode",
         unbase64url: "base64UrlDecode"
       };
-      if (prop in zeroArgBuiltins) {
+      if (Object.hasOwn(zeroArgBuiltins, prop)) {
         return { code: `${this.ensureHelper(zeroArgBuiltins[prop])}(${objCode})`, precedence: PRECEDENCE.POSTFIX };
       }
       if (prop === "sha1")
@@ -174094,6 +174100,24 @@ var PUNCTUATORS = [
 ].sort((a, b) => b.length - a.length);
 var HEX_DIGITS = /^[0-9a-fA-F]$/;
 var WORD_OPERATOR_ALIASES = {};
+var KEYWORD_ALIASES = {
+  variable: "var",
+  constant: "const",
+  procedure: "function",
+  sub: "function",
+  func: "function",
+  method: "function",
+  repeat: "loop",
+  whenever: "while",
+  until: "while",
+  otherwise: "else",
+  elif: "elsif",
+  yields: "return",
+  nothing: "null",
+  nil: "null",
+  yes: "true",
+  no: "false"
+};
 var POLYGLOT_LANGUAGES = {
   jscode: "js",
   ecmacode: "ecma",
@@ -174328,7 +174352,8 @@ class Lexer {
         return rawToken;
     }
     const alias = Object.hasOwn(WORD_OPERATOR_ALIASES, lexeme) ? WORD_OPERATOR_ALIASES[lexeme] : undefined;
-    const kind = KEYWORD_SET.has(lexeme) ? lexeme : alias ?? "identifier";
+    const keywordAlias = Object.hasOwn(KEYWORD_ALIASES, lexeme) ? KEYWORD_ALIASES[lexeme] : undefined;
+    const kind = KEYWORD_SET.has(lexeme) ? lexeme : alias ?? keywordAlias ?? "identifier";
     return {
       kind,
       lexeme,
@@ -175924,6 +175949,8 @@ class Parser {
       };
     }
     const token = this.check("void") ? this.advance() : this.expect("identifier", "Expected a type name");
+    const rawName = token.lexeme;
+    const typeName = rawName === "integer" ? "int" : rawName === "boolean" ? "bool" : rawName === "string" ? "String" : rawName === "any" ? "any" : rawName;
     if (this.check("<")) {
       const lt = this.advance();
       const args = [];
@@ -175935,18 +175962,21 @@ class Parser {
         }
       }
       const close = this.consumeClosingAngle();
-      if (token.lexeme === "List") {
+      if (typeName === "List") {
         const el = args[0] ?? { kind: "StarType", span: token.span };
         return { kind: "ArrayType", elementType: el, span: { start: token.span.start, end: close.span.end } };
       }
-      return { kind: "NamedType", name: token.lexeme, span: { start: token.span.start, end: close.span.end } };
+      return { kind: "NamedType", name: typeName, span: { start: token.span.start, end: close.span.end } };
     }
-    if (token.lexeme === "List") {
+    if (typeName === "List") {
       return { kind: "ArrayType", elementType: { kind: "StarType", span: token.span }, span: token.span };
+    }
+    if (typeName === "any") {
+      return { kind: "StarType", span: token.span };
     }
     return {
       kind: "NamedType",
-      name: token.lexeme,
+      name: typeName,
       span: token.span
     };
   }
@@ -176531,8 +176561,9 @@ class Parser {
         const t = this.advance();
         pattern = { kind: "Identifier", name: "_", span: t.span };
         isElse = true;
-      } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && this.peek().kind === "=>") {
-        pattern = this.parseExpression();
+      } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && (this.peek().kind === "=>" || this.peek().kind === "if")) {
+        const t = this.advance();
+        pattern = { kind: "Identifier", name: "_", span: t.span };
       } else {
         if (this.current().kind === "identifier" && this.peek().kind === "(") {
           const id = this.advance();
@@ -176620,7 +176651,15 @@ class Parser {
   }
   parseWhileStatement() {
     const start = this.expect("while");
-    const test = this.parseCondition();
+    let test = this.parseCondition();
+    if (start.lexeme === "until") {
+      test = {
+        kind: "UnaryExpression",
+        operator: "!",
+        operand: test,
+        span: test.span
+      };
+    }
     const body = this.parseStatementBody();
     return {
       kind: "While",
@@ -178084,7 +178123,7 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "0.6.0";
+var VERSION = "1.0.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]

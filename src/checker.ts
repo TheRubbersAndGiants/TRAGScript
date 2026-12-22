@@ -4503,10 +4503,18 @@ export class TypeChecker {
         for (const c of ((expr as any).cases ?? [])) {
           // pattern/guard best-effort
           if (c.pattern) {
-            if (c.pattern.kind === "CallExpression") {
-              for (const a of c.pattern.args ?? []) this.checkExpression(a, scope);
-            } else {
-              this.checkExpression(c.pattern, scope);
+            const isWildcard =
+              c.pattern.kind === "Identifier" &&
+              (c.pattern.name === "_" || c.pattern.name === "else");
+            if (!isWildcard) {
+              if (c.pattern.kind === "CallExpression") {
+                for (const a of c.pattern.args ?? []) {
+                  if (a.kind === "Identifier" && a.name === "_") continue;
+                  this.checkExpression(a, scope);
+                }
+              } else {
+                this.checkExpression(c.pattern, scope);
+              }
             }
           }
           if (c.guard) this.checkValueExpression(c.guard, scope);
