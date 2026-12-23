@@ -1,0 +1,43 @@
+// Filesystem helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { readText, writeText } from "trag/fs"
+
+function nodeFs(): dynamic {
+  return js("process.getBuiltinModule('node:' + 'fs')")
+}
+
+export function readText(path: String): String {
+  return nodeFs().readFileSync(path, "utf8")
+}
+
+export function writeText(path: String, text: String): void {
+  nodeFs().writeFileSync(path, text, "utf8")
+}
+
+export function appendText(path: String, text: String): void {
+  nodeFs().appendFileSync(path, text, "utf8")
+}
+
+export function exists(path: String): bool {
+  return nodeFs().existsSync(path)
+}
+
+export function removeFile(path: String): void {
+  const unlink = nodeFs().unlinkSync
+  unlink(path)
+}
+
+export function mkdirp(path: String): void {
+  nodeFs().mkdirSync(path, { recursive: true })
+}
+
+export function listDir(path: String): String[] {
+  return nodeFs().readdirSync(path)
+}
+
+export function readJson(path: String): dynamic {
+  return JSON.parse(readText(path))
+}
+
+export function writeJson(path: String, value: dynamic): void {
+  writeText(path, JSON.stringify(value, null, 2) + "\n")
+}

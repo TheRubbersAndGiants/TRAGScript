@@ -96,6 +96,7 @@ export type PunctuatorKind =
   | ","
   | "."
   | ".."
+  | "..<"
   | "..."
   | ":"
   | "?"

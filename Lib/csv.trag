@@ -1,0 +1,72 @@
+// CSV parsing and serialization helpers for TRAGScript.
+// Import with: import { parseCsv, toCsv } from "trag/csv"
+
+export function parseCsv(text: String): String[][] {
+  const rows: String[][] = []
+  var row: String[] = []
+  var field = ""
+  var inQuotes = false
+  var i = 0
+  while (i < text.length) {
+    const ch = text.charAt(i)
+    if (inQuotes) {
+      if (ch === "\"") {
+        if (text.charAt(i + 1) === "\"") {
+          field += "\""
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        field += ch
+      }
+    } else {
+      if (ch === "\"") {
+        inQuotes = true
+      } else if (ch === ",") {
+        row.push(field)
+        field = ""
+      } else if (ch === "\r") {
+        // Ignore CR; the following LF terminates the row.
+      } else if (ch === "\n") {
+        row.push(field)
+        rows.push(row)
+        row = []
+        field = ""
+      } else {
+        field += ch
+      }
+    }
+    i += 1
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field)
+    rows.push(row)
+  }
+  return rows
+}
+
+function csvField(value: dynamic): String {
+  const text = value === null || typeof value === "undefined" ? "" : String(value)
+  if (
+    text.includes(",") ||
+    text.includes("\"") ||
+    text.includes("\n") ||
+    text.includes("\r")
+  ) {
+    return "\"" + text.replaceAll("\"", "\"\"") + "\""
+  }
+  return text
+}
+
+export function toCsv(rows: dynamic): String {
+  const lines: String[] = []
+  for (const row of rows) {
+    const cells: String[] = []
+    for (const cell of row) {
+      cells.push(csvField(cell))
+    }
+    lines.push(cells.join(","))
+  }
+  return lines.join("\n")
+}

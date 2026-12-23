@@ -2,6 +2,7 @@ import type { Program } from "./ast.ts";
 import type { CompileWarning, SemanticInfo } from "./checker.ts";
 import {
   compileModuleGraph,
+  type ModuleGraphEntry,
   type ModuleHost,
 } from "./modules.ts";
 
@@ -10,8 +11,10 @@ export interface CompileOptions {
   fileName?: string;
   /** Optional override for reading imported modules. Defaults to the filesystem. */
   moduleHost?: ModuleHost;
-  /** Generate a V3 source map. */
+  /** Generate a V3 source map and inline comment (default true). */
   sourceMap?: boolean;
+  /** Append the source map as a data URL comment when sourceMap is enabled (default true). */
+  inlineSourceMap?: boolean;
 }
 
 export interface CompileResult {
@@ -20,6 +23,10 @@ export interface CompileResult {
   info: SemanticInfo;
   warnings: CompileWarning[];
   sourceMap?: string;
+  /** Every module loaded while compiling (entry first/reachable dependencies). */
+  modules?: ModuleGraphEntry[];
+  /** Resolved module id of the entry file. */
+  entryId?: string;
 }
 
 /**
@@ -35,16 +42,21 @@ function simpleSourceMap(code: string, fileName: string, source: string): string
 
 export function compile(source: string, options: CompileOptions = {}): CompileResult {
   const fileName = options.fileName ?? "<input>";
+  const wantSourceMap = options.sourceMap !== false;
   const result = compileModuleGraph(source, fileName, {
     moduleHost: options.moduleHost,
-    sourceMap: options.sourceMap,
-  } as any);
+    sourceMap: wantSourceMap,
+    inlineSourceMap: options.inlineSourceMap !== false,
+  });
   return {
     code: result.code,
     ast: result.ast,
     info: result.info,
     warnings: result.warnings,
-    ...(options.sourceMap ? { sourceMap: (result as any).sourceMap ?? simpleSourceMap(result.code, fileName, source) } : {}),
+    ...(result.modules ? { modules: result.modules, entryId: result.entryId } : {}),
+    ...(wantSourceMap
+      ? { sourceMap: result.sourceMap ?? simpleSourceMap(result.code, fileName, source) }
+      : {}),
   };
 }
 

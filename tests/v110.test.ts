@@ -703,11 +703,11 @@ describe("v1.1.0 polyglot blocks", () => {
 });
 
 describe("v1.1.0 metadata and syntax grammar", () => {
-  it("bumps package and CLI version to 1.3.0", async () => {
+  it("bumps package and CLI version to 1.4.0", async () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
       version: string;
     };
-    expect(pkg.version).toBe("1.3.0");
+    expect(pkg.version).toBe("1.4.0");
     const { main } = await import(CLI_PATH);
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -718,7 +718,7 @@ describe("v1.1.0 metadata and syntax grammar", () => {
     } as any);
     expect(code).toBe(0);
     expect(stderr.join("")).toBe("");
-    expect(stdout.join("")).toBe("tragc 1.3.0\n");
+    expect(stdout.join("")).toBe("tragc 1.4.0\n");
   });
 
   it("highlights the new keywords, types, globals, and polyglot blocks in both grammars", () => {

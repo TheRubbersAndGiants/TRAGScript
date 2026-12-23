@@ -1,0 +1,50 @@
+// Operating-system helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { platform, env, args } from "trag/os"
+
+function nodeProcess(): dynamic {
+  return js("process")
+}
+
+export function platform(): String {
+  return nodeProcess().platform
+}
+
+export function arch(): String {
+  return nodeProcess().arch
+}
+
+export function cwd(): String {
+  return nodeProcess().cwd()
+}
+
+export function env(name: String): String {
+  const value = nodeProcess().env[name]
+  if (!value) { return "" }
+  return String(value)
+}
+
+export function setEnv(name: String, value: String): void {
+  nodeProcess().env[name] = value
+}
+
+export function args(): String[] {
+  const result: String[] = []
+  const raw = nodeProcess().argv
+  var i = 2
+  while (i < raw.length) {
+    result.push(String(raw[i]))
+    i += 1
+  }
+  return result
+}
+
+export function exec(command: String): String {
+  const cp = js("process.getBuiltinModule('node:' + 'child_process')")
+  const run = cp.execSync
+  const output = run(command, { encoding: "utf8" })
+  return String(output).trim()
+}
+
+export function exit(code: int): void {
+  nodeProcess().exit(code)
+}

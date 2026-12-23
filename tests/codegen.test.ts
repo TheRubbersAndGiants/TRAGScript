@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { compile } from "../src/compiler.ts";
 
 function js(source: string): string {
-  return compile(source, { fileName: "test.trag" }).code;
+  return compile(source, { fileName: "test.trag", sourceMap: false }).code;
 }
 
 describe("code generator", () => {

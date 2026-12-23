@@ -4,6 +4,112 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## Learn TRAGScript in 5 Minutes (Beginner's Guide)
+
+### 1. Hello, world
+
+```trag
+puts("Hello, TRAGScript!")
+```
+
+`puts`, `print`, and `trace` all print to the console. Save the file as `hello.trag` and run it with `tragc run hello.trag`.
+
+### 2. Variables and types
+
+```trag
+const name: String = "Trag"
+var score: int = 10
+score += 5
+puts("#{name} has #{score} points")
+```
+
+Use `const` for values that never change and `var` (or `let`) for mutable values. Common types include `int`, `double`, `float`, `bool`, `String`, arrays like `int[]`, and `dynamic` (written `*` or `dynamic`) when a value can be anything.
+
+### 3. Functions and control flow
+
+```trag
+function greet(who: String = "world"): String {
+  return "Hello, #{who}!"
+}
+
+if (score > 20) {
+  puts("Nice score!")
+} else {
+  puts("Keep going!")
+}
+
+for (const i of 0..<5 step 1) {
+  puts(i)
+}
+```
+
+Functions can infer return types, take default values, and use rest parameters. `if`, `else`, `while`, `for`, `match`, and postfix `if` are available. Ranges work with both inclusive `0..5` and exclusive `0..<5`, plus an optional `step` (including negative steps).
+
+### 4. Collections and loops
+
+```trag
+const numbers = [1, 2, 3, 4]
+const doubled = numbers.map((n: int) => n * 2)
+const [first, ...rest] = doubled
+const { x, y = 0 } = { x: 10 }
+
+puts(first, rest, x, y)
+```
+
+Arrays and objects support literals, indexing, and destructuring with array/object patterns, default values, and rest elements. Array helpers include `.push`, `.pop`, `.slice`, `.map`, `.filter`, `.join`, and sorting helpers.
+
+### 5. Objects, classes, and modules
+
+```trag
+// point.trag
+export class Point {
+  constructor(public x: double, public y: double) {}
+
+  function length(): double {
+    return Math.sqrt(this.x * this.x + this.y * this.y)
+  }
+}
+```
+
+```trag
+// main.trag
+import { Point } from "./point.trag"
+
+const p = new Point(3, 4)
+puts(p.length())
+```
+
+Classes support fields, methods, constructors (including parameter properties), inheritance with `extends`/`super`, and `new`. Import local `.trag`/`.tragscript` files, package modules in `.trag_modules`, or built-ins such as `import { readText } from "trag/fs"`.
+
+### 6. Errors and async
+
+```trag
+async function load(url: String): dynamic {
+  const response = await fetch(url)
+  return await response.text()
+}
+
+try {
+  const text = await load("https://example.com")
+  puts(text.length)
+} catch (error) {
+  puts("Request failed: #{error}")
+}
+```
+
+Use `try`/`catch`/`finally` and `throw` for errors. Functions become asynchronous when they contain `await` or `sleep`/`wait`; callers automatically await async calls. Runtime errors from `tragc run` are mapped back to the original `.trag` line with a source snippet.
+
+### 7. Run, build, and ship
+
+```bash
+tragc run hello.trag          # compile and execute with source-mapped errors
+tragc hello.trag -o hello.js  # emit ES2022 JavaScript
+tragc build                   # compile a web project
+tragc exe hello.trag -o hello # bundle a standalone executable (requires Bun)
+```
+
+`tragc run` executes a script immediately. `tragc build` compiles a folder for the web, and `tragc exe` bundles the entry script and its imports into a standalone executable. The compiler output is plain ES2022 JavaScript, so it also runs in browsers and Node/Bun after emitting files.
+
 ## Install
 
 ```bash
@@ -21,9 +127,12 @@ tragc <file.trag|file.tragscript> -o <out.js>
 tragc <file.trag|file.tragscript> --stdout
 tragc <file.trag|file.tragscript> --check
 tragc run <file.trag|file.tragscript>
+tragc exe <file.trag|file.tragscript> [-o <outfile>]
 ```
 
-`tragc run` compiles the script to a temporary `.mjs` module and executes it. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
+`tragc run` compiles the script and its module graph to temporary `.mjs` modules and executes the entry. Compilation emits an inline V3 source map by default, and runtime stack frames are mapped back to the original `.trag`/`.tragscript` file, line, column, and source snippet. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
+
+`tragc exe` bundles the entry script plus relative, `.trag_modules`, and `trag/*` library imports into a standalone executable using `bun build --compile` (Bun must be installed and on `PATH`).
 
 ### Building a web project
 
@@ -74,6 +183,33 @@ puts(Greeting.greet("namespace"))
 - Built-in libraries live in [`Lib/`](Lib/) and are resolved to `Lib/<name>.trag` or `Lib/<name>.tragscript`; see [`Lib/README.md`](Lib/README.md) for the included modules and how to add one.
 - Emitted imports rewrite relative `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
+
+## v1.4.0
+
+v1.4.0 focuses on standalone desktop/CLI workflows, better diagnostics, and a larger built-in library set:
+
+- **Exclusive ranges and steps:** `0..<10` is exclusive, matching existing `0...10`, and range expressions accept an optional `step` (`0..10 step 2`, `0..<10 step 2`, `10..0 step -2`). Steps must be integer-typed and non-zero.
+- **Destructuring upgrades:** Array/object destructuring supports defaults, nested patterns, `const`/`let`/`var`, and rest elements (`const [first, ...rest] = items`, `const { x, ...others } = obj`).
+- **Complete JS/browser globals:** Added ambient support for `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `Number`, `String`, `Boolean`, `Symbol`, `BigInt`, `RegExp`, `Error`, `TypeError`, `RangeError`, `PointerEvent`, `TouchEvent`, `WheelEvent`, `FocusEvent`, `InputEvent`, `CustomEvent`, `ResizeObserver`, `IntersectionObserver`, `MutationObserver`, `AbortController`, `URL`, `URLSearchParams`, `Blob`, `File`, `FileReader`, `FormData`, `Headers`, `Request`, `Response`, `crypto`, `structuredClone`, `queueMicrotask`, `atob`, and `btoa`.
+- **Smarter recovery hints:** Unknown variables, functions, types, properties, and methods suggest the closest known candidate whenever the Levenshtein distance is at most 3, formatted as `(Did you mean '<closest>'?)`.
+- **Multi-line method chaining:** A member access or call may start on a new line with `.` or `?.`, allowing chains such as `text.trim()\n  .toUpperCase()`.
+- **Source-mapped runtime errors:** `compile()` and `tragc run` enable inline V3 source maps by default. `compile()` returns `{ code, sourceMap, modules, ... }`; `tragc run` remaps generated JS stack frames to the original `.trag`/`.tragscript` location and prints a clean source line with a caret. Pass `{ sourceMap: false }` to disable maps.
+- **Standalone executables:** `tragc exe <entry.trag> [-o <outfile>]` compiles the module graph and runs `bun build --compile`. If Bun is unavailable it exits with a clear message.
+- **New built-in `trag/*` libraries:**
+  - `trag/fs` — `readText`, `writeText`, `appendText`, `exists`, `removeFile`, `mkdirp`, `listDir`, `readJson`, `writeJson`.
+  - `trag/os` — `platform`, `arch`, `cwd`, `env`, `setEnv`, `args`, `exec`, `exit`.
+  - `trag/path` — `join`, `dirname`, `basename`, `extname`, `resolve`, `normalize`.
+  - `trag/http` — `getText`, `getJson`, `postJson`, `serve`.
+  - `trag/tui` — ANSI `red`, `green`, `blue`, `cyan`, `yellow`, `magenta`, `bold`, `dim`, plus `box(title, text)`, `progressBar(current, total, width)`, and `hr()`.
+  - `trag/json` — `parseJson`, `toJson`, `prettyJson`, `isValidJson`.
+  - `trag/time` — `nowMs`, `nowSec`, `isoNow`, `formatDuration(ms)`, `elapsedSince(startMs)`.
+  - `trag/random` — `randInt`, `randFloat`, `choice`, `sample`, `uuid`, `coinFlip`.
+  - `trag/regex` — `matches`, `findAll`, `replaceRegex`, `splitRegex`.
+  - `trag/csv` — `parseCsv`, `toCsv`.
+  - `trag/color` — `rgbToHex`, `hexToRgb`, `blendHex`.
+  - `trag/collections` — `Stack`, `Queue`, `Counter`, `chunk`, `zip`, `rangeList`.
+  - `trag/gui` — Tcl/Tk `wish`-backed `Window(title, width, height)` with `.label`, `.button`, `.input`, `.checkbox`, `.canvas(width, height)` (`.rect`, `.oval`, `.line`, `.text`, `.clear`), `.alert`, `.setTitle`, `.close`, and `.run`. Install Tk (`brew install tcl-tk` on macOS or `apt install tk` on Debian/Ubuntu); a missing `wish` produces a clear install hint.
+- **Browser safety retained:** Runtime-only Node modules use dynamic built-in lookups, so `src/compiler.ts` still bundles for browsers without static Node imports, and all library sources are embedded for offline/browser resolution.
 
 ## v1.3.0
 
@@ -142,7 +278,7 @@ v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1
 - **Regex literals:** JavaScript regex literals such as `/ab+c/gi` and `/[a/b]+/` are supported, with lexer context distinguishing them from division (`a / b`, `/=`, `24 / 4 / 2`).
 - **Objects and arrays:** Array and object literals, indexing, member access/mutation, read-only `.length`, structural width subtyping, and collection helpers (`.each`, `.map`, `.select`).
 - **TIMTOWTDI ergonomics:** `function`, `fn`, and `def` are interchangeable; `elsif` works alongside `else if`; postfix `if`/`unless` works on assignments and expression statements; `and`/`or`/`not` are word aliases. Zero-arg helpers (`.downcase`, `.upcase`, `.trim`, `.reverse`, `.shuffle`, `.first`, `.last`, `.uniq`, `.compact`, `.empty?`, and all 11 sort helpers) work as either a property or a method call.
-- **DRY features:** Array/object destructuring (`const [a, b] = expr`, `const { x, y: z = d } = expr`), ranges (`1..5` inclusive, `1...5` exclusive) for `for..in`/`for..of` and array range expressions (`[1..5]`), string repetition (`"ha" * 3`), and array helpers `.first`, `.last`, `.uniq`, and `.compact`. Range bounds must be integer-typed (`byte`/`int`/`uint`/`long`/`ulong`/`dynamic`).
+- **DRY features:** Array/object destructuring (`const [a, b] = expr`, `const { x, y: z = d } = expr`, `const { x, ...rest } = obj`), ranges (`1..5` inclusive, `1..<5` and `1...5` exclusive) with optional `step` (`0..10 step 2`) for `for..in`/`for..of` and array range expressions (`[1..5]`), string repetition (`"ha" * 3`), and array helpers `.first`, `.last`, `.uniq`, and `.compact`. Range bounds and steps must be integer-typed (`byte`/`int`/`uint`/`long`/`ulong`/`dynamic`); steps must be non-zero.
 - **Ruby + JS collection/string helpers:** `.select`/`.filter`, `.each`/`.forEach`, `.map`/`.collect`, `.include?`/`.includes`, `.empty?`/`.isEmpty`, and `.length`/`.size`/`.count`, plus typed string/array methods like `.push`, `.pop`, `.shift`, `.unshift`, `.slice`, `.concat`, `.replace`, `.replaceAll`, `.split`, `.startsWith`, `.endsWith`, `.substring`, `.toLowerCase`, and `.toUpperCase`. String/array helpers also lower on `dynamic` receivers where safe.
 - **Modern JS interop:** Optional chaining (`obj?.prop`, `arr?.[i]`, `fn?.()`), nullish coalescing (`??`), `static` class fields/methods, `jscode { ... }` for raw-JavaScript statements, and `js("...")` for raw-JavaScript expressions.
 - **Polyglot blocks:** Raw code blocks are transformed to JavaScript at compile time: `jscode`/`ecmacode` (raw JS), `jscriptcode` (`WScript.Echo` → `console.log`), `tscode` (TypeScript via Sucrase), `flowcode` (Flow via Sucrase), `assemblycode` (typed functions via Sucrase), `coffeecode` (CoffeeScript), and `ascode` (ActionScript packages/classes/types/`trace` lowering). Polyglot brace scanning ignores braces inside strings, templates, regexes, comments, CoffeeScript `#` comments, and `###` block comments.
@@ -152,7 +288,7 @@ v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1
 - **Browser QoL globals and DOM members:** `Function`, `btoa`, `atob`, `encodeURIComponent`, `decodeURIComponent`, `encodeURI`, `decodeURI`, `history`, `requestAnimationFrame`, and `cancelAnimationFrame` are pre-registered alongside `document`, `window`, `localStorage`, `sessionStorage`, `navigator`, `location`, `Math`, `JSON`, `Array`, `RegExp`, `fetch`, `URL`, `URLSearchParams`, `Date`, `Promise`, `console`, and timer functions. `HTMLElement` includes `value`, `checked`, `disabled`, `selectionStart`, `selectionEnd`, `scrollTop`, `scrollHeight`, `querySelector`, `querySelectorAll`, `prepend`, `remove`, `setAttribute`, `getAttribute`, `closest`, `parentElement`, `style`, and `classList`.
 - **External package imports:** non-relative import specifiers like `import * as THREE from "three"` or `import { readFileSync } from "node:fs"` are emitted unchanged and imported bindings are treated as `dynamic` (relative `.trag`/`.tragscript` imports remain fully type-checked).
 - **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`. The compiler itself bundles for browsers without Node built-ins, so the browser playground can run without a server.
-- **Diagnostics:** Errors report `file:line:column: error: message` with the offending source line and a `^` caret, plus actionable "did you mean ...?" suggestions and tailored hints for common mistakes. Ambient `declare` is idempotent for already-registered globals.
+- **Diagnostics:** Errors report `file:line:column: error: message` with the offending source line and a `^` caret, plus actionable Levenshtein suggestions (`(Did you mean '<closest>'?)` within distance 3) and tailored hints for common mistakes. Compilation emits inline source maps by default, and `tragc run` prints source-mapped runtime frames with the original `.trag` snippet. Ambient `declare` is idempotent for already-registered globals.
 
 Not yet implemented: interfaces in TRAGScript source, getters/setters, generics beyond arrays, `defer`, and fixed-width integer runtime semantics.
 

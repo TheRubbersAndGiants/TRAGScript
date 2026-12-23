@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { compile } from "../src/compiler.ts";
 
 function js(source: string): string {
-  return compile(source, { fileName: "ergonomics.trag" }).code;
+  return compile(source, { fileName: "ergonomics.trag", sourceMap: false }).code;
 }
 
 function errors(source: string): string {

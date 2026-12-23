@@ -7,7 +7,7 @@ import {
   type ModuleInterface,
   type SemanticInfo,
 } from "./checker.ts";
-import { generate } from "./codegen.ts";
+import { generate, generateWithSourceMap } from "./codegen.ts";
 import { CompileError, attachSourceLine, type Diagnostic } from "./diagnostics.ts";
 import { tokenize } from "./lexer.ts";
 import { parse } from "./parser.ts";
@@ -230,6 +230,21 @@ export function createFileSystemModuleHost(
   };
 }
 
+export interface ModuleGraphImport {
+  specifier: string;
+  /** Resolved module id for relative, .trag_modules, or trag/ library imports. */
+  targetId?: string;
+}
+
+export interface ModuleGraphEntry {
+  id: string;
+  fileName: string;
+  source: string;
+  code: string;
+  imports: ModuleGraphImport[];
+  sourceMap?: string;
+}
+
 export interface CompiledModule extends ModuleInterface {
   code: string;
   ast: Program;
@@ -237,12 +252,21 @@ export interface CompiledModule extends ModuleInterface {
   exports: ModuleExports;
   classes: ReadonlyMap<string, ClassInfo>;
   warnings: CompileWarning[];
+  sourceMap?: string;
+  /** All modules loaded for a graph compile (entry first-class, dependencies included). */
+  modules?: ModuleGraphEntry[];
+  /** Resolved id of the entry module in a graph compile. */
+  entryId?: string;
 }
 
 export interface ModuleCompileOptions {
   moduleHost?: ModuleHost;
   /** Project root used to resolve .trag_modules and .d.trag ambient files. */
   projectRoot?: string;
+  /** Emit a V3 source map for the entry module (default false for internal callers). */
+  sourceMap?: boolean;
+  /** Append the source map as an inline data URL comment (default true). */
+  inlineSourceMap?: boolean;
 }
 
 function isPlaceholderFileName(fileName: string): boolean {
@@ -389,6 +413,16 @@ export function compileModuleGraph(
   options: ModuleCompileOptions = {},
 ): CompiledModule {
   const host = options.moduleHost ?? createFileSystemModuleHost();
+  const moduleMeta = new Map<
+    string,
+    {
+      fileName: string;
+      source: string;
+      code: string;
+      imports: ModuleGraphImport[];
+      sourceMap?: string;
+    }
+  >();
   const placeholder = isPlaceholderFileName(fileName);
   const entryId = placeholder ? fileName : resolvePosix(fileName);
   const entryDir = placeholder ? "/" : dirnamePosix(entryId);
@@ -452,6 +486,7 @@ export function compileModuleGraph(
 
     visiting.push(id);
     const imports = new Map<ImportDeclaration, ModuleInterface>();
+    const graphImports: ModuleGraphImport[] = [];
 
     for (const statement of ast.body) {
       if (statement.kind !== "ImportDeclaration") continue;
@@ -498,6 +533,7 @@ export function compileModuleGraph(
 
         const dependency = load(target.id, target.id, target.source);
         imports.set(statement, dependency);
+        graphImports.push({ specifier: statement.specifier, targetId: target.id });
         continue;
       }
 
@@ -520,9 +556,11 @@ export function compileModuleGraph(
           }
           const dependency = load(target.id, target.id, target.source);
           imports.set(statement, dependency);
+          graphImports.push({ specifier: statement.specifier, targetId: target.id });
           continue;
         }
         imports.set(statement, { exports: new Map(), classes: new Map(), external: true });
+        graphImports.push({ specifier: statement.specifier });
         continue;
       }
 
@@ -561,6 +599,7 @@ export function compileModuleGraph(
 
       const dependency = load(targetId, targetId, targetSource);
       imports.set(statement, dependency);
+      graphImports.push({ specifier: statement.specifier, targetId });
     }
 
     let info: SemanticInfo;
@@ -590,17 +629,48 @@ export function compileModuleGraph(
       warnings.push(warning);
     }
     info.warnings = warnings;
+    const wantMap = Boolean(options.sourceMap);
+    const generated = wantMap
+      ? generateWithSourceMap(ast, info, {
+          fileName: diagnosticName,
+          sourceMap: true,
+          inlineSourceMap: options.inlineSourceMap !== false,
+          sourceContent: moduleSource,
+        })
+      : { code: generate(ast, info, { fileName: diagnosticName }), sourceMap: undefined };
     const result: CompiledModule = {
-      code: generate(ast, info, { fileName: diagnosticName }),
+      code: generated.code,
+      ...(generated.sourceMap ? { sourceMap: generated.sourceMap } : {}),
       ast,
       info,
       exports,
       classes,
       warnings,
     };
+    moduleMeta.set(id, {
+      fileName: diagnosticName,
+      source: moduleSource!,
+      code: generated.code,
+      imports: graphImports,
+      sourceMap: generated.sourceMap,
+    });
     cache.set(id, result);
     return result;
   };
 
-  return load(entryId, fileName, source);
+  const entry = load(entryId, fileName, source);
+  const modules: ModuleGraphEntry[] = [];
+  for (const [id, mod] of cache) {
+    const meta = moduleMeta.get(id);
+    if (!meta) continue;
+    modules.push({
+      id,
+      fileName: meta.fileName,
+      source: meta.source,
+      code: mod.code,
+      imports: meta.imports,
+      ...(meta.sourceMap ? { sourceMap: meta.sourceMap } : {}),
+    });
+  }
+  return { ...entry, modules, entryId };
 }

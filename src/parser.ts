@@ -853,6 +853,25 @@ export class Parser {
       const properties: ObjectBindingPattern["properties"] = [];
       if (!this.check("}")) {
         while (true) {
+          if (this.check("...")) {
+            const restToken = this.advance();
+            const target = this.parseBindingPattern(false);
+            const rest: RestBindingPattern = {
+              kind: "RestPattern",
+              target,
+              span: { start: restToken.span.start, end: target.span.end },
+            };
+            properties.push({
+              key: "...",
+              target: rest,
+              span: rest.span,
+            });
+            if (!this.match(",")) break;
+            if (!this.check("}")) {
+              this.fail(this.current(), "Rest element must be the last element in an object pattern");
+            }
+            break;
+          }
           const keyToken = this.current();
           let key: string;
           if (this.isNameToken(keyToken)) {
@@ -2446,15 +2465,25 @@ export class Parser {
 
   private parseRange(): Expression {
     const start = this.parseLogicalOr();
-    if (!this.check("..") && !this.check("...")) return start;
+    if (!this.check("..") && !this.check("...") && !this.check("..<")) return start;
     const operator = this.advance();
     const end = this.parseLogicalOr();
+    let step: Expression | undefined;
+    if (
+      this.current().kind === "identifier" &&
+      this.current().lexeme === "step" &&
+      !this.current().leadingNewline
+    ) {
+      this.advance();
+      step = this.parseLogicalOr();
+    }
     const node: RangeExpression = {
       kind: "RangeExpression",
       start,
       end,
       inclusive: operator.kind === "..",
-      span: { start: start.span.start, end: end.span.end },
+      ...(step ? { step } : {}),
+      span: { start: start.span.start, end: (step ?? end).span.end },
     };
     return node;
   }

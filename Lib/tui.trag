@@ -1,0 +1,92 @@
+// Terminal styling and simple text UI helpers.
+// Import with: import { red, bold, box, progressBar } from "trag/tui"
+
+const RESET = "\u001b[0m"
+
+function wrap(code: String, text: String): String {
+  return "\u001b[" + code + "m" + text + RESET
+}
+
+export function red(text: String): String {
+  return wrap("31", text)
+}
+
+export function green(text: String): String {
+  return wrap("32", text)
+}
+
+export function yellow(text: String): String {
+  return wrap("33", text)
+}
+
+export function blue(text: String): String {
+  return wrap("34", text)
+}
+
+export function magenta(text: String): String {
+  return wrap("35", text)
+}
+
+export function cyan(text: String): String {
+  return wrap("36", text)
+}
+
+export function bold(text: String): String {
+  return wrap("1", text)
+}
+
+export function dim(text: String): String {
+  return wrap("2", text)
+}
+
+function longestLine(text: String): int {
+  const lines = text.split("\n")
+  var best = 0
+  for (const line of lines) {
+    if (line.length > best) { best = line.length }
+  }
+  return best
+}
+
+export function box(title: String, text: String): String {
+  const lines = text.split("\n")
+  var inner = title.length + 2
+  if (longestLine(text) > inner) { inner = longestLine(text) }
+  var top = "+- " + title + " "
+  while (top.length < inner + 4) { top += "-" }
+  top += "+"
+  const out: String[] = [top]
+  for (const line of lines) {
+    var row = "| " + line
+    while (row.length < inner + 2) { row += " " }
+    row += " |"
+    out.push(row)
+  }
+  var bottom = "+"
+  while (bottom.length < inner + 4) { bottom += "-" }
+  bottom += "+"
+  out.push(bottom)
+  return out.join("\n")
+}
+
+export function progressBar(current: float, total: float, width: int = 20): String {
+  var safeWidth = width
+  if (safeWidth < 1) { safeWidth = 1 }
+  var ratio = 0.0
+  if (total > 0) { ratio = current / total }
+  if (ratio < 0) { ratio = 0 }
+  if (ratio > 1) { ratio = 1 }
+  const filled = Math.floor(ratio * safeWidth)
+  var bar = "["
+  var i = 0
+  while (i < safeWidth) {
+    if (i < filled) { bar += "#" } else { bar += "-" }
+    i += 1
+  }
+  bar += "] " + String(Math.round(ratio * 100)) + "%"
+  return bar
+}
+
+export function hr(): String {
+  return "----------------------------------------"
+}

@@ -1,0 +1,37 @@
+// Time and duration helpers for TRAGScript.
+// Import with: import { nowMs, isoNow, formatDuration, elapsedSince } from "trag/time"
+
+export function nowMs(): double {
+  return Number(Date.now())
+}
+
+export function nowSec(): double {
+  return Date.now() / 1000
+}
+
+export function isoNow(): String {
+  return new Date().toISOString()
+}
+
+function fixed2(value: double): String {
+  const format = js("(function(v) { return v.toFixed(2) })")
+  return String(format(value))
+}
+
+export function formatDuration(ms: double): String {
+  if (ms < 0) { return "0ms" }
+  if (ms < 1000) { return String(Math.round(ms)) + "ms" }
+  if (ms < 60000) { return fixed2(ms / 1000) + "s" }
+  const totalSeconds = Math.floor(ms / 1000)
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) {
+    return String(hours) + "h " + String(minutes) + "m " + String(seconds) + "s"
+  }
+  return String(minutes) + "m " + String(seconds) + "s"
+}
+
+export function elapsedSince(startMs: double): double {
+  return Date.now() - startMs
+}

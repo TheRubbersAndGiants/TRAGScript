@@ -242,14 +242,17 @@ function helperText(key: TragHelperName, name: string): string {
       "}",
     ],
     range: [
-      `function ${name}(start, end, inclusive) {`,
+      `function ${name}(start, end, inclusive, step) {`,
       "  const result = [];",
-      "  if (start <= end) {",
-      "    for (let i = start; inclusive ? i <= end : i < end; i++) {",
+      "  const explicit = step === undefined || step === null ? null : Number(step);",
+      "  if (explicit === 0) return result;",
+      "  const stride = explicit === null ? (start <= end ? 1 : -1) : explicit;",
+      "  if (stride > 0) {",
+      "    for (let i = start; inclusive ? i <= end : i < end; i += stride) {",
       "      result.push(i);",
       "    }",
-      "  } else {",
-      "    for (let i = start; inclusive ? i >= end : i > end; i--) {",
+      "  } else if (stride < 0) {",
+      "    for (let i = start; inclusive ? i >= end : i > end; i += stride) {",
       "      result.push(i);",
       "    }",
       "  }",
@@ -557,6 +560,12 @@ function helperText(key: TragHelperName, name: string): string {
 export interface CodeGeneratorOptions {
   indent?: string;
   fileName?: string;
+  /** When true, build a V3 source map and append it as an inline data URL. */
+  sourceMap?: boolean;
+  /** Suppress the inline comment while still returning the sourceMap object. */
+  inlineSourceMap?: boolean;
+  /** Original TRAGScript source used for sourcesContent. */
+  sourceContent?: string;
 }
 
 function escapeTemplateText(text: string): string {
@@ -617,6 +626,80 @@ function escapeTemplateText(text: string): string {
   return out;
 }
 
+export interface GeneratedOutput {
+  code: string;
+  sourceMap?: string;
+}
+
+const SOURCE_MAP_MARKER_RE = /\u0001M(\d+):(\d+)\u0001/g;
+const BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function encodeVlq(value: number): string {
+  let vlq = value < 0 ? ((-value) << 1) | 1 : value << 1;
+  let encoded = "";
+  do {
+    let digit = vlq & 31;
+    vlq >>>= 5;
+    if (vlq > 0) digit |= 32;
+    encoded += BASE64_CHARS[digit]!;
+  } while (vlq > 0);
+  return encoded;
+}
+
+function utf8Bytes(text: string): number[] {
+  const bytes: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    let code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        i++;
+      }
+    }
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code < 0x10000) {
+      bytes.push(
+        0xe0 | (code >> 12),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    } else {
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    }
+  }
+  return bytes;
+}
+
+function base64Utf8(text: string): string {
+  const bytes = utf8Bytes(text);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i] ?? 0;
+    const b = bytes[i + 1] ?? 0;
+    const c = bytes[i + 2] ?? 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += BASE64_CHARS[(triple >> 18) & 63];
+    out += BASE64_CHARS[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_CHARS[(triple >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? BASE64_CHARS[triple & 63] : "=";
+  }
+  return out;
+}
+
+interface MarkerSegment {
+  generatedColumn: number;
+  sourceLine: number;
+  sourceColumn: number;
+}
+
 export class CodeGenerator {
   private readonly info: SemanticInfo;
   private readonly indentUnit: string;
@@ -625,21 +708,103 @@ export class CodeGenerator {
   private loopTempCounter = 0;
   private readonly helperNames = new Map<TragHelperName, string>();
   private readonly usedHelpers = new Set<TragHelperName>();
+  private readonly options: CodeGeneratorOptions;
 
   constructor(info: SemanticInfo, options: CodeGeneratorOptions = {}) {
     this.info = info;
     this.indentUnit = options.indent ?? "  ";
     this.fileName = options.fileName ?? "<input>";
+    this.options = options;
   }
 
+  private lastGenerated: GeneratedOutput = { code: "" };
+
   generate(program: Program): string {
+    return this.generateWithMap(program).code;
+  }
+
+  generateWithMap(program: Program): GeneratedOutput {
     this.collectUsedNames(program);
     const lines = this.emitStatementLines(program.body, 0);
     const helpers = HELPER_ORDER.filter((key) => this.usedHelpers.has(key)).map(
       (key) => helperText(key, this.helperNames.get(key)!),
     );
     const all = [...helpers, ...lines];
-    return all.length > 0 ? `${all.join("\n")}\n` : "";
+    const raw = all.length > 0 ? `${all.join("\n")}\n` : "";
+    const rawLines = raw.split("\n");
+    const cleanedLines: string[] = [];
+    const lineSegments: MarkerSegment[][] = [];
+    for (const rawLine of rawLines) {
+      let output = "";
+      let lastIndex = 0;
+      const segments: MarkerSegment[] = [];
+      SOURCE_MAP_MARKER_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = SOURCE_MAP_MARKER_RE.exec(rawLine)) !== null) {
+        output += rawLine.slice(lastIndex, match.index);
+        const sourceLine = Math.max(0, Number(match[1]) - 1);
+        const sourceColumn = Math.max(0, Number(match[2]) - 1);
+        const generatedColumn = output.length;
+        const previous = segments[segments.length - 1];
+        if (
+          !previous ||
+          previous.generatedColumn !== generatedColumn ||
+          previous.sourceLine !== sourceLine ||
+          previous.sourceColumn !== sourceColumn
+        ) {
+          segments.push({ generatedColumn, sourceLine, sourceColumn });
+        }
+        lastIndex = match.index + match[0].length;
+      }
+      output += rawLine.slice(lastIndex);
+      segments.sort((a, b) => a.generatedColumn - b.generatedColumn);
+      cleanedLines.push(output);
+      lineSegments.push(segments);
+    }
+    let code = cleanedLines.join("\n");
+    if (code.length > 0 && !code.endsWith("\n")) code += "\n";
+    if (!this.options.sourceMap) {
+      this.lastGenerated = { code };
+      return this.lastGenerated;
+    }
+    const mappingLines: string[] = [];
+    let previousSource = 0;
+    let previousOriginalLine = 0;
+    let previousOriginalColumn = 0;
+    for (const segments of lineSegments) {
+      let previousGeneratedColumn = 0;
+      const encodedSegments: string[] = [];
+      for (const segment of segments) {
+        encodedSegments.push(
+          encodeVlq(segment.generatedColumn - previousGeneratedColumn) +
+            encodeVlq(-previousSource) +
+            encodeVlq(segment.sourceLine - previousOriginalLine) +
+            encodeVlq(segment.sourceColumn - previousOriginalColumn),
+        );
+        previousGeneratedColumn = segment.generatedColumn;
+        previousSource = 0;
+        previousOriginalLine = segment.sourceLine;
+        previousOriginalColumn = segment.sourceColumn;
+      }
+      mappingLines.push(encodedSegments.join(","));
+    }
+    const mapObject: Record<string, unknown> = {
+      version: 3,
+      file: this.fileName.replace(/\.tragscript$|\.trag$/, ".js"),
+      sources: [this.fileName],
+      names: [],
+      mappings: mappingLines.join(";"),
+    };
+    if (this.options.sourceContent !== undefined) {
+      mapObject.sourcesContent = [this.options.sourceContent];
+    }
+    const sourceMap = JSON.stringify(mapObject);
+    const inline = this.options.inlineSourceMap !== false;
+    if (inline && code.length > 0) {
+      code += `//# sourceMappingURL=data:application/json;base64,${base64Utf8(sourceMap)}\n`;
+    }
+    this.lastGenerated = { code, sourceMap };
+    return this.lastGenerated;
   }
 
   /** Registers a `__trag_*` helper for emission at the top of the file. */
@@ -887,7 +1052,18 @@ export class CodeGenerator {
   // Statements
   // -------------------------------------------------------------------------
 
+  private markSpan(node: { span?: { start?: { line?: number; column?: number } } }, code: string): string {
+    if (!code || !node.span?.start) return code;
+    const line = node.span.start.line ?? 1;
+    const column = node.span.start.column ?? 1;
+    return `\u0001M${line}:${column}\u0001${code}`;
+  }
+
   private emitStatement(statement: Statement, level: number): string {
+    return this.markSpan(statement, this.emitStatementUnmarked(statement, level));
+  }
+
+  private emitStatementUnmarked(statement: Statement, level: number): string {
     switch (statement.kind) {
       case "VarDecl":
         return this.emitVarDecl(statement, level);
@@ -1037,6 +1213,9 @@ export class CodeGenerator {
         const properties = pattern.properties
           .map((property) => {
             const target = property.target;
+            if (property.key === "...") {
+              return `...${this.emitBindingPattern(target.kind === "RestPattern" ? target.target : target, level)}`;
+            }
             if (
               target.kind === "NamePattern" &&
               !target.defaultValue &&
@@ -1152,7 +1331,7 @@ export class CodeGenerator {
     const header = `${this.indent(level)}${prefix}class ${declaration.name}${heritage}`;
     if (declaration.members.length === 0) return `${header} {}`;
     const lines = declaration.members.map((member) =>
-      this.emitClassMember(member, declaration, level + 1),
+      this.markSpan(member, this.emitClassMember(member, declaration, level + 1)),
     );
     return `${header} {\n${lines.join("\n")}\n${this.indent(level)}}`;
   }
@@ -1476,8 +1655,9 @@ export class CodeGenerator {
       case "RangeExpression": {
         const start = this.emitExpression(expr.start, 0, level);
         const end = this.emitExpression(expr.end, 0, level);
+        const step = expr.step ? `, ${this.emitExpression(expr.step, 0, level)}` : "";
         return {
-          code: `${this.ensureHelper("range")}(${start}, ${end}, ${expr.inclusive ? "true" : "false"})`,
+          code: `${this.ensureHelper("range")}(${start}, ${end}, ${expr.inclusive ? "true" : "false"}${step})`,
           precedence: PRECEDENCE.POSTFIX,
         };
       }
@@ -1951,4 +2131,12 @@ export function generate(
   options: CodeGeneratorOptions = {},
 ): string {
   return new CodeGenerator(info, options).generate(program);
+}
+
+export function generateWithSourceMap(
+  program: Program,
+  info: SemanticInfo,
+  options: CodeGeneratorOptions = {},
+): GeneratedOutput {
+  return new CodeGenerator(info, options).generateWithMap(program);
 }

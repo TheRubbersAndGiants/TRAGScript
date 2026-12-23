@@ -22,6 +22,7 @@ const PUNCTUATORS: PunctuatorKind[] = (
     ",",
     "...",
     "..",
+    "..<",
     ".",
     ":",
     "?.",

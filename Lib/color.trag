@@ -1,0 +1,52 @@
+// RGB/hex color helpers for TRAGScript.
+// Import with: import { rgbToHex, hexToRgb, blendHex } from "trag/color"
+
+const HEX_DIGITS = "0123456789abcdef"
+
+function clampByte(value: dynamic): int {
+  const rounded = Math.round(Number(value))
+  if (rounded < 0) { return 0 }
+  if (rounded > 255) { return 255 }
+  return rounded
+}
+
+function hexByte(value: dynamic): String {
+  const byte = clampByte(value)
+  return HEX_DIGITS.charAt(Math.floor(byte / 16)) + HEX_DIGITS.charAt(byte % 16)
+}
+
+export function rgbToHex(r: float, g: float, b: float): String {
+  return "#" + hexByte(r) + hexByte(g) + hexByte(b)
+}
+
+export function hexToRgb(hex: String): dynamic {
+  var value = hex.trim()
+  if (value.startsWith("#")) {
+    value = value.slice(1)
+  }
+  if (value.length === 3) {
+    value = value.charAt(0) + value.charAt(0) + value.charAt(1) + value.charAt(1) + value.charAt(2) + value.charAt(2)
+  }
+  if (value.length !== 6) {
+    throw new Error("Invalid hex color: " + hex)
+  }
+  const r = parseInt(value.slice(0, 2), 16)
+  const g = parseInt(value.slice(2, 4), 16)
+  const b = parseInt(value.slice(4, 6), 16)
+  if (isNaN(r) || isNaN(g) || isNaN(b)) {
+    throw new Error("Invalid hex color: " + hex)
+  }
+  return { r: r, g: g, b: b }
+}
+
+export function blendHex(a: String, b: String, t: float): String {
+  var amount = t
+  if (amount < 0) { amount = 0 }
+  if (amount > 1) { amount = 1 }
+  const ca = hexToRgb(a)
+  const cb = hexToRgb(b)
+  const r = ca.r + (cb.r - ca.r) * amount
+  const g = ca.g + (cb.g - ca.g) * amount
+  const blue = ca.b + (cb.b - ca.b) * amount
+  return rgbToHex(r, g, blue)
+}

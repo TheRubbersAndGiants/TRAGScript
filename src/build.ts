@@ -362,7 +362,7 @@ export function buildProject(options: {
       if (isStyleExtension(filePath)) {
         code = compileStylesheet(sourceForFile, filePath);
       } else {
-        code = compile(stripFrontMatter(sourceForFile), { fileName: filePath }).code;
+        code = compile(stripFrontMatter(sourceForFile), { fileName: filePath, sourceMap: false }).code;
       }
     } catch (error) {
       failed.push(filePath);

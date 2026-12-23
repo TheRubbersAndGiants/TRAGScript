@@ -1,0 +1,31 @@
+// Thin wrappers over JavaScript regular expressions.
+// Import with: import { matches, findAll, replaceRegex, splitRegex } from "trag/regex"
+
+export function matches(text: String, pattern: String): bool {
+  const re = new RegExp(pattern)
+  return re.test(text)
+}
+
+export function findAll(text: String, pattern: String): String[] {
+  const re = new RegExp(pattern, "g")
+  const results: String[] = []
+  var m = re.exec(text)
+  while (m !== null) {
+    results.push(String(m[0]))
+    if (m.index === re.lastIndex) {
+      re.lastIndex += 1
+    }
+    m = re.exec(text)
+  }
+  return results
+}
+
+export function replaceRegex(text: String, pattern: String, replacement: String): String {
+  const re = new RegExp(pattern, "g")
+  return text.replace(re, replacement)
+}
+
+export function splitRegex(text: String, pattern: String): String[] {
+  const re = new RegExp(pattern)
+  return text.split(re)
+}

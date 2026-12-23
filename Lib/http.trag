@@ -1,0 +1,38 @@
+// HTTP client and server helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { getText, getJson, postJson, serve } from "trag/http"
+
+export async function getText(url: String): dynamic {
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error("HTTP " + String(response.status) + " for " + url)
+  }
+  return await response.text()
+}
+
+export async function getJson(url: String): dynamic {
+  const text = await getText(url)
+  return JSON.parse(text)
+}
+
+export async function postJson(url: String, body: dynamic): dynamic {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    throw new Error("HTTP " + String(response.status) + " for " + url)
+  }
+  const text = await response.text()
+  if (text.length === 0) { return null }
+  return JSON.parse(text)
+}
+
+// Starts a Node/Bun HTTP server. `handler` receives `(request, response)`.
+// Returns the server object (call `.close()` on it to stop listening).
+export function serve(port: int, handler: dynamic): dynamic {
+  const http = js("process.getBuiltinModule('node:' + 'http')")
+  const server = http.createServer(handler)
+  server.listen(port)
+  return server
+}

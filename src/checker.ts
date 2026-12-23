@@ -341,6 +341,32 @@ export const BROWSER_GLOBAL_NAMES = [
   "history",
   "requestAnimationFrame",
   "cancelAnimationFrame",
+  // v1.4.0 complete JS/browser globals
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "Symbol",
+  "BigInt",
+  "PointerEvent",
+  "TouchEvent",
+  "WheelEvent",
+  "FocusEvent",
+  "InputEvent",
+  "CustomEvent",
+  "ResizeObserver",
+  "IntersectionObserver",
+  "MutationObserver",
+  "AbortController",
+  "Blob",
+  "File",
+  "FileReader",
+  "FormData",
+  "Headers",
+  "Request",
+  "Response",
+  "structuredClone",
+  "queueMicrotask",
 ] as const;
 
 function browserEventFields(): Map<string, Type> {
@@ -373,6 +399,72 @@ function browserTypeForName(name: string): Type | undefined {
     }
     case "MouseEvent":
       return objectType(browserEventFields());
+    case "PointerEvent": {
+      const fields = browserEventFields();
+      fields.set("pointerId", INT);
+      fields.set("pointerType", STRING);
+      fields.set("pressure", DOUBLE);
+      return objectType(fields);
+    }
+    case "TouchEvent":
+    case "WheelEvent": {
+      const fields = browserEventFields();
+      if (name === "WheelEvent") {
+        fields.set("deltaX", DOUBLE);
+        fields.set("deltaY", DOUBLE);
+        fields.set("deltaZ", DOUBLE);
+      } else {
+        fields.set("touches", arrayType(DYNAMIC));
+        fields.set("changedTouches", arrayType(DYNAMIC));
+      }
+      return objectType(fields);
+    }
+    case "FocusEvent": {
+      const fields = browserEventFields();
+      fields.set("relatedTarget", DYNAMIC);
+      return objectType(fields);
+    }
+    case "InputEvent": {
+      const fields = browserEventFields();
+      fields.set("data", STRING);
+      fields.set("inputType", STRING);
+      return objectType(fields);
+    }
+    case "CustomEvent": {
+      const fields = browserEventFields();
+      fields.set("detail", DYNAMIC);
+      return objectType(fields);
+    }
+    case "ResizeObserver":
+    case "IntersectionObserver":
+    case "MutationObserver":
+      return objectType(
+        new Map<string, Type>([
+          ["observe", functionType([DYNAMIC, DYNAMIC], VOID, 1)],
+          ["unobserve", functionType([DYNAMIC], VOID)],
+          ["disconnect", functionType([], VOID)],
+        ]),
+      );
+    case "AbortController":
+      return objectType(
+        new Map<string, Type>([
+          ["signal", DYNAMIC],
+          ["abort", functionType([DYNAMIC], VOID, 0)],
+        ]),
+      );
+    case "Headers":
+    case "FormData":
+    case "URLSearchParams":
+    case "Blob":
+    case "File":
+    case "FileReader":
+    case "Request":
+    case "Response":
+    case "Symbol":
+    case "BigInt":
+    case "Date":
+    case "Promise":
+      return DYNAMIC;
     case "HTMLElement":
       return objectType(
         new Map<string, Type>([
@@ -406,9 +498,6 @@ function browserTypeForName(name: string): Type | undefined {
       return arrayType(DYNAMIC);
     case "RegExp":
     case "URL":
-    case "URLSearchParams":
-    case "Date":
-    case "Promise":
       return DYNAMIC;
     default:
       return undefined;
@@ -3002,6 +3091,14 @@ export class TypeChecker {
         }
         case "ObjectPattern": {
           for (const property of node.properties) {
+            if (property.key === "...") {
+              const restTarget =
+                property.target.kind === "RestPattern"
+                  ? property.target.target
+                  : property.target;
+              bind(restTarget, type.kind === "object" ? DYNAMIC : type.kind === "instance" ? DYNAMIC : DYNAMIC);
+              continue;
+            }
             let propertyType: Type;
             if (type.kind === "object") {
               const fieldType = type.fields.get(property.key);
@@ -4969,6 +5066,21 @@ export class TypeChecker {
             `Range bounds must have integer types ('byte', 'int', 'uint', 'long', 'ulong', or 'dynamic'), but got '${typeToString(startType)}' and '${typeToString(endType)}'`,
           );
           return this.recordExpression(expr, ERROR_TYPE);
+        }
+        if (expr.step) {
+          const stepType = this.checkValueExpression(expr.step, scope);
+          if (!intBoundOk(stepType)) {
+            this.addError(
+              expr.step.span.start,
+              `Range step must have an integer type ('byte', 'int', 'uint', 'long', 'ulong', or 'dynamic'), but got '${typeToString(stepType)}'`,
+            );
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
+          const stepLiteral = numericLiteralOf(expr.step);
+          if (stepLiteral && stepLiteral.value === 0) {
+            this.addError(expr.step.span.start, "Range step must not be zero");
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
         }
         let element: Type = INT;
         if (startType.kind === "primitive" && endType.kind === "primitive") {

@@ -1,0 +1,32 @@
+// Path helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { join, resolve, basename } from "trag/path"
+
+function nodePath(): dynamic {
+  return js("process.getBuiltinModule('node:' + 'path')")
+}
+
+export function join(...parts: String[]): String {
+  const joinFn = js("process.getBuiltinModule('node:' + 'path').join")
+  return String(joinFn.apply(null, parts))
+}
+
+export function dirname(path: String): String {
+  return String(nodePath().dirname(path))
+}
+
+export function basename(path: String): String {
+  return String(nodePath().basename(path))
+}
+
+export function extname(path: String): String {
+  return String(nodePath().extname(path))
+}
+
+export function resolve(...parts: String[]): String {
+  const resolveFn = js("process.getBuiltinModule('node:' + 'path').resolve")
+  return String(resolveFn.apply(null, parts))
+}
+
+export function normalize(path: String): String {
+  return String(nodePath().normalize(path))
+}

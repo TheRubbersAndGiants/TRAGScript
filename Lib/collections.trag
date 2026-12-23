@@ -1,0 +1,174 @@
+// Collection classes and helpers for TRAGScript.
+// Import with: import { Stack, Queue, Counter, chunk, zip, rangeList } from "trag/collections"
+
+export class Stack {
+  var items: dynamic[]
+
+  constructor() {
+    this.items = []
+  }
+
+  push(value: dynamic): void {
+    this.items.push(value)
+  }
+
+  pop(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items.pop()
+  }
+
+  peek(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items[this.items.length - 1]
+  }
+
+  size(): int {
+    return this.items.length
+  }
+
+  isEmpty(): bool {
+    return this.items.length === 0
+  }
+
+  clear(): void {
+    this.items = []
+  }
+
+  toArray(): dynamic[] {
+    return this.items.slice()
+  }
+}
+
+export class Queue {
+  var items: dynamic[]
+
+  constructor() {
+    this.items = []
+  }
+
+  enqueue(value: dynamic): void {
+    this.items.push(value)
+  }
+
+  dequeue(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items.shift()
+  }
+
+  peek(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items[0]
+  }
+
+  size(): int {
+    return this.items.length
+  }
+
+  isEmpty(): bool {
+    return this.items.length === 0
+  }
+
+  clear(): void {
+    this.items = []
+  }
+
+  toArray(): dynamic[] {
+    return this.items.slice()
+  }
+}
+
+export class Counter {
+  var counts: dynamic
+
+  constructor(items: dynamic = null) {
+    this.counts = {}
+    if (items !== null) {
+      for (const item of items) {
+        this.add(item)
+      }
+    }
+  }
+
+  add(value: dynamic, amount: int = 1): int {
+    const key = String(value)
+    if (!this.has(value)) {
+      this.counts[key] = 0
+    }
+    this.counts[key] += amount
+    return this.counts[key]
+  }
+
+  get(value: dynamic): int {
+    const key = String(value)
+    return this.counts[key] ?? 0
+  }
+
+  has(value: dynamic): bool {
+    return this.get(value) > 0
+  }
+
+  total(): int {
+    var sum = 0
+    const keys = Object.keys(this.counts)
+    for (const key of keys) {
+      sum += this.counts[key]
+    }
+    return sum
+  }
+
+  entries(): dynamic[] {
+    const result: dynamic[] = []
+    const keys = Object.keys(this.counts)
+    for (const key of keys) {
+      result.push([key, this.counts[key]])
+    }
+    return result
+  }
+
+  clear(): void {
+    this.counts = {}
+  }
+}
+
+export function chunk(items: dynamic[], size: int): dynamic[] {
+  if (size <= 0) {
+    throw new Error("chunk size must be positive")
+  }
+  const result: dynamic[] = []
+  var index = 0
+  while (index < items.length) {
+    result.push(items.slice(index, index + size))
+    index += size
+  }
+  return result
+}
+
+export function zip(a: dynamic[], b: dynamic[]): dynamic[] {
+  const result: dynamic[] = []
+  var limit = a.length
+  if (b.length < limit) { limit = b.length }
+  var i = 0
+  while (i < limit) {
+    result.push([a[i], b[i]])
+    i += 1
+  }
+  return result
+}
+
+export function rangeList(start: int, end: int, step: int = 1): int[] {
+  const result: int[] = []
+  if (step === 0) { return result }
+  var current = start
+  if (step > 0) {
+    while (current < end) {
+      result.push(current)
+      current += step
+    }
+  } else {
+    while (current > end) {
+      result.push(current)
+      current += step
+    }
+  }
+  return result
+}

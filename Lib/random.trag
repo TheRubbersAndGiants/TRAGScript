@@ -1,0 +1,44 @@
+// Random value helpers for TRAGScript.
+// Import with: import { randInt, randFloat, choice, sample, uuid, coinFlip } from "trag/random"
+
+export function randInt(min: int, max: int): int {
+  var low = min
+  var high = max
+  if (high < low) {
+    low = max
+    high = min
+  }
+  return Math.floor(Math.random() * (high - low + 1)) + low
+}
+
+export function randFloat(min: float, max: float): double {
+  return Math.random() * (max - min) + min
+}
+
+export function choice(items: dynamic[]): dynamic {
+  if (items.length === 0) { return null }
+  return items[Math.floor(Math.random() * items.length)]
+}
+
+export function sample(items: dynamic[], count: int): dynamic[] {
+  const copy = items.slice()
+  var i = copy.length - 1
+  while (i > 0) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = copy[i]
+    copy[i] = copy[j]
+    copy[j] = tmp
+    i -= 1
+  }
+  if (count <= 0) { return [] }
+  if (count >= copy.length) { return copy }
+  return copy.slice(0, count)
+}
+
+export function uuid(): String {
+  return String(js("globalThis.crypto.randomUUID()"))
+}
+
+export function coinFlip(): bool {
+  return Math.random() < 0.5
+}

@@ -220,7 +220,7 @@ describe("v1.0.0 match wildcards and constructor edge case", () => {
 });
 
 describe("v1.0.0 CLI version", () => {
-  it("reports version 1.3.0", () => {
+  it("reports version 1.4.0", () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const code = main(["--version"], {
@@ -230,6 +230,6 @@ describe("v1.0.0 CLI version", () => {
     } as any);
     expect(code).toBe(0);
     expect(stderr.join("")).toBe("");
-    expect(stdout.join("")).toContain("1.3.0");
+    expect(stdout.join("")).toContain("1.4.0");
   });
 });

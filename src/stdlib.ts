@@ -8,6 +8,19 @@ import mathSource from "../Lib/math.trag" with { type: "text" };
 import pythonSource from "../Lib/python.trag" with { type: "text" };
 import rubySource from "../Lib/ruby.trag" with { type: "text" };
 import luaSource from "../Lib/lua.trag" with { type: "text" };
+import fsSource from "../Lib/fs.trag" with { type: "text" };
+import osSource from "../Lib/os.trag" with { type: "text" };
+import pathSource from "../Lib/path.trag" with { type: "text" };
+import httpSource from "../Lib/http.trag" with { type: "text" };
+import tuiSource from "../Lib/tui.trag" with { type: "text" };
+import jsonSource from "../Lib/json.trag" with { type: "text" };
+import timeSource from "../Lib/time.trag" with { type: "text" };
+import randomSource from "../Lib/random.trag" with { type: "text" };
+import regexSource from "../Lib/regex.trag" with { type: "text" };
+import csvSource from "../Lib/csv.trag" with { type: "text" };
+import colorSource from "../Lib/color.trag" with { type: "text" };
+import collectionsSource from "../Lib/collections.trag" with { type: "text" };
+import guiSource from "../Lib/gui.trag" with { type: "text" };
 
 /** Keys are `Lib`-relative module paths without `.trag`/`.tragscript`. */
 export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
@@ -15,6 +28,19 @@ export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
   ["python", pythonSource],
   ["ruby", rubySource],
   ["lua", luaSource],
+  ["fs", fsSource],
+  ["os", osSource],
+  ["path", pathSource],
+  ["http", httpSource],
+  ["tui", tuiSource],
+  ["json", jsonSource],
+  ["time", timeSource],
+  ["random", randomSource],
+  ["regex", regexSource],
+  ["csv", csvSource],
+  ["color", colorSource],
+  ["collections", collectionsSource],
+  ["gui", guiSource],
 ]);
 
 export const EMBEDDED_LIBRARY_NAMES: readonly string[] = [...EMBEDDED_LIBRARY_SOURCES.keys()];

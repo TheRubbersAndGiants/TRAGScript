@@ -1,0 +1,23 @@
+// JSON helpers for TRAGScript.
+// Import with: import { parseJson, toJson, prettyJson, isValidJson } from "trag/json"
+
+export function parseJson(text: String): dynamic {
+  return JSON.parse(text)
+}
+
+export function toJson(value: dynamic): String {
+  return JSON.stringify(value)
+}
+
+export function prettyJson(value: dynamic): String {
+  return JSON.stringify(value, null, 2)
+}
+
+export function isValidJson(text: String): bool {
+  try {
+    JSON.parse(text)
+    return true
+  } catch (error) {
+    return false
+  }
+}

@@ -23,15 +23,23 @@ import {
   stripFrontMatter,
 } from "./build.ts";
 import { compile, type CompileResult } from "./compiler.ts";
-import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
-import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
+import { CompileError, attachSourceLine, formatDiagnostic, mapRuntimeStack } from "./diagnostics.ts";
+import {
+  compileModuleGraph,
+  hasModuleExtension,
+  stripModuleExtension,
+  type ModuleGraphEntry,
+} from "./modules.ts";
+import { relative as relativePath, dirname as pathDirname } from "node:path";
+import { rewriteModuleSpecifier } from "./codegen.ts";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
        tragc run <file.trag|file.tragscript>
+       tragc exe <file.trag|file.tragscript> [-o <outfile>]
        tragc repl
        tragc fmt <file|dir> [--semicolons|--no-semicolons]
 
@@ -58,6 +66,10 @@ Serve options:
 Run options:
   <file>               Compile to a temporary .mjs module and run it
   --sourcemap          Emit a source map next to the temporary module
+
+Exe options:
+  <file>               Compile the script and its imports into a standalone executable
+  -o, --output <file>  Output executable path (default: input without .trag)
 
 REPL options:
   :type <expr>         Show inferred type
@@ -103,11 +115,15 @@ function compileFileSource(
   input: string,
   source: string,
   stderr: (text: string) => void,
-  options: { sourceMap?: boolean; allowSha1Prompt?: boolean } = {},
+  options: { sourceMap?: boolean; inlineSourceMap?: boolean; allowSha1Prompt?: boolean } = {},
 ): { result?: CompileResult; ok: boolean; source?: string } {
   let cleaned = stripFrontMatter(source);
   try {
-    let result = compile(cleaned, { fileName: input, sourceMap: options.sourceMap });
+    let result = compile(cleaned, {
+      fileName: input,
+      sourceMap: Boolean(options.sourceMap),
+      inlineSourceMap: options.inlineSourceMap === true,
+    });
     writeWarnings(input, result.warnings, stderr);
     const hasSha1 = (result.warnings as any[]).some((w) => w.code === "INSECURE_CRYPTO" && String(w.message).includes("SHA-1"));
     if (hasSha1 && options.allowSha1Prompt && process.stdin.isTTY && process.stdout.isTTY) {
@@ -118,7 +134,11 @@ function compileFileSource(
         if (updated !== cleaned) {
           writeFileSync(input, updated, "utf8");
           cleaned = updated;
-          result = compile(cleaned, { fileName: input, sourceMap: options.sourceMap });
+          result = compile(cleaned, {
+            fileName: input,
+            sourceMap: Boolean(options.sourceMap),
+            inlineSourceMap: options.inlineSourceMap === true,
+          });
           stderr(`Updated ${input} to use sha256.\n`);
         }
       }
@@ -474,6 +494,70 @@ function serveDirectory(
   return 0;
 }
 
+function materializeModuleGraph(
+  modules: ModuleGraphEntry[],
+  entryId: string | undefined,
+  tempDir: string,
+  entryName: string,
+): {
+  entryFile: string;
+  entryId: string;
+  modules: Array<{
+    generatedFile: string;
+    fileName: string;
+    source: string;
+    sourceMap?: string;
+  }>;
+} {
+  const entryFile = join(tempDir, entryName);
+  const virtualPaths = new Map<string, string>();
+  let dependencyIndex = 0;
+  const effectiveEntryId = entryId ?? modules[0]?.id ?? "";
+  for (const mod of modules) {
+    if (mod.id === effectiveEntryId) {
+      virtualPaths.set(mod.id, entryFile);
+    } else {
+      virtualPaths.set(
+        mod.id,
+        join(tempDir, "modules", `m${dependencyIndex++}.mjs`),
+      );
+    }
+  }
+  if (effectiveEntryId && !virtualPaths.has(effectiveEntryId)) {
+    virtualPaths.set(effectiveEntryId, entryFile);
+  }
+  for (const mod of modules) {
+    const thisPath = virtualPaths.get(mod.id) ?? entryFile;
+    const thisDir = pathDirname(thisPath);
+    let code = mod.code;
+    for (const imp of mod.imports) {
+      if (!imp.targetId) continue;
+      const targetPath = virtualPaths.get(imp.targetId);
+      if (!targetPath) continue;
+      const fromSpec =
+        imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
+          ? rewriteModuleSpecifier(imp.specifier)
+          : imp.specifier;
+      let rel = relativePath(thisDir, targetPath).split(sep).join("/");
+      if (!rel.startsWith(".")) rel = `./${rel}`;
+      const needle = `from ${JSON.stringify(fromSpec)};`;
+      code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
+    }
+    mkdirSync(pathDirname(thisPath), { recursive: true });
+    writeFileSync(thisPath, code, "utf8");
+  }
+  return {
+    entryFile,
+    entryId: effectiveEntryId,
+    modules: modules.map((mod) => ({
+      generatedFile: virtualPaths.get(mod.id) ?? entryFile,
+      fileName: mod.fileName,
+      source: mod.source,
+      sourceMap: mod.sourceMap,
+    })),
+  };
+}
+
 function runScriptCommand(
   argv: string[],
   stdout: (text: string) => void,
@@ -516,9 +600,27 @@ function runScriptCommand(
     return 1;
   }
 
-  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap: false });
+  const compiled = compileFileSource(input, source, stderr, {
+    allowSha1Prompt: true,
+    sourceMap: true,
+    inlineSourceMap: true,
+  });
   if (!compiled.ok || !compiled.result) return 1;
   const result = compiled.result;
+  const cleanedSource = compiled.source ?? source;
+  const graphModules: ModuleGraphEntry[] =
+    result.modules && result.modules.length > 0
+      ? result.modules
+      : [
+          {
+            id: result.entryId ?? resolve(cwd, input),
+            fileName: input,
+            source: cleanedSource,
+            code: result.code,
+            imports: [],
+            ...(result.sourceMap ? { sourceMap: result.sourceMap } : {}),
+          },
+        ];
 
   const safetyWarnings = result.warnings.filter(
     (warning) =>
@@ -538,9 +640,24 @@ function runScriptCommand(
   let tempFile = "";
   try {
     tempDir = mkdtempSync(join(tmpdir(), "tragc-run-"));
-    tempFile = join(tempDir, "script.mjs");
-    writeFileSync(tempFile, result.code, "utf8");
+    const materialized = materializeModuleGraph(
+      graphModules,
+      result.entryId,
+      tempDir,
+      "script.mjs",
+    );
+    tempFile = materialized.entryFile;
     const inheritStdio = !hasCustomIo && isTty;
+    const mapError = (text: string): string =>
+      text
+        ? mapRuntimeStack(text, {
+            fileName: input,
+            source: cleanedSource,
+            sourceMap: result.sourceMap,
+            generatedFile: tempFile,
+            modules: materialized.modules,
+          })
+        : text;
     const bunGlobal = (globalThis as { Bun?: { spawnSync: Function } }).Bun;
     if (!inheritStdio && bunGlobal) {
       const proc = bunGlobal.spawnSync([process.execPath, tempFile], {
@@ -549,19 +666,21 @@ function runScriptCommand(
         stderr: "pipe",
       });
       const outText = new TextDecoder().decode(proc.stdout);
-      const errText = new TextDecoder().decode(proc.stderr);
+      const errText = mapError(new TextDecoder().decode(proc.stderr));
       if (outText) stdout(outText);
       if (errText) stderr(errText);
       return proc.exitCode ?? 1;
     }
     const child = spawnSync(process.execPath, [tempFile], {
       cwd,
-      stdio: inheritStdio ? "inherit" : ["ignore", "pipe", "pipe"],
+      stdio: inheritStdio ? ["inherit", "inherit", "pipe"] : ["ignore", "pipe", "pipe"],
       encoding: "utf8",
     });
     if (!inheritStdio) {
       if (child.stdout) stdout(String(child.stdout));
-      if (child.stderr) stderr(String(child.stderr));
+      if (child.stderr) stderr(mapError(String(child.stderr)));
+    } else if (child.stderr) {
+      stderr(mapError(String(child.stderr)));
     }
     if (child.error) {
       stderr(
@@ -597,6 +716,165 @@ function readLineFromStdin(): string {
     bytes.push(byte);
   }
   return Buffer.from(bytes).toString("utf8");
+}
+
+function runExeCommand(
+  argv: string[],
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+  cwd: string,
+): number {
+  let input: string | undefined;
+  let output: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    switch (arg) {
+      case "-h":
+      case "--help":
+        stdout(USAGE);
+        return 0;
+      case "-o":
+      case "--output": {
+        const next = argv[++i];
+        if (!next) {
+          stderr(`tragc: option '${arg}' requires a file path\n`);
+          return 1;
+        }
+        output = next;
+        break;
+      }
+      default:
+        if (arg.startsWith("--output=")) {
+          output = arg.slice("--output=".length);
+          break;
+        }
+        if (arg.startsWith("-")) {
+          stderr(`tragc: unknown option '${arg}'\n${USAGE}`);
+          return 1;
+        }
+        if (input !== undefined) {
+          stderr(`tragc: multiple input files are not supported\n${USAGE}`);
+          return 1;
+        }
+        input = arg;
+        break;
+    }
+  }
+  if (!input) {
+    stderr(`tragc: missing input file\n${USAGE}`);
+    return 1;
+  }
+
+  const entryPath = resolve(cwd, input);
+  let source: string;
+  try {
+    source = readFileSync(entryPath, "utf8");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    stderr(`tragc: cannot read '${input}': ${message}\n`);
+    return 1;
+  }
+
+  const bunCheck = spawnSync("bun", ["--version"], { encoding: "utf8" });
+  if (bunCheck.error || bunCheck.status !== 0) {
+    stderr(
+      "tragc: `tragc exe` requires the Bun runtime, which could not be found on PATH.\n" +
+        "Install Bun from https://bun.sh and try again.\n",
+    );
+    return 1;
+  }
+
+  let compiled;
+  try {
+    compiled = compileModuleGraph(stripFrontMatter(source), entryPath, {
+      sourceMap: false,
+    });
+  } catch (error) {
+    if (error instanceof CompileError) {
+      stderr(`${error.diagnostics.map(formatDiagnostic).join("\n")}\n`);
+      return 1;
+    }
+    stderr(
+      `tragc: cannot compile '${input}': ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  }
+
+  const graph = compiled.modules ?? [];
+  const entryId = compiled.entryId;
+  const outputPath = resolve(
+    cwd,
+    output ?? stripModuleExtension(input) ?? input,
+  );
+
+  let tempDir = "";
+  try {
+    tempDir = mkdtempSync(join(tmpdir(), "tragc-exe-"));
+    const entryVirtual = join(tempDir, "entry.mjs");
+    const virtualPaths = new Map<string, string>();
+    let dependencyIndex = 0;
+    for (const mod of graph) {
+      if (mod.id === entryId) {
+        virtualPaths.set(mod.id, entryVirtual);
+      } else {
+        virtualPaths.set(mod.id, join(tempDir, "modules", `m${dependencyIndex++}.js`));
+      }
+    }
+    if (!entryId || !virtualPaths.has(entryId)) {
+      virtualPaths.set(entryId ?? "", entryVirtual);
+    }
+    for (const mod of graph) {
+      const thisPath = virtualPaths.get(mod.id) ?? entryVirtual;
+      let code = mod.code;
+      const thisDir = pathDirname(thisPath);
+      for (const imp of mod.imports) {
+        if (!imp.targetId) continue;
+        const targetPath = virtualPaths.get(imp.targetId);
+        if (!targetPath) continue;
+        const fromSpec =
+          imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
+            ? rewriteModuleSpecifier(imp.specifier)
+            : imp.specifier;
+        let rel = relativePath(thisDir, targetPath).split(sep).join("/");
+        if (!rel.startsWith(".")) rel = `./${rel}`;
+        const needle = `from ${JSON.stringify(fromSpec)};`;
+        code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
+      }
+      mkdirSync(pathDirname(thisPath), { recursive: true });
+      writeFileSync(thisPath, code, "utf8");
+    }
+
+    mkdirSync(pathDirname(outputPath), { recursive: true });
+    const build = spawnSync(
+      "bun",
+      ["build", entryVirtual, "--compile", "--outfile", outputPath],
+      { cwd: tempDir, encoding: "utf8" },
+    );
+    if (build.error || build.status !== 0) {
+      const details = [build.stderr, build.stdout]
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+      stderr(
+        `tragc: failed to build executable '${outputPath}'${details ? `:\n${details}` : "\n"}\n`,
+      );
+      return 1;
+    }
+    return 0;
+  } catch (error) {
+    stderr(
+      `tragc: failed to build executable: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  } finally {
+    if (tempDir !== "") {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  }
 }
 
 function runFmtCommand(argv: string[], stdout: (t:string)=>void, stderr:(t:string)=>void, cwd:string): number {
@@ -703,6 +981,9 @@ export function main(argv: string[], io: CliIo = {}): number {
   if (argv[0] === "run") {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
     return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
+  }
+  if (argv[0] === "exe") {
+    return runExeCommand(argv.slice(1), stdout, stderr, cwd);
   }
   if (argv[0] === "repl") {
     return runReplCommand(stdout, stderr, cwd);

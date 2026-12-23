@@ -167807,9 +167807,7 @@ function findClosestMatch(name, candidates) {
     } else {
       distance = levenshtein(name, candidate);
     }
-    const maxLen = Math.max(name.length, candidate.length);
-    const threshold = maxLen <= 5 ? 2 : Math.max(2, Math.floor(maxLen / 3));
-    if (distance <= threshold && distance < bestDistance) {
+    if (distance <= 3 && distance < bestDistance) {
       best = candidate;
       bestDistance = distance;
       if (bestDistance === 0)
@@ -167820,7 +167818,7 @@ function findClosestMatch(name, candidates) {
 }
 function suggestionSuffix(name, candidates) {
   const suggestion = findClosestMatch(name, candidates);
-  return suggestion === undefined ? "" : `; did you mean '${suggestion}'?`;
+  return suggestion === undefined ? "" : `; did you mean '${suggestion}'? (Did you mean '${suggestion}'?)`;
 }
 function formatDiagnostic(diagnostic) {
   const header = `${diagnostic.file}:${diagnostic.line}:${diagnostic.column}: error: ${diagnostic.message}`;
@@ -167851,6 +167849,176 @@ class CompileError extends Error {
     this.name = "CompileError";
     this.diagnostics = list;
   }
+}
+var VLQ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function decodeVlq(segment, cursor) {
+  let result = 0;
+  let shift = 0;
+  while (cursor.index < segment.length) {
+    const ch = segment[cursor.index++];
+    const value = ch === undefined ? -1 : VLQ_CHARS.indexOf(ch);
+    if (value < 0)
+      break;
+    const continuation = (value & 32) !== 0;
+    result += (value & 31) << shift;
+    if (!continuation)
+      break;
+    shift += 5;
+  }
+  const negative = (result & 1) === 1;
+  const magnitude = result >> 1;
+  return negative ? -magnitude : magnitude;
+}
+function decodeSourceMap(sourceMap) {
+  let parsed;
+  if (typeof sourceMap === "string") {
+    try {
+      parsed = JSON.parse(sourceMap);
+    } catch {
+      return;
+    }
+  } else {
+    parsed = sourceMap;
+  }
+  if (!parsed || typeof parsed.mappings !== "string")
+    return;
+  const lines = parsed.mappings.split(";");
+  const decodedLines = [];
+  let sourceIndex = 0;
+  let originalLine = 0;
+  let originalColumn = 0;
+  for (const line of lines) {
+    let generatedColumn = 0;
+    const segments = [];
+    if (line.length > 0) {
+      for (const rawSegment of line.split(",")) {
+        if (rawSegment.length === 0)
+          continue;
+        const cursor = { index: 0 };
+        const genDelta = decodeVlq(rawSegment, cursor);
+        generatedColumn += genDelta;
+        if (cursor.index >= rawSegment.length) {
+          segments.push({ generatedColumn, sourceIndex, originalLine, originalColumn });
+          continue;
+        }
+        const sourceDelta = decodeVlq(rawSegment, cursor);
+        const lineDelta = decodeVlq(rawSegment, cursor);
+        const columnDelta = decodeVlq(rawSegment, cursor);
+        sourceIndex += sourceDelta;
+        originalLine += lineDelta;
+        originalColumn += columnDelta;
+        segments.push({ generatedColumn, sourceIndex, originalLine, originalColumn });
+      }
+    }
+    decodedLines.push(segments);
+  }
+  return {
+    file: typeof parsed.file === "string" ? parsed.file : undefined,
+    sources: Array.isArray(parsed.sources) ? parsed.sources.map(String) : [],
+    mappings: decodedLines
+  };
+}
+function mapGeneratedPosition(sourceMap, generatedLine, generatedColumn) {
+  const decoded = decodeSourceMap(sourceMap);
+  if (!decoded)
+    return;
+  const segments = decoded.mappings[Math.max(0, generatedLine - 1)];
+  if (!segments || segments.length === 0)
+    return;
+  const targetColumn = Math.max(0, generatedColumn - 1);
+  let chosen = segments[0];
+  for (const segment of segments) {
+    if (segment.generatedColumn <= targetColumn)
+      chosen = segment;
+    else
+      break;
+  }
+  return {
+    source: decoded.sources[chosen.sourceIndex],
+    line: chosen.originalLine + 1,
+    column: chosen.originalColumn + 1,
+    generatedLine,
+    generatedColumn
+  };
+}
+function normalizeStackPath(path) {
+  let normalized = path;
+  if (normalized.startsWith("file://")) {
+    try {
+      normalized = decodeURIComponent(normalized.slice("file://".length));
+    } catch {
+      normalized = normalized.slice("file://".length);
+    }
+  }
+  return normalized;
+}
+function isGeneratedFramePath(framePath, generatedFile) {
+  const normalized = normalizeStackPath(framePath);
+  if (generatedFile) {
+    const expected = normalizeStackPath(generatedFile);
+    if (normalized === expected)
+      return true;
+    if (normalized.endsWith(expected) || expected.endsWith(normalized))
+      return true;
+    const frameBase = normalized.split("/").pop() ?? normalized;
+    const expectedBase = expected.split("/").pop() ?? expected;
+    if (frameBase === expectedBase)
+      return true;
+    return false;
+  }
+  return normalized.endsWith(".mjs") || normalized.endsWith(".js");
+}
+function mapRuntimeStack(stack, options) {
+  const candidates = [
+    ...options.modules ?? [],
+    ...options.sourceMap ? [
+      {
+        fileName: options.fileName,
+        source: options.source,
+        sourceMap: options.sourceMap,
+        generatedFile: options.generatedFile ?? ""
+      }
+    ] : []
+  ];
+  if (candidates.length === 0)
+    return stack;
+  let firstMapped;
+  const framePattern = /((?:file:\/\/)?[^\s()]+):(\d+):(\d+)/g;
+  const mappedStack = stack.split(`
+`).map((line) => {
+    return line.replace(framePattern, (match, framePath, lineText, columnText) => {
+      const generatedLine = Number(lineText);
+      const generatedColumn = Number(columnText);
+      for (const moduleInfo of candidates) {
+        if (!moduleInfo.sourceMap)
+          continue;
+        if (!isGeneratedFramePath(framePath, moduleInfo.generatedFile))
+          continue;
+        const mapped = mapGeneratedPosition(moduleInfo.sourceMap, generatedLine, generatedColumn);
+        if (!mapped)
+          continue;
+        if (!firstMapped)
+          firstMapped = { frame: mapped, module: moduleInfo };
+        return `${moduleInfo.fileName}:${mapped.line}:${mapped.column}`;
+      }
+      return match;
+    });
+  }).join(`
+`);
+  if (!firstMapped)
+    return mappedStack;
+  const { frame, module: mappedModule } = firstMapped;
+  const sourceLines = mappedModule.source.split(/\r\n|\n|\r/);
+  const sourceLine = sourceLines[frame.line - 1];
+  if (sourceLine === undefined)
+    return mappedStack;
+  const caretOffset = Math.max(0, frame.column - 1);
+  const caretPrefix = sourceLine.slice(0, caretOffset).replace(/[^\t]/g, " ");
+  return `${mappedStack}
+
+${mappedModule.fileName}:${frame.line}:${frame.column}: runtime error
+${sourceLine}
+${caretPrefix}^`;
 }
 
 // src/types.ts
@@ -168232,7 +168400,32 @@ var BROWSER_GLOBAL_NAMES = [
   "decodeURI",
   "history",
   "requestAnimationFrame",
-  "cancelAnimationFrame"
+  "cancelAnimationFrame",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "Symbol",
+  "BigInt",
+  "PointerEvent",
+  "TouchEvent",
+  "WheelEvent",
+  "FocusEvent",
+  "InputEvent",
+  "CustomEvent",
+  "ResizeObserver",
+  "IntersectionObserver",
+  "MutationObserver",
+  "AbortController",
+  "Blob",
+  "File",
+  "FileReader",
+  "FormData",
+  "Headers",
+  "Request",
+  "Response",
+  "structuredClone",
+  "queueMicrotask"
 ];
 function browserEventFields() {
   return new Map([
@@ -168263,6 +168456,68 @@ function browserTypeForName(name) {
     }
     case "MouseEvent":
       return objectType(browserEventFields());
+    case "PointerEvent": {
+      const fields = browserEventFields();
+      fields.set("pointerId", INT);
+      fields.set("pointerType", STRING);
+      fields.set("pressure", DOUBLE);
+      return objectType(fields);
+    }
+    case "TouchEvent":
+    case "WheelEvent": {
+      const fields = browserEventFields();
+      if (name === "WheelEvent") {
+        fields.set("deltaX", DOUBLE);
+        fields.set("deltaY", DOUBLE);
+        fields.set("deltaZ", DOUBLE);
+      } else {
+        fields.set("touches", arrayType(DYNAMIC));
+        fields.set("changedTouches", arrayType(DYNAMIC));
+      }
+      return objectType(fields);
+    }
+    case "FocusEvent": {
+      const fields = browserEventFields();
+      fields.set("relatedTarget", DYNAMIC);
+      return objectType(fields);
+    }
+    case "InputEvent": {
+      const fields = browserEventFields();
+      fields.set("data", STRING);
+      fields.set("inputType", STRING);
+      return objectType(fields);
+    }
+    case "CustomEvent": {
+      const fields = browserEventFields();
+      fields.set("detail", DYNAMIC);
+      return objectType(fields);
+    }
+    case "ResizeObserver":
+    case "IntersectionObserver":
+    case "MutationObserver":
+      return objectType(new Map([
+        ["observe", functionType([DYNAMIC, DYNAMIC], VOID, 1)],
+        ["unobserve", functionType([DYNAMIC], VOID)],
+        ["disconnect", functionType([], VOID)]
+      ]));
+    case "AbortController":
+      return objectType(new Map([
+        ["signal", DYNAMIC],
+        ["abort", functionType([DYNAMIC], VOID, 0)]
+      ]));
+    case "Headers":
+    case "FormData":
+    case "URLSearchParams":
+    case "Blob":
+    case "File":
+    case "FileReader":
+    case "Request":
+    case "Response":
+    case "Symbol":
+    case "BigInt":
+    case "Date":
+    case "Promise":
+      return DYNAMIC;
     case "HTMLElement":
       return objectType(new Map([
         ["innerHTML", STRING],
@@ -168294,9 +168549,6 @@ function browserTypeForName(name) {
       return arrayType(DYNAMIC);
     case "RegExp":
     case "URL":
-    case "URLSearchParams":
-    case "Date":
-    case "Promise":
       return DYNAMIC;
     default:
       return;
@@ -170341,6 +170593,11 @@ class TypeChecker {
         }
         case "ObjectPattern": {
           for (const property of node.properties) {
+            if (property.key === "...") {
+              const restTarget = property.target.kind === "RestPattern" ? property.target.target : property.target;
+              bind(restTarget, type.kind === "object" ? DYNAMIC : type.kind === "instance" ? DYNAMIC : DYNAMIC);
+              continue;
+            }
             let propertyType;
             if (type.kind === "object") {
               const fieldType = type.fields.get(property.key);
@@ -171566,6 +171823,18 @@ class TypeChecker {
         if (!intBoundOk(startType) || !intBoundOk(endType)) {
           this.addError(expr.span.start, `Range bounds must have integer types ('byte', 'int', 'uint', 'long', 'ulong', or 'dynamic'), but got '${typeToString(startType)}' and '${typeToString(endType)}'`);
           return this.recordExpression(expr, ERROR_TYPE);
+        }
+        if (expr.step) {
+          const stepType = this.checkValueExpression(expr.step, scope);
+          if (!intBoundOk(stepType)) {
+            this.addError(expr.step.span.start, `Range step must have an integer type ('byte', 'int', 'uint', 'long', 'ulong', or 'dynamic'), but got '${typeToString(stepType)}'`);
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
+          const stepLiteral = numericLiteralOf(expr.step);
+          if (stepLiteral && stepLiteral.value === 0) {
+            this.addError(expr.step.span.start, "Range step must not be zero");
+            return this.recordExpression(expr, ERROR_TYPE);
+          }
         }
         let element = INT;
         if (startType.kind === "primitive" && endType.kind === "primitive") {
@@ -174617,14 +174886,17 @@ function helperText(key, name) {
       "}"
     ],
     range: [
-      `function ${name}(start, end, inclusive) {`,
+      `function ${name}(start, end, inclusive, step) {`,
       "  const result = [];",
-      "  if (start <= end) {",
-      "    for (let i = start; inclusive ? i <= end : i < end; i++) {",
+      "  const explicit = step === undefined || step === null ? null : Number(step);",
+      "  if (explicit === 0) return result;",
+      "  const stride = explicit === null ? (start <= end ? 1 : -1) : explicit;",
+      "  if (stride > 0) {",
+      "    for (let i = start; inclusive ? i <= end : i < end; i += stride) {",
       "      result.push(i);",
       "    }",
-      "  } else {",
-      "    for (let i = start; inclusive ? i >= end : i > end; i--) {",
+      "  } else if (stride < 0) {",
+      "    for (let i = start; inclusive ? i >= end : i > end; i += stride) {",
       "      result.push(i);",
       "    }",
       "  }",
@@ -174987,6 +175259,58 @@ function escapeTemplateText(text) {
   }
   return out;
 }
+var SOURCE_MAP_MARKER_RE = /\u0001M(\d+):(\d+)\u0001/g;
+var BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function encodeVlq(value) {
+  let vlq = value < 0 ? -value << 1 | 1 : value << 1;
+  let encoded = "";
+  do {
+    let digit = vlq & 31;
+    vlq >>>= 5;
+    if (vlq > 0)
+      digit |= 32;
+    encoded += BASE64_CHARS[digit];
+  } while (vlq > 0);
+  return encoded;
+}
+function utf8Bytes(text) {
+  const bytes = [];
+  for (let i = 0;i < text.length; i++) {
+    let code = text.charCodeAt(i);
+    if (code >= 55296 && code <= 56319 && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 56320 && next <= 57343) {
+        code = 65536 + (code - 55296 << 10) + (next - 56320);
+        i++;
+      }
+    }
+    if (code < 128)
+      bytes.push(code);
+    else if (code < 2048) {
+      bytes.push(192 | code >> 6, 128 | code & 63);
+    } else if (code < 65536) {
+      bytes.push(224 | code >> 12, 128 | code >> 6 & 63, 128 | code & 63);
+    } else {
+      bytes.push(240 | code >> 18, 128 | code >> 12 & 63, 128 | code >> 6 & 63, 128 | code & 63);
+    }
+  }
+  return bytes;
+}
+function base64Utf8(text) {
+  const bytes = utf8Bytes(text);
+  let out = "";
+  for (let i = 0;i < bytes.length; i += 3) {
+    const a = bytes[i] ?? 0;
+    const b = bytes[i + 1] ?? 0;
+    const c = bytes[i + 2] ?? 0;
+    const triple = a << 16 | b << 8 | c;
+    out += BASE64_CHARS[triple >> 18 & 63];
+    out += BASE64_CHARS[triple >> 12 & 63];
+    out += i + 1 < bytes.length ? BASE64_CHARS[triple >> 6 & 63] : "=";
+    out += i + 2 < bytes.length ? BASE64_CHARS[triple & 63] : "=";
+  }
+  return out;
+}
 
 class CodeGenerator {
   info;
@@ -174996,19 +175320,95 @@ class CodeGenerator {
   loopTempCounter = 0;
   helperNames = new Map;
   usedHelpers = new Set;
+  options;
   constructor(info, options = {}) {
     this.info = info;
     this.indentUnit = options.indent ?? "  ";
     this.fileName = options.fileName ?? "<input>";
+    this.options = options;
   }
+  lastGenerated = { code: "" };
   generate(program) {
+    return this.generateWithMap(program).code;
+  }
+  generateWithMap(program) {
     this.collectUsedNames(program);
     const lines = this.emitStatementLines(program.body, 0);
     const helpers = HELPER_ORDER.filter((key) => this.usedHelpers.has(key)).map((key) => helperText(key, this.helperNames.get(key)));
     const all = [...helpers, ...lines];
-    return all.length > 0 ? `${all.join(`
+    const raw = all.length > 0 ? `${all.join(`
 `)}
 ` : "";
+    const rawLines = raw.split(`
+`);
+    const cleanedLines = [];
+    const lineSegments = [];
+    for (const rawLine of rawLines) {
+      let output = "";
+      let lastIndex = 0;
+      const segments = [];
+      SOURCE_MAP_MARKER_RE.lastIndex = 0;
+      let match;
+      while ((match = SOURCE_MAP_MARKER_RE.exec(rawLine)) !== null) {
+        output += rawLine.slice(lastIndex, match.index);
+        const sourceLine = Math.max(0, Number(match[1]) - 1);
+        const sourceColumn = Math.max(0, Number(match[2]) - 1);
+        const generatedColumn = output.length;
+        const previous = segments[segments.length - 1];
+        if (!previous || previous.generatedColumn !== generatedColumn || previous.sourceLine !== sourceLine || previous.sourceColumn !== sourceColumn) {
+          segments.push({ generatedColumn, sourceLine, sourceColumn });
+        }
+        lastIndex = match.index + match[0].length;
+      }
+      output += rawLine.slice(lastIndex);
+      segments.sort((a, b) => a.generatedColumn - b.generatedColumn);
+      cleanedLines.push(output);
+      lineSegments.push(segments);
+    }
+    let code = cleanedLines.join(`
+`);
+    if (code.length > 0 && !code.endsWith(`
+`))
+      code += `
+`;
+    if (!this.options.sourceMap) {
+      this.lastGenerated = { code };
+      return this.lastGenerated;
+    }
+    const mappingLines = [];
+    let previousSource = 0;
+    let previousOriginalLine = 0;
+    let previousOriginalColumn = 0;
+    for (const segments of lineSegments) {
+      let previousGeneratedColumn = 0;
+      const encodedSegments = [];
+      for (const segment of segments) {
+        encodedSegments.push(encodeVlq(segment.generatedColumn - previousGeneratedColumn) + encodeVlq(-previousSource) + encodeVlq(segment.sourceLine - previousOriginalLine) + encodeVlq(segment.sourceColumn - previousOriginalColumn));
+        previousGeneratedColumn = segment.generatedColumn;
+        previousSource = 0;
+        previousOriginalLine = segment.sourceLine;
+        previousOriginalColumn = segment.sourceColumn;
+      }
+      mappingLines.push(encodedSegments.join(","));
+    }
+    const mapObject = {
+      version: 3,
+      file: this.fileName.replace(/\.tragscript$|\.trag$/, ".js"),
+      sources: [this.fileName],
+      names: [],
+      mappings: mappingLines.join(";")
+    };
+    if (this.options.sourceContent !== undefined) {
+      mapObject.sourcesContent = [this.options.sourceContent];
+    }
+    const sourceMap = JSON.stringify(mapObject);
+    const inline = this.options.inlineSourceMap !== false;
+    if (inline && code.length > 0) {
+      code += `//# sourceMappingURL=data:application/json;base64,${base64Utf8(sourceMap)}
+`;
+    }
+    this.lastGenerated = { code, sourceMap };
+    return this.lastGenerated;
   }
   ensureHelper(key) {
     const existing = this.helperNames.get(key);
@@ -175232,7 +175632,17 @@ class CodeGenerator {
   defaultFieldInitializer(field) {
     return this.defaultForType(this.info.fieldTypes.get(field) ?? DYNAMIC);
   }
+  markSpan(node, code) {
+    if (!code || !node.span?.start)
+      return code;
+    const line = node.span.start.line ?? 1;
+    const column = node.span.start.column ?? 1;
+    return `\x01M${line}:${column}\x01${code}`;
+  }
   emitStatement(statement, level) {
+    return this.markSpan(statement, this.emitStatementUnmarked(statement, level));
+  }
+  emitStatementUnmarked(statement, level) {
     switch (statement.kind) {
       case "VarDecl":
         return this.emitVarDecl(statement, level);
@@ -175361,6 +175771,9 @@ class CodeGenerator {
       case "ObjectPattern": {
         const properties = pattern.properties.map((property) => {
           const target = property.target;
+          if (property.key === "...") {
+            return `...${this.emitBindingPattern(target.kind === "RestPattern" ? target.target : target, level)}`;
+          }
           if (target.kind === "NamePattern" && !target.defaultValue && target.name === property.key && IDENTIFIER_PATTERN.test(property.key)) {
             return property.key;
           }
@@ -175470,7 +175883,7 @@ ${this.indent(level)}}`;
     const header = `${this.indent(level)}${prefix}class ${declaration.name}${heritage}`;
     if (declaration.members.length === 0)
       return `${header} {}`;
-    const lines = declaration.members.map((member) => this.emitClassMember(member, declaration, level + 1));
+    const lines = declaration.members.map((member) => this.markSpan(member, this.emitClassMember(member, declaration, level + 1)));
     return `${header} {
 ${lines.join(`
 `)}
@@ -175726,8 +176139,9 @@ ${this.indent(level)}}`;
       case "RangeExpression": {
         const start = this.emitExpression(expr.start, 0, level);
         const end = this.emitExpression(expr.end, 0, level);
+        const step = expr.step ? `, ${this.emitExpression(expr.step, 0, level)}` : "";
         return {
-          code: `${this.ensureHelper("range")}(${start}, ${end}, ${expr.inclusive ? "true" : "false"})`,
+          code: `${this.ensureHelper("range")}(${start}, ${end}, ${expr.inclusive ? "true" : "false"}${step})`,
           precedence: PRECEDENCE.POSTFIX
         };
       }
@@ -176171,6 +176585,9 @@ ${this.indent(level)}}`,
 function generate(program, info, options = {}) {
   return new CodeGenerator(info, options).generate(program);
 }
+function generateWithSourceMap(program, info, options = {}) {
+  return new CodeGenerator(info, options).generateWithMap(program);
+}
 
 // src/token.ts
 var KEYWORDS = [
@@ -176242,6 +176659,7 @@ var PUNCTUATORS = [
   ",",
   "...",
   "..",
+  "..<",
   ".",
   ":",
   "?.",
@@ -178157,6 +178575,26 @@ class Parser {
       const properties = [];
       if (!this.check("}")) {
         while (true) {
+          if (this.check("...")) {
+            const restToken = this.advance();
+            const target = this.parseBindingPattern(false);
+            const rest = {
+              kind: "RestPattern",
+              target,
+              span: { start: restToken.span.start, end: target.span.end }
+            };
+            properties.push({
+              key: "...",
+              target: rest,
+              span: rest.span
+            });
+            if (!this.match(","))
+              break;
+            if (!this.check("}")) {
+              this.fail(this.current(), "Rest element must be the last element in an object pattern");
+            }
+            break;
+          }
           const keyToken = this.current();
           let key;
           if (this.isNameToken(keyToken)) {
@@ -179561,16 +179999,22 @@ class Parser {
   }
   parseRange() {
     const start = this.parseLogicalOr();
-    if (!this.check("..") && !this.check("..."))
+    if (!this.check("..") && !this.check("...") && !this.check("..<"))
       return start;
     const operator = this.advance();
     const end = this.parseLogicalOr();
+    let step;
+    if (this.current().kind === "identifier" && this.current().lexeme === "step" && !this.current().leadingNewline) {
+      this.advance();
+      step = this.parseLogicalOr();
+    }
     const node = {
       kind: "RangeExpression",
       start,
       end,
       inclusive: operator.kind === "..",
-      span: { start: start.span.start, end: end.span.end }
+      ...step ? { step } : {},
+      span: { start: start.span.start, end: (step ?? end).span.end }
     };
     return node;
   }
@@ -180516,12 +180960,1098 @@ export function tableConcat(table: dynamic[], separator: String = ""): String {
 }
 `;
 
+// Lib/fs.trag
+var fs_default = `// Filesystem helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { readText, writeText } from "trag/fs"
+
+function nodeFs(): dynamic {
+  return js("process.getBuiltinModule('node:' + 'fs')")
+}
+
+export function readText(path: String): String {
+  return nodeFs().readFileSync(path, "utf8")
+}
+
+export function writeText(path: String, text: String): void {
+  nodeFs().writeFileSync(path, text, "utf8")
+}
+
+export function appendText(path: String, text: String): void {
+  nodeFs().appendFileSync(path, text, "utf8")
+}
+
+export function exists(path: String): bool {
+  return nodeFs().existsSync(path)
+}
+
+export function removeFile(path: String): void {
+  const unlink = nodeFs().unlinkSync
+  unlink(path)
+}
+
+export function mkdirp(path: String): void {
+  nodeFs().mkdirSync(path, { recursive: true })
+}
+
+export function listDir(path: String): String[] {
+  return nodeFs().readdirSync(path)
+}
+
+export function readJson(path: String): dynamic {
+  return JSON.parse(readText(path))
+}
+
+export function writeJson(path: String, value: dynamic): void {
+  writeText(path, JSON.stringify(value, null, 2) + "\\n")
+}
+`;
+
+// Lib/os.trag
+var os_default = `// Operating-system helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { platform, env, args } from "trag/os"
+
+function nodeProcess(): dynamic {
+  return js("process")
+}
+
+export function platform(): String {
+  return nodeProcess().platform
+}
+
+export function arch(): String {
+  return nodeProcess().arch
+}
+
+export function cwd(): String {
+  return nodeProcess().cwd()
+}
+
+export function env(name: String): String {
+  const value = nodeProcess().env[name]
+  if (!value) { return "" }
+  return String(value)
+}
+
+export function setEnv(name: String, value: String): void {
+  nodeProcess().env[name] = value
+}
+
+export function args(): String[] {
+  const result: String[] = []
+  const raw = nodeProcess().argv
+  var i = 2
+  while (i < raw.length) {
+    result.push(String(raw[i]))
+    i += 1
+  }
+  return result
+}
+
+export function exec(command: String): String {
+  const cp = js("process.getBuiltinModule('node:' + 'child_process')")
+  const run = cp.execSync
+  const output = run(command, { encoding: "utf8" })
+  return String(output).trim()
+}
+
+export function exit(code: int): void {
+  nodeProcess().exit(code)
+}
+`;
+
+// Lib/path.trag
+var path_default = `// Path helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { join, resolve, basename } from "trag/path"
+
+function nodePath(): dynamic {
+  return js("process.getBuiltinModule('node:' + 'path')")
+}
+
+export function join(...parts: String[]): String {
+  const joinFn = js("process.getBuiltinModule('node:' + 'path').join")
+  return String(joinFn.apply(null, parts))
+}
+
+export function dirname(path: String): String {
+  return String(nodePath().dirname(path))
+}
+
+export function basename(path: String): String {
+  return String(nodePath().basename(path))
+}
+
+export function extname(path: String): String {
+  return String(nodePath().extname(path))
+}
+
+export function resolve(...parts: String[]): String {
+  const resolveFn = js("process.getBuiltinModule('node:' + 'path').resolve")
+  return String(resolveFn.apply(null, parts))
+}
+
+export function normalize(path: String): String {
+  return String(nodePath().normalize(path))
+}
+`;
+
+// Lib/http.trag
+var http_default = `// HTTP client and server helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { getText, getJson, postJson, serve } from "trag/http"
+
+export async function getText(url: String): dynamic {
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error("HTTP " + String(response.status) + " for " + url)
+  }
+  return await response.text()
+}
+
+export async function getJson(url: String): dynamic {
+  const text = await getText(url)
+  return JSON.parse(text)
+}
+
+export async function postJson(url: String, body: dynamic): dynamic {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    throw new Error("HTTP " + String(response.status) + " for " + url)
+  }
+  const text = await response.text()
+  if (text.length === 0) { return null }
+  return JSON.parse(text)
+}
+
+// Starts a Node/Bun HTTP server. \`handler\` receives \`(request, response)\`.
+// Returns the server object (call \`.close()\` on it to stop listening).
+export function serve(port: int, handler: dynamic): dynamic {
+  const http = js("process.getBuiltinModule('node:' + 'http')")
+  const server = http.createServer(handler)
+  server.listen(port)
+  return server
+}
+`;
+
+// Lib/tui.trag
+var tui_default = `// Terminal styling and simple text UI helpers.
+// Import with: import { red, bold, box, progressBar } from "trag/tui"
+
+const RESET = "\\u001b[0m"
+
+function wrap(code: String, text: String): String {
+  return "\\u001b[" + code + "m" + text + RESET
+}
+
+export function red(text: String): String {
+  return wrap("31", text)
+}
+
+export function green(text: String): String {
+  return wrap("32", text)
+}
+
+export function yellow(text: String): String {
+  return wrap("33", text)
+}
+
+export function blue(text: String): String {
+  return wrap("34", text)
+}
+
+export function magenta(text: String): String {
+  return wrap("35", text)
+}
+
+export function cyan(text: String): String {
+  return wrap("36", text)
+}
+
+export function bold(text: String): String {
+  return wrap("1", text)
+}
+
+export function dim(text: String): String {
+  return wrap("2", text)
+}
+
+function longestLine(text: String): int {
+  const lines = text.split("\\n")
+  var best = 0
+  for (const line of lines) {
+    if (line.length > best) { best = line.length }
+  }
+  return best
+}
+
+export function box(title: String, text: String): String {
+  const lines = text.split("\\n")
+  var inner = title.length + 2
+  if (longestLine(text) > inner) { inner = longestLine(text) }
+  var top = "+- " + title + " "
+  while (top.length < inner + 4) { top += "-" }
+  top += "+"
+  const out: String[] = [top]
+  for (const line of lines) {
+    var row = "| " + line
+    while (row.length < inner + 2) { row += " " }
+    row += " |"
+    out.push(row)
+  }
+  var bottom = "+"
+  while (bottom.length < inner + 4) { bottom += "-" }
+  bottom += "+"
+  out.push(bottom)
+  return out.join("\\n")
+}
+
+export function progressBar(current: float, total: float, width: int = 20): String {
+  var safeWidth = width
+  if (safeWidth < 1) { safeWidth = 1 }
+  var ratio = 0.0
+  if (total > 0) { ratio = current / total }
+  if (ratio < 0) { ratio = 0 }
+  if (ratio > 1) { ratio = 1 }
+  const filled = Math.floor(ratio * safeWidth)
+  var bar = "["
+  var i = 0
+  while (i < safeWidth) {
+    if (i < filled) { bar += "#" } else { bar += "-" }
+    i += 1
+  }
+  bar += "] " + String(Math.round(ratio * 100)) + "%"
+  return bar
+}
+
+export function hr(): String {
+  return "----------------------------------------"
+}
+`;
+
+// Lib/json.trag
+var json_default = `// JSON helpers for TRAGScript.
+// Import with: import { parseJson, toJson, prettyJson, isValidJson } from "trag/json"
+
+export function parseJson(text: String): dynamic {
+  return JSON.parse(text)
+}
+
+export function toJson(value: dynamic): String {
+  return JSON.stringify(value)
+}
+
+export function prettyJson(value: dynamic): String {
+  return JSON.stringify(value, null, 2)
+}
+
+export function isValidJson(text: String): bool {
+  try {
+    JSON.parse(text)
+    return true
+  } catch (error) {
+    return false
+  }
+}
+`;
+
+// Lib/time.trag
+var time_default = `// Time and duration helpers for TRAGScript.
+// Import with: import { nowMs, isoNow, formatDuration, elapsedSince } from "trag/time"
+
+export function nowMs(): double {
+  return Number(Date.now())
+}
+
+export function nowSec(): double {
+  return Date.now() / 1000
+}
+
+export function isoNow(): String {
+  return new Date().toISOString()
+}
+
+function fixed2(value: double): String {
+  const format = js("(function(v) { return v.toFixed(2) })")
+  return String(format(value))
+}
+
+export function formatDuration(ms: double): String {
+  if (ms < 0) { return "0ms" }
+  if (ms < 1000) { return String(Math.round(ms)) + "ms" }
+  if (ms < 60000) { return fixed2(ms / 1000) + "s" }
+  const totalSeconds = Math.floor(ms / 1000)
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) {
+    return String(hours) + "h " + String(minutes) + "m " + String(seconds) + "s"
+  }
+  return String(minutes) + "m " + String(seconds) + "s"
+}
+
+export function elapsedSince(startMs: double): double {
+  return Date.now() - startMs
+}
+`;
+
+// Lib/random.trag
+var random_default = `// Random value helpers for TRAGScript.
+// Import with: import { randInt, randFloat, choice, sample, uuid, coinFlip } from "trag/random"
+
+export function randInt(min: int, max: int): int {
+  var low = min
+  var high = max
+  if (high < low) {
+    low = max
+    high = min
+  }
+  return Math.floor(Math.random() * (high - low + 1)) + low
+}
+
+export function randFloat(min: float, max: float): double {
+  return Math.random() * (max - min) + min
+}
+
+export function choice(items: dynamic[]): dynamic {
+  if (items.length === 0) { return null }
+  return items[Math.floor(Math.random() * items.length)]
+}
+
+export function sample(items: dynamic[], count: int): dynamic[] {
+  const copy = items.slice()
+  var i = copy.length - 1
+  while (i > 0) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = copy[i]
+    copy[i] = copy[j]
+    copy[j] = tmp
+    i -= 1
+  }
+  if (count <= 0) { return [] }
+  if (count >= copy.length) { return copy }
+  return copy.slice(0, count)
+}
+
+export function uuid(): String {
+  return String(js("globalThis.crypto.randomUUID()"))
+}
+
+export function coinFlip(): bool {
+  return Math.random() < 0.5
+}
+`;
+
+// Lib/regex.trag
+var regex_default = `// Thin wrappers over JavaScript regular expressions.
+// Import with: import { matches, findAll, replaceRegex, splitRegex } from "trag/regex"
+
+export function matches(text: String, pattern: String): bool {
+  const re = new RegExp(pattern)
+  return re.test(text)
+}
+
+export function findAll(text: String, pattern: String): String[] {
+  const re = new RegExp(pattern, "g")
+  const results: String[] = []
+  var m = re.exec(text)
+  while (m !== null) {
+    results.push(String(m[0]))
+    if (m.index === re.lastIndex) {
+      re.lastIndex += 1
+    }
+    m = re.exec(text)
+  }
+  return results
+}
+
+export function replaceRegex(text: String, pattern: String, replacement: String): String {
+  const re = new RegExp(pattern, "g")
+  return text.replace(re, replacement)
+}
+
+export function splitRegex(text: String, pattern: String): String[] {
+  const re = new RegExp(pattern)
+  return text.split(re)
+}
+`;
+
+// Lib/csv.trag
+var csv_default = `// CSV parsing and serialization helpers for TRAGScript.
+// Import with: import { parseCsv, toCsv } from "trag/csv"
+
+export function parseCsv(text: String): String[][] {
+  const rows: String[][] = []
+  var row: String[] = []
+  var field = ""
+  var inQuotes = false
+  var i = 0
+  while (i < text.length) {
+    const ch = text.charAt(i)
+    if (inQuotes) {
+      if (ch === "\\"") {
+        if (text.charAt(i + 1) === "\\"") {
+          field += "\\""
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        field += ch
+      }
+    } else {
+      if (ch === "\\"") {
+        inQuotes = true
+      } else if (ch === ",") {
+        row.push(field)
+        field = ""
+      } else if (ch === "\\r") {
+        // Ignore CR; the following LF terminates the row.
+      } else if (ch === "\\n") {
+        row.push(field)
+        rows.push(row)
+        row = []
+        field = ""
+      } else {
+        field += ch
+      }
+    }
+    i += 1
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field)
+    rows.push(row)
+  }
+  return rows
+}
+
+function csvField(value: dynamic): String {
+  const text = value === null || typeof value === "undefined" ? "" : String(value)
+  if (
+    text.includes(",") ||
+    text.includes("\\"") ||
+    text.includes("\\n") ||
+    text.includes("\\r")
+  ) {
+    return "\\"" + text.replaceAll("\\"", "\\"\\"") + "\\""
+  }
+  return text
+}
+
+export function toCsv(rows: dynamic): String {
+  const lines: String[] = []
+  for (const row of rows) {
+    const cells: String[] = []
+    for (const cell of row) {
+      cells.push(csvField(cell))
+    }
+    lines.push(cells.join(","))
+  }
+  return lines.join("\\n")
+}
+`;
+
+// Lib/color.trag
+var color_default = `// RGB/hex color helpers for TRAGScript.
+// Import with: import { rgbToHex, hexToRgb, blendHex } from "trag/color"
+
+const HEX_DIGITS = "0123456789abcdef"
+
+function clampByte(value: dynamic): int {
+  const rounded = Math.round(Number(value))
+  if (rounded < 0) { return 0 }
+  if (rounded > 255) { return 255 }
+  return rounded
+}
+
+function hexByte(value: dynamic): String {
+  const byte = clampByte(value)
+  return HEX_DIGITS.charAt(Math.floor(byte / 16)) + HEX_DIGITS.charAt(byte % 16)
+}
+
+export function rgbToHex(r: float, g: float, b: float): String {
+  return "#" + hexByte(r) + hexByte(g) + hexByte(b)
+}
+
+export function hexToRgb(hex: String): dynamic {
+  var value = hex.trim()
+  if (value.startsWith("#")) {
+    value = value.slice(1)
+  }
+  if (value.length === 3) {
+    value = value.charAt(0) + value.charAt(0) + value.charAt(1) + value.charAt(1) + value.charAt(2) + value.charAt(2)
+  }
+  if (value.length !== 6) {
+    throw new Error("Invalid hex color: " + hex)
+  }
+  const r = parseInt(value.slice(0, 2), 16)
+  const g = parseInt(value.slice(2, 4), 16)
+  const b = parseInt(value.slice(4, 6), 16)
+  if (isNaN(r) || isNaN(g) || isNaN(b)) {
+    throw new Error("Invalid hex color: " + hex)
+  }
+  return { r: r, g: g, b: b }
+}
+
+export function blendHex(a: String, b: String, t: float): String {
+  var amount = t
+  if (amount < 0) { amount = 0 }
+  if (amount > 1) { amount = 1 }
+  const ca = hexToRgb(a)
+  const cb = hexToRgb(b)
+  const r = ca.r + (cb.r - ca.r) * amount
+  const g = ca.g + (cb.g - ca.g) * amount
+  const blue = ca.b + (cb.b - ca.b) * amount
+  return rgbToHex(r, g, blue)
+}
+`;
+
+// Lib/collections.trag
+var collections_default = `// Collection classes and helpers for TRAGScript.
+// Import with: import { Stack, Queue, Counter, chunk, zip, rangeList } from "trag/collections"
+
+export class Stack {
+  var items: dynamic[]
+
+  constructor() {
+    this.items = []
+  }
+
+  push(value: dynamic): void {
+    this.items.push(value)
+  }
+
+  pop(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items.pop()
+  }
+
+  peek(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items[this.items.length - 1]
+  }
+
+  size(): int {
+    return this.items.length
+  }
+
+  isEmpty(): bool {
+    return this.items.length === 0
+  }
+
+  clear(): void {
+    this.items = []
+  }
+
+  toArray(): dynamic[] {
+    return this.items.slice()
+  }
+}
+
+export class Queue {
+  var items: dynamic[]
+
+  constructor() {
+    this.items = []
+  }
+
+  enqueue(value: dynamic): void {
+    this.items.push(value)
+  }
+
+  dequeue(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items.shift()
+  }
+
+  peek(): dynamic {
+    if (this.items.length === 0) { return null }
+    return this.items[0]
+  }
+
+  size(): int {
+    return this.items.length
+  }
+
+  isEmpty(): bool {
+    return this.items.length === 0
+  }
+
+  clear(): void {
+    this.items = []
+  }
+
+  toArray(): dynamic[] {
+    return this.items.slice()
+  }
+}
+
+export class Counter {
+  var counts: dynamic
+
+  constructor(items: dynamic = null) {
+    this.counts = {}
+    if (items !== null) {
+      for (const item of items) {
+        this.add(item)
+      }
+    }
+  }
+
+  add(value: dynamic, amount: int = 1): int {
+    const key = String(value)
+    if (!this.has(value)) {
+      this.counts[key] = 0
+    }
+    this.counts[key] += amount
+    return this.counts[key]
+  }
+
+  get(value: dynamic): int {
+    const key = String(value)
+    return this.counts[key] ?? 0
+  }
+
+  has(value: dynamic): bool {
+    return this.get(value) > 0
+  }
+
+  total(): int {
+    var sum = 0
+    const keys = Object.keys(this.counts)
+    for (const key of keys) {
+      sum += this.counts[key]
+    }
+    return sum
+  }
+
+  entries(): dynamic[] {
+    const result: dynamic[] = []
+    const keys = Object.keys(this.counts)
+    for (const key of keys) {
+      result.push([key, this.counts[key]])
+    }
+    return result
+  }
+
+  clear(): void {
+    this.counts = {}
+  }
+}
+
+export function chunk(items: dynamic[], size: int): dynamic[] {
+  if (size <= 0) {
+    throw new Error("chunk size must be positive")
+  }
+  const result: dynamic[] = []
+  var index = 0
+  while (index < items.length) {
+    result.push(items.slice(index, index + size))
+    index += size
+  }
+  return result
+}
+
+export function zip(a: dynamic[], b: dynamic[]): dynamic[] {
+  const result: dynamic[] = []
+  var limit = a.length
+  if (b.length < limit) { limit = b.length }
+  var i = 0
+  while (i < limit) {
+    result.push([a[i], b[i]])
+    i += 1
+  }
+  return result
+}
+
+export function rangeList(start: int, end: int, step: int = 1): int[] {
+  const result: int[] = []
+  if (step === 0) { return result }
+  var current = start
+  if (step > 0) {
+    while (current < end) {
+      result.push(current)
+      current += step
+    }
+  } else {
+    while (current > end) {
+      result.push(current)
+      current += step
+    }
+  }
+  return result
+}
+`;
+
+// Lib/gui.trag
+var gui_default = `// Tcl/Tk-backed GUI helpers for TRAGScript.
+// Requires the \`wish\` interpreter (macOS: brew install tcl-tk, Debian/Ubuntu: apt install tk).
+// Import with: import { Window } from "trag/gui"
+
+const TCL_SCRIPT_LINES: String[] = [
+  "package require Tk",
+  "proc __trag_emit {line} {",
+  "  puts stdout \\"EVENT $line\\"",
+  "  flush stdout",
+  "}",
+  "proc __trag_read {} {",
+  "  if {[gets stdin line] >= 0} {",
+  "    if {[catch {uplevel #0 $line} err]} {",
+  "      puts stderr \\"TRAG_GUI_ERROR $err\\"",
+  "      flush stderr",
+  "    }",
+  "  } elseif {[eof stdin]} {",
+  "    catch {close stdin}",
+  "  }",
+  "}",
+  "fileevent stdin readable __trag_read",
+  "vwait __trag_forever",
+]
+
+function tclQuote(value: dynamic): String {
+  const text = String(value)
+  var out = "\\""
+  var i = 0
+  while (i < text.length) {
+    const ch = text.charAt(i)
+    if (ch === "\\\\") {
+      out += "\\\\\\\\"
+    } else if (ch === "\\"") {
+      out += "\\\\\\""
+    } else if (ch === "$") {
+      out += "\\\\$"
+    } else if (ch === "[") {
+      out += "\\\\["
+    } else if (ch === "]") {
+      out += "\\\\]"
+    } else if (ch === "\\n") {
+      out += "\\\\n"
+    } else if (ch === "\\r") {
+      out += "\\\\r"
+    } else if (ch === "\\t") {
+      out += "\\\\t"
+    } else {
+      out += ch
+    }
+    i += 1
+  }
+  return out + "\\""
+}
+
+function checkWish(): void {
+  const cp = js("process.getBuiltinModule('node:' + 'child_process')")
+  const run = cp.spawnSync
+  const probe = run("/bin/sh", ["-c", "command -v wish"], { encoding: "utf8" })
+  if (probe.error || probe.status !== 0) {
+    throw new Error(
+      "trag/gui requires the Tcl/Tk 'wish' interpreter on PATH. " +
+        "Install it with 'brew install tcl-tk' on macOS or 'apt install tk' on Debian/Ubuntu.",
+    )
+  }
+}
+
+export class Canvas {
+  var window: dynamic
+  var path: String
+
+  constructor(window: dynamic, width: int, height: int) {
+    this.window = window
+    this.path = ".tragcanvas_" + String(Date.now()) + "_" + String(Math.floor(Math.random() * 1000000))
+    this.window.send(
+      "canvas " + this.path +
+        " -width " + String(width) +
+        " -height " + String(height) +
+        " -background white -highlightthickness 1",
+    )
+    this.window.send("pack " + this.path + " -padx 10 -pady 10")
+  }
+
+  rect(x: float, y: float, width: float, height: float, color: String = "#2563eb"): dynamic {
+    this.window.send(
+      this.path + " create rectangle " +
+        String(x) + " " + String(y) + " " + String(x + width) + " " + String(y + height) +
+        " -fill " + tclQuote(color) + " -outline " + tclQuote(color),
+    )
+    return this
+  }
+
+  oval(x: float, y: float, width: float, height: float, color: String = "#2563eb"): dynamic {
+    this.window.send(
+      this.path + " create oval " +
+        String(x) + " " + String(y) + " " + String(x + width) + " " + String(y + height) +
+        " -fill " + tclQuote(color) + " -outline " + tclQuote(color),
+    )
+    return this
+  }
+
+  line(x1: float, y1: float, x2: float, y2: float, color: String = "#111827"): dynamic {
+    this.window.send(
+      this.path + " create line " +
+        String(x1) + " " + String(y1) + " " + String(x2) + " " + String(y2) +
+        " -fill " + tclQuote(color) + " -width 2",
+    )
+    return this
+  }
+
+  text(x: float, y: float, text: String, color: String = "#111827"): dynamic {
+    this.window.send(
+      this.path + " create text " + String(x) + " " + String(y) +
+        " -text " + tclQuote(text) + " -fill " + tclQuote(color),
+    )
+    return this
+  }
+
+  clear(): dynamic {
+    this.window.send(this.path + " delete all")
+    return this
+  }
+}
+
+export class Window {
+  var title: String
+  var width: int
+  var height: int
+  var path: String
+  var child: dynamic
+  var started: bool
+  var closed: bool
+  var counter: int
+  var queue: String[]
+  var callbacks: dynamic
+  var buffer: String
+  var tempDir: String
+
+  constructor(title: String, width: int = 800, height: int = 600) {
+    checkWish()
+    this.title = title
+    this.width = width
+    this.height = height
+    this.path = ".tragwin_" + String(Date.now()) + "_" + String(Math.floor(Math.random() * 1000000))
+    this.child = null
+    this.started = false
+    this.closed = false
+    this.counter = 0
+    this.queue = []
+    this.callbacks = {}
+    this.buffer = ""
+    this.tempDir = ""
+  }
+
+  private newId(): String {
+    this.counter += 1
+    return String(this.counter)
+  }
+
+  send(command: String): void {
+    if (this.started && this.child !== null) {
+      this.child.stdin.write(command + "\\n")
+    } else {
+      this.queue.push(command)
+    }
+  }
+
+  label(text: String): dynamic {
+    const id = this.newId()
+    const widget = this.path + ".label" + id
+    this.send("label " + widget + " -text " + tclQuote(text))
+    this.send("pack " + widget + " -anchor w -padx 10 -pady 2")
+    return this
+  }
+
+  button(text: String, handler: dynamic = null): dynamic {
+    const id = this.newId()
+    const widget = this.path + ".button" + id
+    this.send(
+      "button " + widget + " -text " + tclQuote(text) +
+        " -command { __trag_emit \\"click " + id + "\\" }",
+    )
+    this.send("pack " + widget + " -padx 10 -pady 4")
+    if (handler !== null) {
+      this.callbacks["c" + id] = handler
+    }
+    return this
+  }
+
+  input(placeholder: String = "", handler: dynamic = null): dynamic {
+    const id = this.newId()
+    const widget = this.path + ".input" + id
+    const variable = "trag_var_" + id
+    if (placeholder.length > 0) {
+      const hint = this.path + ".inputlabel" + id
+      this.send("label " + hint + " -text " + tclQuote(placeholder))
+      this.send("pack " + hint + " -anchor w -padx 10 -pady 1")
+    }
+    this.send(
+      "entry " + widget + " -textvariable " + variable + " -width 32",
+    )
+    this.send(
+      "bind " + widget + " <Return> { __trag_emit \\"input " + id + " $" + variable + "\\" }",
+    )
+    this.send("pack " + widget + " -padx 10 -pady 4")
+    if (handler !== null) {
+      this.callbacks["i" + id] = handler
+    }
+    return this
+  }
+
+  checkbox(label: String, handler: dynamic = null): dynamic {
+    const id = this.newId()
+    const widget = this.path + ".check" + id
+    const variable = "trag_var_" + id
+    this.send(
+      "checkbutton " + widget + " -text " + tclQuote(label) +
+        " -variable " + variable +
+        " -command { __trag_emit \\"change " + id + " $" + variable + "\\" }",
+    )
+    this.send("pack " + widget + " -anchor w -padx 10 -pady 2")
+    if (handler !== null) {
+      this.callbacks["ch" + id] = handler
+    }
+    return this
+  }
+
+  canvas(width: int, height: int): Canvas {
+    return new Canvas(this, width, height)
+  }
+
+  alert(message: String): dynamic {
+    this.send(
+      "tk_messageBox -type ok -title " + tclQuote(this.title) +
+        " -message " + tclQuote(message) +
+        " -parent " + this.path,
+    )
+    return this
+  }
+
+  setTitle(title: String): dynamic {
+    this.title = title
+    this.send("wm title " + this.path + " " + tclQuote(title))
+    return this
+  }
+
+  close(): void {
+    if (this.closed) { return }
+    this.closed = true
+    if (this.started && this.child !== null) {
+      this.send("catch {destroy " + this.path + "}; exit")
+    }
+  }
+
+  private handleEvent(line: String): void {
+    const parts = line.split(" ")
+    if (parts.length < 2) { return }
+    const kind = parts[0]
+    const id = parts[1]
+    var value = ""
+    if (parts.length > 2) {
+      value = parts.slice(2).join(" ")
+    }
+    if (kind === "click") {
+      const handler = this.callbacks["c" + id]
+      if (handler) { handler() }
+    } else if (kind === "change") {
+      const handler = this.callbacks["ch" + id]
+      if (handler) { handler(value === "1") }
+    } else if (kind === "input") {
+      const handler = this.callbacks["i" + id]
+      if (handler) { handler(value) }
+    } else if (kind === "close") {
+      this.closed = true
+    }
+  }
+
+  private onData(chunk: dynamic): void {
+    this.buffer += String(chunk)
+    const lines = this.buffer.split("\\n")
+    const tail = lines.pop()
+    this.buffer = tail === null || typeof tail === "undefined" ? "" : String(tail)
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (line.startsWith("EVENT ")) {
+        this.handleEvent(line.slice(6))
+      }
+    }
+  }
+
+  private cleanup(): void {
+    if (this.tempDir.length === 0) { return }
+    try {
+      const fs = js("process.getBuiltinModule('node:' + 'fs')")
+      const remove = fs.rmSync
+      remove(this.tempDir, { recursive: true, force: true })
+    } catch (error) {
+      // Best-effort cleanup.
+    }
+  }
+
+  run(): dynamic {
+    if (this.started) { return this }
+    this.started = true
+    const fs = js("process.getBuiltinModule('node:' + 'fs')")
+    const os = js("process.getBuiltinModule('node:' + 'os')")
+    const cp = js("process.getBuiltinModule('node:' + 'child_process')")
+    this.tempDir = fs.mkdtempSync(String(os.tmpdir()) + "/trag-gui-")
+    const scriptPath = this.tempDir + "/app.tcl"
+    fs.writeFileSync(scriptPath, TCL_SCRIPT_LINES.join("\\n") + "\\n", "utf8")
+    const child = cp.spawn("wish", [scriptPath], {
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    this.child = child
+    child.stdout.on("data", (chunk: dynamic) => { this.onData(chunk) })
+    child.stderr.on("data", (chunk: dynamic) => {
+      console.error("trag/gui: " + String(chunk).trim())
+    })
+    child.on("error", (error: dynamic) => {
+      console.error("trag/gui: failed to start wish: " + String(error))
+    })
+    child.on("exit", () => {
+      this.closed = true
+      this.child = null
+      this.cleanup()
+    })
+    child.stdin.on("error", (error: dynamic) => {
+      // Ignore broken pipes after the window has been closed.
+    })
+    this.send("toplevel " + this.path)
+    this.send("wm title " + this.path + " " + tclQuote(this.title))
+    this.send(
+      "wm geometry " + this.path + " " + String(this.width) + "x" + String(this.height),
+    )
+    this.send(
+      "wm protocol " + this.path +
+        " WM_DELETE_WINDOW { __trag_emit \\"close " + this.path + "\\"; destroy " +
+        this.path + "; exit }",
+    )
+    const queued = this.queue
+    this.queue = []
+    for (const command of queued) {
+      this.send(command)
+    }
+    return this
+  }
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
   ["python", python_default],
   ["ruby", ruby_default],
-  ["lua", lua_default]
+  ["lua", lua_default],
+  ["fs", fs_default],
+  ["os", os_default],
+  ["path", path_default],
+  ["http", http_default],
+  ["tui", tui_default],
+  ["json", json_default],
+  ["time", time_default],
+  ["random", random_default],
+  ["regex", regex_default],
+  ["csv", csv_default],
+  ["color", color_default],
+  ["collections", collections_default],
+  ["gui", gui_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -180836,6 +182366,7 @@ function collectAmbientPrelude(projectRoot, host) {
 }
 function compileModuleGraph(source, fileName, options = {}) {
   const host = options.moduleHost ?? createFileSystemModuleHost();
+  const moduleMeta = new Map;
   const placeholder = isPlaceholderFileName(fileName);
   const entryId = placeholder ? fileName : resolvePosix(fileName);
   const entryDir = placeholder ? "/" : dirnamePosix(entryId);
@@ -180883,6 +182414,7 @@ function compileModuleGraph(source, fileName, options = {}) {
     }
     visiting.push(id);
     const imports = new Map;
+    const graphImports = [];
     for (const statement of ast.body) {
       if (statement.kind !== "ImportDeclaration")
         continue;
@@ -180922,6 +182454,7 @@ function compileModuleGraph(source, fileName, options = {}) {
         }
         const dependency = load2(target.id, target.id, target.source);
         imports.set(statement, dependency);
+        graphImports.push({ specifier: statement.specifier, targetId: target.id });
         continue;
       }
       const isExternal = !statement.specifier.startsWith(".") && !statement.specifier.startsWith("/");
@@ -180941,9 +182474,11 @@ function compileModuleGraph(source, fileName, options = {}) {
           }
           const dependency = load2(target.id, target.id, target.source);
           imports.set(statement, dependency);
+          graphImports.push({ specifier: statement.specifier, targetId: target.id });
           continue;
         }
         imports.set(statement, { exports: new Map, classes: new Map, external: true });
+        graphImports.push({ specifier: statement.specifier });
         continue;
       }
       if (placeholder) {
@@ -180976,6 +182511,7 @@ function compileModuleGraph(source, fileName, options = {}) {
       }
       const dependency = load2(targetId, targetId, targetSource);
       imports.set(statement, dependency);
+      graphImports.push({ specifier: statement.specifier, targetId });
     }
     let info;
     let exports;
@@ -181005,18 +182541,48 @@ function compileModuleGraph(source, fileName, options = {}) {
       warnings.push(warning);
     }
     info.warnings = warnings;
+    const wantMap = Boolean(options.sourceMap);
+    const generated = wantMap ? generateWithSourceMap(ast, info, {
+      fileName: diagnosticName,
+      sourceMap: true,
+      inlineSourceMap: options.inlineSourceMap !== false,
+      sourceContent: moduleSource
+    }) : { code: generate(ast, info, { fileName: diagnosticName }), sourceMap: undefined };
     const result = {
-      code: generate(ast, info, { fileName: diagnosticName }),
+      code: generated.code,
+      ...generated.sourceMap ? { sourceMap: generated.sourceMap } : {},
       ast,
       info,
       exports,
       classes,
       warnings
     };
+    moduleMeta.set(id, {
+      fileName: diagnosticName,
+      source: moduleSource,
+      code: generated.code,
+      imports: graphImports,
+      sourceMap: generated.sourceMap
+    });
     cache.set(id, result);
     return result;
   };
-  return load2(entryId, fileName, source);
+  const entry = load2(entryId, fileName, source);
+  const modules = [];
+  for (const [id, mod] of cache) {
+    const meta = moduleMeta.get(id);
+    if (!meta)
+      continue;
+    modules.push({
+      id,
+      fileName: meta.fileName,
+      source: meta.source,
+      code: mod.code,
+      imports: meta.imports,
+      ...meta.sourceMap ? { sourceMap: meta.sourceMap } : {}
+    });
+  }
+  return { ...entry, modules, entryId };
 }
 
 // src/compiler.ts
@@ -181028,16 +182594,19 @@ function simpleSourceMap(code, fileName, source) {
 }
 function compile3(source, options = {}) {
   const fileName = options.fileName ?? "<input>";
+  const wantSourceMap = options.sourceMap !== false;
   const result = compileModuleGraph(source, fileName, {
     moduleHost: options.moduleHost,
-    sourceMap: options.sourceMap
+    sourceMap: wantSourceMap,
+    inlineSourceMap: options.inlineSourceMap !== false
   });
   return {
     code: result.code,
     ast: result.ast,
     info: result.info,
     warnings: result.warnings,
-    ...options.sourceMap ? { sourceMap: result.sourceMap ?? simpleSourceMap(result.code, fileName, source) } : {}
+    ...result.modules ? { modules: result.modules, entryId: result.entryId } : {},
+    ...wantSourceMap ? { sourceMap: result.sourceMap ?? simpleSourceMap(result.code, fileName, source) } : {}
   };
 }
 
@@ -181296,7 +182865,7 @@ function buildProject(options) {
       if (isStyleExtension(filePath)) {
         code = compileStylesheet(sourceForFile, filePath);
       } else {
-        code = compile3(stripFrontMatter(sourceForFile), { fileName: filePath }).code;
+        code = compile3(stripFrontMatter(sourceForFile), { fileName: filePath, sourceMap: false }).code;
       }
     } catch (error) {
       failed.push(filePath);
@@ -181324,11 +182893,13 @@ function buildProject(options) {
 }
 
 // src/cli.ts
-var VERSION = "1.3.0";
+import { relative as relativePath, dirname as pathDirname } from "node:path";
+var VERSION = "1.4.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
        tragc run <file.trag|file.tragscript>
+       tragc exe <file.trag|file.tragscript> [-o <outfile>]
        tragc repl
        tragc fmt <file|dir> [--semicolons|--no-semicolons]
 
@@ -181355,6 +182926,10 @@ Serve options:
 Run options:
   <file>               Compile to a temporary .mjs module and run it
   --sourcemap          Emit a source map next to the temporary module
+
+Exe options:
+  <file>               Compile the script and its imports into a standalone executable
+  -o, --output <file>  Output executable path (default: input without .trag)
 
 REPL options:
   :type <expr>         Show inferred type
@@ -181384,7 +182959,11 @@ function writeWarnings(file, warnings, stderr) {
 function compileFileSource(input, source, stderr, options = {}) {
   let cleaned = stripFrontMatter(source);
   try {
-    let result = compile3(cleaned, { fileName: input, sourceMap: options.sourceMap });
+    let result = compile3(cleaned, {
+      fileName: input,
+      sourceMap: Boolean(options.sourceMap),
+      inlineSourceMap: options.inlineSourceMap === true
+    });
     writeWarnings(input, result.warnings, stderr);
     const hasSha1 = result.warnings.some((w) => w.code === "INSECURE_CRYPTO" && String(w.message).includes("SHA-1"));
     if (hasSha1 && options.allowSha1Prompt && process.stdin.isTTY && process.stdout.isTTY) {
@@ -181395,7 +182974,11 @@ function compileFileSource(input, source, stderr, options = {}) {
         if (updated !== cleaned) {
           writeFileSync2(input, updated, "utf8");
           cleaned = updated;
-          result = compile3(cleaned, { fileName: input, sourceMap: options.sourceMap });
+          result = compile3(cleaned, {
+            fileName: input,
+            sourceMap: Boolean(options.sourceMap),
+            inlineSourceMap: options.inlineSourceMap === true
+          });
           stderr(`Updated ${input} to use sha256.
 `);
         }
@@ -181716,6 +183299,52 @@ ${USAGE}`);
   });
   return 0;
 }
+function materializeModuleGraph(modules, entryId, tempDir, entryName) {
+  const entryFile = join2(tempDir, entryName);
+  const virtualPaths = new Map;
+  let dependencyIndex = 0;
+  const effectiveEntryId = entryId ?? modules[0]?.id ?? "";
+  for (const mod of modules) {
+    if (mod.id === effectiveEntryId) {
+      virtualPaths.set(mod.id, entryFile);
+    } else {
+      virtualPaths.set(mod.id, join2(tempDir, "modules", `m${dependencyIndex++}.mjs`));
+    }
+  }
+  if (effectiveEntryId && !virtualPaths.has(effectiveEntryId)) {
+    virtualPaths.set(effectiveEntryId, entryFile);
+  }
+  for (const mod of modules) {
+    const thisPath = virtualPaths.get(mod.id) ?? entryFile;
+    const thisDir = pathDirname(thisPath);
+    let code = mod.code;
+    for (const imp of mod.imports) {
+      if (!imp.targetId)
+        continue;
+      const targetPath = virtualPaths.get(imp.targetId);
+      if (!targetPath)
+        continue;
+      const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
+      let rel = relativePath(thisDir, targetPath).split(sep2).join("/");
+      if (!rel.startsWith("."))
+        rel = `./${rel}`;
+      const needle = `from ${JSON.stringify(fromSpec)};`;
+      code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
+    }
+    mkdirSync2(pathDirname(thisPath), { recursive: true });
+    writeFileSync2(thisPath, code, "utf8");
+  }
+  return {
+    entryFile,
+    entryId: effectiveEntryId,
+    modules: modules.map((mod) => ({
+      generatedFile: virtualPaths.get(mod.id) ?? entryFile,
+      fileName: mod.fileName,
+      source: mod.source,
+      sourceMap: mod.sourceMap
+    }))
+  };
+}
 function runScriptCommand(argv, stdout, stderr, cwd, hasCustomIo = false) {
   let input;
   for (const arg of argv) {
@@ -181753,10 +183382,25 @@ ${USAGE}`);
 `);
     return 1;
   }
-  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap: false });
+  const compiled = compileFileSource(input, source, stderr, {
+    allowSha1Prompt: true,
+    sourceMap: true,
+    inlineSourceMap: true
+  });
   if (!compiled.ok || !compiled.result)
     return 1;
   const result = compiled.result;
+  const cleanedSource = compiled.source ?? source;
+  const graphModules = result.modules && result.modules.length > 0 ? result.modules : [
+    {
+      id: result.entryId ?? resolve2(cwd, input),
+      fileName: input,
+      source: cleanedSource,
+      code: result.code,
+      imports: [],
+      ...result.sourceMap ? { sourceMap: result.sourceMap } : {}
+    }
+  ];
   const safetyWarnings = result.warnings.filter((warning) => warning.code === "POTENTIALLY_MALICIOUS" || warning.code === "INFINITE_LOOP");
   const isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   if (safetyWarnings.length > 0 && isTty) {
@@ -181770,9 +183414,16 @@ ${USAGE}`);
   let tempFile = "";
   try {
     tempDir = mkdtempSync(join2(tmpdir(), "tragc-run-"));
-    tempFile = join2(tempDir, "script.mjs");
-    writeFileSync2(tempFile, result.code, "utf8");
+    const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "script.mjs");
+    tempFile = materialized.entryFile;
     const inheritStdio = !hasCustomIo && isTty;
+    const mapError = (text) => text ? mapRuntimeStack(text, {
+      fileName: input,
+      source: cleanedSource,
+      sourceMap: result.sourceMap,
+      generatedFile: tempFile,
+      modules: materialized.modules
+    }) : text;
     const bunGlobal = globalThis.Bun;
     if (!inheritStdio && bunGlobal) {
       const proc = bunGlobal.spawnSync([process.execPath, tempFile], {
@@ -181781,7 +183432,7 @@ ${USAGE}`);
         stderr: "pipe"
       });
       const outText = new TextDecoder().decode(proc.stdout);
-      const errText = new TextDecoder().decode(proc.stderr);
+      const errText = mapError(new TextDecoder().decode(proc.stderr));
       if (outText)
         stdout(outText);
       if (errText)
@@ -181790,14 +183441,16 @@ ${USAGE}`);
     }
     const child = spawnSync(process.execPath, [tempFile], {
       cwd,
-      stdio: inheritStdio ? "inherit" : ["ignore", "pipe", "pipe"],
+      stdio: inheritStdio ? ["inherit", "inherit", "pipe"] : ["ignore", "pipe", "pipe"],
       encoding: "utf8"
     });
     if (!inheritStdio) {
       if (child.stdout)
         stdout(String(child.stdout));
       if (child.stderr)
-        stderr(String(child.stderr));
+        stderr(mapError(String(child.stderr)));
+    } else if (child.stderr) {
+      stderr(mapError(String(child.stderr)));
     }
     if (child.error) {
       stderr(`tragc: failed to run '${input}': ${child.error.message}
@@ -181831,6 +183484,146 @@ function readLineFromStdin() {
     bytes.push(byte);
   }
   return Buffer.from(bytes).toString("utf8");
+}
+function runExeCommand(argv, stdout, stderr, cwd) {
+  let input;
+  let output;
+  for (let i = 0;i < argv.length; i++) {
+    const arg = argv[i];
+    switch (arg) {
+      case "-h":
+      case "--help":
+        stdout(USAGE);
+        return 0;
+      case "-o":
+      case "--output": {
+        const next = argv[++i];
+        if (!next) {
+          stderr(`tragc: option '${arg}' requires a file path
+`);
+          return 1;
+        }
+        output = next;
+        break;
+      }
+      default:
+        if (arg.startsWith("--output=")) {
+          output = arg.slice("--output=".length);
+          break;
+        }
+        if (arg.startsWith("-")) {
+          stderr(`tragc: unknown option '${arg}'
+${USAGE}`);
+          return 1;
+        }
+        if (input !== undefined) {
+          stderr(`tragc: multiple input files are not supported
+${USAGE}`);
+          return 1;
+        }
+        input = arg;
+        break;
+    }
+  }
+  if (!input) {
+    stderr(`tragc: missing input file
+${USAGE}`);
+    return 1;
+  }
+  const entryPath = resolve2(cwd, input);
+  let source;
+  try {
+    source = readFileSync2(entryPath, "utf8");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    stderr(`tragc: cannot read '${input}': ${message}
+`);
+    return 1;
+  }
+  const bunCheck = spawnSync("bun", ["--version"], { encoding: "utf8" });
+  if (bunCheck.error || bunCheck.status !== 0) {
+    stderr("tragc: `tragc exe` requires the Bun runtime, which could not be found on PATH.\n" + `Install Bun from https://bun.sh and try again.
+`);
+    return 1;
+  }
+  let compiled;
+  try {
+    compiled = compileModuleGraph(stripFrontMatter(source), entryPath, {
+      sourceMap: false
+    });
+  } catch (error) {
+    if (error instanceof CompileError) {
+      stderr(`${error.diagnostics.map(formatDiagnostic).join(`
+`)}
+`);
+      return 1;
+    }
+    stderr(`tragc: cannot compile '${input}': ${error instanceof Error ? error.message : String(error)}
+`);
+    return 1;
+  }
+  const graph = compiled.modules ?? [];
+  const entryId = compiled.entryId;
+  const outputPath = resolve2(cwd, output ?? stripModuleExtension(input) ?? input);
+  let tempDir = "";
+  try {
+    tempDir = mkdtempSync(join2(tmpdir(), "tragc-exe-"));
+    const entryVirtual = join2(tempDir, "entry.mjs");
+    const virtualPaths = new Map;
+    let dependencyIndex = 0;
+    for (const mod of graph) {
+      if (mod.id === entryId) {
+        virtualPaths.set(mod.id, entryVirtual);
+      } else {
+        virtualPaths.set(mod.id, join2(tempDir, "modules", `m${dependencyIndex++}.js`));
+      }
+    }
+    if (!entryId || !virtualPaths.has(entryId)) {
+      virtualPaths.set(entryId ?? "", entryVirtual);
+    }
+    for (const mod of graph) {
+      const thisPath = virtualPaths.get(mod.id) ?? entryVirtual;
+      let code = mod.code;
+      const thisDir = pathDirname(thisPath);
+      for (const imp of mod.imports) {
+        if (!imp.targetId)
+          continue;
+        const targetPath = virtualPaths.get(imp.targetId);
+        if (!targetPath)
+          continue;
+        const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
+        let rel = relativePath(thisDir, targetPath).split(sep2).join("/");
+        if (!rel.startsWith("."))
+          rel = `./${rel}`;
+        const needle = `from ${JSON.stringify(fromSpec)};`;
+        code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
+      }
+      mkdirSync2(pathDirname(thisPath), { recursive: true });
+      writeFileSync2(thisPath, code, "utf8");
+    }
+    mkdirSync2(pathDirname(outputPath), { recursive: true });
+    const build = spawnSync("bun", ["build", entryVirtual, "--compile", "--outfile", outputPath], { cwd: tempDir, encoding: "utf8" });
+    if (build.error || build.status !== 0) {
+      const details = [build.stderr, build.stdout].filter(Boolean).join(`
+`).trim();
+      stderr(`tragc: failed to build executable '${outputPath}'${details ? `:
+${details}` : `
+`}
+`);
+      return 1;
+    }
+    return 0;
+  } catch (error) {
+    stderr(`tragc: failed to build executable: ${error instanceof Error ? error.message : String(error)}
+`);
+    return 1;
+  } finally {
+    if (tempDir !== "") {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
 }
 function runFmtCommand(argv, stdout, stderr, cwd) {
   let target;
@@ -181982,6 +183775,9 @@ function main(argv, io = {}) {
   if (argv[0] === "run") {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
     return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
+  }
+  if (argv[0] === "exe") {
+    return runExeCommand(argv.slice(1), stdout, stderr, cwd);
   }
   if (argv[0] === "repl") {
     return runReplCommand(stdout, stderr, cwd);

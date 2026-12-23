@@ -560,12 +560,14 @@ export interface IndexExpression extends BaseNode {
   optional?: boolean;
 }
 
-/** Inclusive (`1..5`) or exclusive (`1...5`) integer range. */
+/** Inclusive (`1..5`) or exclusive (`1...5` / `1..<5`) integer range. */
 export interface RangeExpression extends BaseNode {
   kind: "RangeExpression";
   start: Expression;
   end: Expression;
   inclusive: boolean;
+  /** Optional positive stride from the `step` modifier (`0..10 step 2`). */
+  step?: Expression;
 }
 
 export interface SpreadExpression extends BaseNode {
