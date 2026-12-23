@@ -182901,7 +182901,7 @@ function buildProject(options) {
 
 // src/cli.ts
 import { relative as relativePath, dirname as pathDirname } from "node:path";
-var VERSION = "1.4.0";
+var VERSION = "1.4.1";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
