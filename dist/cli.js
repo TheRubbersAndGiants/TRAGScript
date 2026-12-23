@@ -167701,21 +167701,21 @@ var require_dist2 = __commonJS(function(exports) {
 // src/cli.ts
 import {
   existsSync as existsSync3,
-  mkdirSync as mkdirSync3,
+  mkdirSync as mkdirSync4,
   mkdtempSync,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   readSync,
   realpathSync,
   rmSync,
   statSync as statSync3,
   watch as fsWatch,
-  writeFileSync as writeFileSync3
+  writeFileSync as writeFileSync4
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname as dirname3, extname as extname2, join as join3, resolve as resolve3, sep as sep3 } from "node:path";
+import { dirname as dirname4, extname as extname2, join as join4, resolve as resolve4, sep as sep3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/build.ts
@@ -185181,13 +185181,205 @@ function runSwitchCommand(argv, stdout, stderr, cwd) {
   return result.exitCode;
 }
 
+// src/tgsproj.ts
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
+var encoder = new TextEncoder;
+var decoder = new TextDecoder;
+function crc32(buf) {
+  let crc = 4294967295;
+  for (let i = 0;i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0;j < 8; j++) {
+      const mask = -(crc & 1);
+      crc = crc >>> 1 ^ 3988292384 & mask;
+    }
+  }
+  return (crc ^ 4294967295) >>> 0;
+}
+function readU16(buf, off) {
+  return buf[off] | buf[off + 1] << 8;
+}
+function readU32(buf, off) {
+  return (buf[off] | buf[off + 1] << 8 | buf[off + 2] << 16 | buf[off + 3] << 24) >>> 0;
+}
+function unzipStore(buf) {
+  const out = {};
+  let eocdOff = -1;
+  for (let i = Math.max(0, buf.length - 65557);i <= buf.length - 22; i++) {
+    if (readU32(buf, i) === 101010256)
+      eocdOff = i;
+  }
+  if (eocdOff === -1)
+    throw new Error("Invalid zip: EOCD not found");
+  const total = readU16(buf, eocdOff + 10);
+  let cdOff = readU32(buf, eocdOff + 16);
+  for (let i = 0;i < total; i++) {
+    if (readU32(buf, cdOff) !== 33639248)
+      throw new Error("Invalid zip: bad central dir");
+    const method = readU16(buf, cdOff + 10);
+    const crc = readU32(buf, cdOff + 16);
+    const compSize = readU32(buf, cdOff + 20);
+    const uncompSize = readU32(buf, cdOff + 24);
+    const nameLen = readU16(buf, cdOff + 28);
+    const extraLen = readU16(buf, cdOff + 30);
+    const commentLen = readU16(buf, cdOff + 32);
+    const localOff = readU32(buf, cdOff + 42);
+    const name = decoder.decode(buf.slice(cdOff + 46, cdOff + 46 + nameLen));
+    cdOff += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith("/"))
+      continue;
+    if (readU32(buf, localOff) !== 67324752)
+      throw new Error(`Invalid zip: bad local header for ${name}`);
+    const lhNameLen = readU16(buf, localOff + 26);
+    const lhExtraLen = readU16(buf, localOff + 28);
+    const dataStart = localOff + 30 + lhNameLen + lhExtraLen;
+    const data = buf.slice(dataStart, dataStart + compSize);
+    if (method !== 0) {
+      throw new Error(`Unsupported zip compression method ${method} for ${name} (expected store)`);
+    }
+    const actualCrc = crc32(data);
+    if (actualCrc !== crc || data.length !== uncompSize) {
+      throw new Error(`Zip CRC/size mismatch for ${name}`);
+    }
+    out[name] = data;
+  }
+  return out;
+}
+function defaultMainScript() {
+  return `// TRAGScript Studio entry script.
+// This file is the run/app entry point for the project.
+say("TRAGScript Studio project")
+`;
+}
+function normalizeNode(raw) {
+  return {
+    id: String(raw.id),
+    name: String(raw.name),
+    kind: String(raw.kind),
+    x: Number(raw.x ?? 0),
+    y: Number(raw.y ?? 0),
+    z: Number(raw.z ?? 0),
+    w: Number(raw.w ?? 120),
+    h: Number(raw.h ?? 60),
+    d: Number(raw.d ?? 60),
+    rotY: Number(raw.rotY ?? 0),
+    color: String(raw.color ?? "#4f8cff"),
+    text: String(raw.text ?? raw.name ?? ""),
+    script: String(raw.script ?? ""),
+    extendsScript: String(raw.extendsScript ?? "")
+  };
+}
+function createEmptyProject(name, mode) {
+  return {
+    name,
+    mode,
+    width: 960,
+    height: 600,
+    toolbarPosition: "top",
+    version: "1.6.0",
+    nodes: [],
+    scripts: {
+      "scripts/main.trag": defaultMainScript()
+    }
+  };
+}
+function normalizeProject(input) {
+  const mode = input.mode === "3d" ? "3d" : "2d";
+  const base = createEmptyProject(input.name ?? "Untitled", mode);
+  const scripts = { ...base.scripts, ...input.scripts ?? {} };
+  if (!scripts["scripts/main.trag"])
+    scripts["scripts/main.trag"] = defaultMainScript();
+  const nodes = Array.isArray(input.nodes) ? input.nodes.map((n) => normalizeNode(n)) : [];
+  return {
+    name: String(input.name ?? base.name),
+    mode,
+    width: Number(input.width ?? base.width),
+    height: Number(input.height ?? base.height),
+    toolbarPosition: input.toolbarPosition === "left" ? "left" : "top",
+    version: "1.6.0",
+    nodes,
+    scripts
+  };
+}
+function projectToZipEntries(project) {
+  const normalized = normalizeProject(project);
+  const manifest = {
+    name: normalized.name,
+    mode: normalized.mode,
+    width: normalized.width,
+    height: normalized.height,
+    toolbarPosition: normalized.toolbarPosition,
+    version: "1.6.0"
+  };
+  const world = { nodes: normalized.nodes };
+  const entries = {
+    "project.json": encoder.encode(JSON.stringify(manifest, null, 2) + `
+`),
+    "world.json": encoder.encode(JSON.stringify(world, null, 2) + `
+`)
+  };
+  const scriptNames = Object.keys(normalized.scripts).sort();
+  for (const name of scriptNames) {
+    const normalizedName = name.startsWith("scripts/") ? name : `scripts/${name.replace(/^\/+/, "")}`;
+    entries[normalizedName] = encoder.encode(normalized.scripts[name] ?? "");
+  }
+  if (!entries["scripts/main.trag"])
+    entries["scripts/main.trag"] = encoder.encode(defaultMainScript());
+  return entries;
+}
+function unpackProject(buf) {
+  const entries = unzipStore(buf);
+  const manifestRaw = entries["project.json"];
+  const worldRaw = entries["world.json"];
+  if (!manifestRaw)
+    throw new Error("Invalid .tgsproj: missing project.json");
+  if (!worldRaw)
+    throw new Error("Invalid .tgsproj: missing world.json");
+  const manifest = JSON.parse(decoder.decode(manifestRaw));
+  const world = JSON.parse(decoder.decode(worldRaw));
+  const scripts = {};
+  for (const [name, data] of Object.entries(entries)) {
+    if (name.startsWith("scripts/") && name.endsWith(".trag")) {
+      scripts[name] = decoder.decode(data);
+    }
+  }
+  return normalizeProject({
+    name: manifest.name,
+    mode: manifest.mode,
+    width: manifest.width,
+    height: manifest.height,
+    toolbarPosition: manifest.toolbarPosition,
+    version: manifest.version ?? "1.6.0",
+    nodes: Array.isArray(world.nodes) ? world.nodes : [],
+    scripts
+  });
+}
+function readProjectFile(filePath) {
+  const abs = resolve3(filePath);
+  const data = readFileSync3(abs);
+  return unpackProject(new Uint8Array(data));
+}
+function unpackProjectToDir(filePath, outDir) {
+  const project = readProjectFile(filePath);
+  mkdirSync3(outDir, { recursive: true });
+  const entries = projectToZipEntries(project);
+  for (const [name, data] of Object.entries(entries)) {
+    const full = join3(outDir, name);
+    mkdirSync3(dirname3(full), { recursive: true });
+    writeFileSync3(full, data);
+  }
+  return project;
+}
+
 // src/cli.ts
-var VERSION = "1.5.0";
+var VERSION = "1.6.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
-       tragc run <file.trag|file.tragscript>
-       tragc exe <file.trag|file.tragscript> [-o <outfile>]
+       tragc run <file.trag|file.tragscript|project.tgsproj>
+       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
+       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
        tragc repl
        tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
        tragc switch <file|dir> [--out <dir>] [--overwrite]
@@ -185215,12 +185407,14 @@ Serve options:
   and injects a live-reload client into HTML pages.
 
 Run options:
-  <file>               Compile to a temporary .mjs module and run it
-  --sourcemap          Emit a source map next to the temporary module
+  <file>               Compile and run a .trag/.tragscript file, or a .tgsproj
+                       (runs scripts/main.trag from the unpacked project)
 
-Exe options:
-  <file>               Compile the script and its imports into a standalone executable
-  -o, --output <file>  Output executable path (default: input without .trag)
+App options:
+  <file>               Compile into a standalone native executable via Bun
+  -o, --output <file>  Output executable path (default: input without extension)
+                       Accepts .trag/.tragscript or .tgsproj (bundles scripts/main.trag)
+                       'tragc exe' is a backwards-compatible alias for 'tragc app'.
 
 REPL options:
   :type <expr>         Show inferred type
@@ -185281,7 +185475,7 @@ function compileFileSource(input, source, stderr, options = {}) {
       if (ans === "y" || ans === "yes") {
         const updated = cleaned.replace(/\bsha1\b/g, "sha256");
         if (updated !== cleaned) {
-          writeFileSync3(input, updated, "utf8");
+          writeFileSync4(input, updated, "utf8");
           cleaned = updated;
           result = compile3(cleaned, {
             fileName: input,
@@ -185499,7 +185693,7 @@ ${USAGE}`);
       return;
     }
     const relativePath = pathname.replace(/^\/+/, "");
-    const candidate = resolve3(serveRoot, relativePath || "index.html");
+    const candidate = resolve4(serveRoot, relativePath || "index.html");
     const rootWithSep = serveRoot.endsWith(sep3) ? serveRoot : `${serveRoot}${sep3}`;
     if (candidate !== serveRoot && !candidate.startsWith(rootWithSep)) {
       response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
@@ -185509,7 +185703,7 @@ ${USAGE}`);
     let filePath = candidate;
     try {
       if (existsSync3(filePath) && statSync3(filePath).isDirectory()) {
-        filePath = join3(filePath, "index.html");
+        filePath = join4(filePath, "index.html");
       }
     } catch {}
     if (!existsSync3(filePath)) {
@@ -185522,10 +185716,10 @@ ${USAGE}`);
     let body;
     try {
       if (extension === ".html" || extension === ".htm") {
-        const html = stripFrontMatter(readFileSync3(filePath, "utf8"));
+        const html = stripFrontMatter(readFileSync4(filePath, "utf8"));
         body = injectLiveReload(html);
       } else {
-        body = readFileSync3(filePath);
+        body = readFileSync4(filePath);
       }
     } catch (error) {
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
@@ -185609,7 +185803,7 @@ ${USAGE}`);
   return 0;
 }
 function materializeModuleGraph(modules, entryId, tempDir, entryName) {
-  const entryFile = join3(tempDir, entryName);
+  const entryFile = join4(tempDir, entryName);
   const virtualPaths = new Map;
   let dependencyIndex = 0;
   const effectiveEntryId = entryId ?? modules[0]?.id ?? "";
@@ -185617,7 +185811,7 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
     if (mod.id === effectiveEntryId) {
       virtualPaths.set(mod.id, entryFile);
     } else {
-      virtualPaths.set(mod.id, join3(tempDir, "modules", `m${dependencyIndex++}.mjs`));
+      virtualPaths.set(mod.id, join4(tempDir, "modules", `m${dependencyIndex++}.mjs`));
     }
   }
   if (effectiveEntryId && !virtualPaths.has(effectiveEntryId)) {
@@ -185640,8 +185834,8 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
       const needle = `from ${JSON.stringify(fromSpec)};`;
       code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
     }
-    mkdirSync3(pathDirname(thisPath), { recursive: true });
-    writeFileSync3(thisPath, code, "utf8");
+    mkdirSync4(pathDirname(thisPath), { recursive: true });
+    writeFileSync4(thisPath, code, "utf8");
   }
   return {
     entryFile,
@@ -185682,28 +185876,55 @@ ${USAGE}`);
 ${USAGE}`);
     return 1;
   }
+  let projectTempDir = "";
+  let effectiveInput = input;
+  if (input.toLowerCase().endsWith(".tgsproj")) {
+    try {
+      projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
+      unpackProjectToDir(resolve4(cwd, input), projectTempDir);
+      effectiveInput = join4(projectTempDir, "scripts", "main.trag");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr(`tragc: cannot open project '${input}': ${message}
+`);
+      if (projectTempDir)
+        try {
+          rmSync(projectTempDir, { recursive: true, force: true });
+        } catch {}
+      return 1;
+    }
+  }
   let source;
   try {
-    source = readFileSync3(input, "utf8");
+    source = readFileSync4(resolve4(cwd, effectiveInput), "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    stderr(`tragc: cannot read '${input}': ${message}
+    stderr(`tragc: cannot read '${effectiveInput}': ${message}
 `);
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
     return 1;
   }
-  const compiled = compileFileSource(input, source, stderr, {
+  const compiled = compileFileSource(effectiveInput, source, stderr, {
     allowSha1Prompt: true,
     sourceMap: true,
     inlineSourceMap: true
   });
-  if (!compiled.ok || !compiled.result)
+  if (!compiled.ok || !compiled.result) {
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
     return 1;
+  }
   const result = compiled.result;
   const cleanedSource = compiled.source ?? source;
   const graphModules = result.modules && result.modules.length > 0 ? result.modules : [
     {
-      id: result.entryId ?? resolve3(cwd, input),
-      fileName: input,
+      id: result.entryId ?? resolve4(cwd, effectiveInput),
+      fileName: effectiveInput,
       source: cleanedSource,
       code: result.code,
       imports: [],
@@ -185716,18 +185937,22 @@ ${USAGE}`);
     stdout("Are you sure you want to run this script? [y/N] ");
     const answer = readLineFromStdin();
     if (!/^y(?:es)?$/i.test(answer.trim())) {
+      if (projectTempDir)
+        try {
+          rmSync(projectTempDir, { recursive: true, force: true });
+        } catch {}
       return 1;
     }
   }
   let tempDir = "";
   let tempFile = "";
   try {
-    tempDir = mkdtempSync(join3(tmpdir(), "tragc-run-"));
+    tempDir = mkdtempSync(join4(tmpdir(), "tragc-run-"));
     const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "script.mjs");
     tempFile = materialized.entryFile;
     const inheritStdio = !hasCustomIo && isTty;
     const mapError = (text) => text ? mapRuntimeStack(text, {
-      fileName: input,
+      fileName: effectiveInput,
       source: cleanedSource,
       sourceMap: result.sourceMap,
       generatedFile: tempFile,
@@ -185771,6 +185996,11 @@ ${USAGE}`);
     if (tempDir !== "") {
       try {
         rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+    if (projectTempDir !== "") {
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
       } catch {}
     }
   }
@@ -185839,20 +186069,48 @@ ${USAGE}`);
 ${USAGE}`);
     return 1;
   }
-  const entryPath = resolve3(cwd, input);
+  let projectTempDir = "";
+  let effectiveInput = input;
+  let effectiveCwd = cwd;
+  if (input.toLowerCase().endsWith(".tgsproj")) {
+    try {
+      projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
+      unpackProjectToDir(resolve4(cwd, input), projectTempDir);
+      effectiveInput = join4(projectTempDir, "scripts", "main.trag");
+      effectiveCwd = projectTempDir;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr(`tragc: cannot open project '${input}': ${message}
+`);
+      if (projectTempDir)
+        try {
+          rmSync(projectTempDir, { recursive: true, force: true });
+        } catch {}
+      return 1;
+    }
+  }
+  const entryPath = resolve4(cwd, effectiveInput);
   let source;
   try {
-    source = readFileSync3(entryPath, "utf8");
+    source = readFileSync4(entryPath, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    stderr(`tragc: cannot read '${input}': ${message}
+    stderr(`tragc: cannot read '${effectiveInput}': ${message}
 `);
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
     return 1;
   }
   const bunCheck = spawnSync("bun", ["--version"], { encoding: "utf8" });
   if (bunCheck.error || bunCheck.status !== 0) {
-    stderr("tragc: `tragc exe` requires the Bun runtime, which could not be found on PATH.\n" + `Install Bun from https://bun.sh and try again.
-`);
+    stderr("tragc: `tragc app` requires the Bun runtime, which could not be found on PATH.\n" + `Install Bun from https://bun.sh and try again.
+` + "(Note: `tragc exe` is a backwards-compatible alias for `tragc app`.)\n");
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
     return 1;
   }
   let compiled;
@@ -185865,26 +186123,35 @@ ${USAGE}`);
       stderr(`${error.diagnostics.map(formatDiagnostic).join(`
 `)}
 `);
+      if (projectTempDir)
+        try {
+          rmSync(projectTempDir, { recursive: true, force: true });
+        } catch {}
       return 1;
     }
     stderr(`tragc: cannot compile '${input}': ${error instanceof Error ? error.message : String(error)}
 `);
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
     return 1;
   }
   const graph = compiled.modules ?? [];
   const entryId = compiled.entryId;
-  const outputPath = resolve3(cwd, output ?? stripModuleExtension(input) ?? input);
+  const defaultOutBase = input.toLowerCase().endsWith(".tgsproj") ? input.replace(/\.tgsproj$/i, "") : stripModuleExtension(input) ?? input;
+  const outputPath = resolve4(cwd, output ?? defaultOutBase);
   let tempDir = "";
   try {
-    tempDir = mkdtempSync(join3(tmpdir(), "tragc-exe-"));
-    const entryVirtual = join3(tempDir, "entry.mjs");
+    tempDir = mkdtempSync(join4(tmpdir(), "tragc-app-"));
+    const entryVirtual = join4(tempDir, "entry.mjs");
     const virtualPaths = new Map;
     let dependencyIndex = 0;
     for (const mod of graph) {
       if (mod.id === entryId) {
         virtualPaths.set(mod.id, entryVirtual);
       } else {
-        virtualPaths.set(mod.id, join3(tempDir, "modules", `m${dependencyIndex++}.js`));
+        virtualPaths.set(mod.id, join4(tempDir, "modules", `m${dependencyIndex++}.js`));
       }
     }
     if (!entryId || !virtualPaths.has(entryId)) {
@@ -185907,10 +186174,10 @@ ${USAGE}`);
         const needle = `from ${JSON.stringify(fromSpec)};`;
         code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
       }
-      mkdirSync3(pathDirname(thisPath), { recursive: true });
-      writeFileSync3(thisPath, code, "utf8");
+      mkdirSync4(pathDirname(thisPath), { recursive: true });
+      writeFileSync4(thisPath, code, "utf8");
     }
-    mkdirSync3(pathDirname(outputPath), { recursive: true });
+    mkdirSync4(pathDirname(outputPath), { recursive: true });
     const build = spawnSync("bun", ["build", entryVirtual, "--compile", "--outfile", outputPath], { cwd: tempDir, encoding: "utf8" });
     if (build.error || build.status !== 0) {
       const details = [build.stderr, build.stdout].filter(Boolean).join(`
@@ -185921,6 +186188,8 @@ ${details}` : `
 `);
       return 1;
     }
+    stdout(`Built ${outputPath}
+`);
     return 0;
   } catch (error) {
     stderr(`tragc: failed to build executable: ${error instanceof Error ? error.message : String(error)}
@@ -185930,6 +186199,11 @@ ${details}` : `
     if (tempDir !== "") {
       try {
         rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    }
+    if (projectTempDir !== "") {
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
       } catch {}
     }
   }
@@ -185943,7 +186217,7 @@ function collectTragFiles2(root, testOnly) {
       for (const entry of readdirSync3(current).sort()) {
         if (CLI_IGNORED_DIRS.has(entry))
           continue;
-        walk(join3(current, entry));
+        walk(join4(current, entry));
       }
       return;
     }
@@ -185989,7 +186263,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
 `);
     return 1;
   }
-  const root = resolve3(cwd, target);
+  const root = resolve4(cwd, target);
   if (!existsSync3(root)) {
     stderr(`tragc fmt: cannot read '${target}': no such file or directory
 `);
@@ -186010,7 +186284,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
     return 0;
   let needsFormatting = 0;
   for (const file of files) {
-    const src = readFileSync3(file, "utf8");
+    const src = readFileSync4(file, "utf8");
     const formatted = formatSource(src, { semicolons });
     if (formatted === src) {
       if (!check)
@@ -186024,7 +186298,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
 `);
       continue;
     }
-    writeFileSync3(file, formatted, "utf8");
+    writeFileSync4(file, formatted, "utf8");
     stdout(`formatted ${file}
 `);
   }
@@ -186049,7 +186323,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
     }
     target = arg;
   }
-  const root = resolve3(cwd, target ?? ".");
+  const root = resolve4(cwd, target ?? ".");
   if (!existsSync3(root)) {
     stderr(`tragc test: cannot read '${target ?? root}': no such file or directory
 `);
@@ -186068,7 +186342,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
   for (const file of files) {
     let source;
     try {
-      source = readFileSync3(file, "utf8");
+      source = readFileSync4(file, "utf8");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr(`tragc test: cannot read '${file}': ${message}
@@ -186088,7 +186362,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
     const cleanedSource = compiled.source ?? source;
     const graphModules = result.modules && result.modules.length > 0 ? result.modules : [
       {
-        id: result.entryId ?? resolve3(cwd, file),
+        id: result.entryId ?? resolve4(cwd, file),
         fileName: file,
         source: cleanedSource,
         code: result.code,
@@ -186098,7 +186372,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
     ];
     let tempDir = "";
     try {
-      tempDir = mkdtempSync(join3(tmpdir(), "tragc-test-"));
+      tempDir = mkdtempSync(join4(tmpdir(), "tragc-test-"));
       const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "test.mjs");
       const tempFile = materialized.entryFile;
       const mapError = (text) => text ? mapRuntimeStack(text, {
@@ -186230,7 +186504,7 @@ function main(argv, io = {}) {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
     return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
   }
-  if (argv[0] === "exe") {
+  if (argv[0] === "app" || argv[0] === "exe") {
     return runExeCommand(argv.slice(1), stdout, stderr, cwd);
   }
   if (argv[0] === "repl") {
@@ -186318,7 +186592,7 @@ ${USAGE}`);
   }
   let source;
   try {
-    source = readFileSync3(input, "utf8");
+    source = readFileSync4(input, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -186341,13 +186615,13 @@ ${USAGE}`);
   }
   const outputPath = output ?? defaultOutputPath(input);
   try {
-    mkdirSync3(dirname3(outputPath), { recursive: true });
+    mkdirSync4(dirname4(outputPath), { recursive: true });
     const code = sourceMap && result.sourceMap ? result.code + `
 //# sourceMappingURL=` + outputPath.split("/").pop() + `.map
 ` : result.code;
-    writeFileSync3(outputPath, code, "utf8");
+    writeFileSync4(outputPath, code, "utf8");
     if (sourceMap && result.sourceMap)
-      writeFileSync3(outputPath + ".map", result.sourceMap, "utf8");
+      writeFileSync4(outputPath + ".map", result.sourceMap, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}
@@ -186367,7 +186641,7 @@ function isMainModule() {
   try {
     return realpathSync(entry) === realpathSync(selfPath);
   } catch {
-    return resolve3(entry) === resolve3(selfPath);
+    return resolve4(entry) === resolve4(selfPath);
   }
 }
 if (isMainModule()) {

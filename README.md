@@ -105,10 +105,10 @@ Use `try`/`catch`/`finally` and `throw` for errors. Functions become asynchronou
 tragc run hello.trag          # compile and execute with source-mapped errors
 tragc hello.trag -o hello.js  # emit ES2022 JavaScript
 tragc build                   # compile a web project
-tragc exe hello.trag -o hello # bundle a standalone executable (requires Bun)
+tragc app hello.trag -o hello # bundle a standalone executable (requires Bun)
 ```
 
-`tragc run` executes a script immediately. `tragc build` compiles a folder for the web, and `tragc exe` bundles the entry script and its imports into a standalone executable. The compiler output is plain ES2022 JavaScript, so it also runs in browsers and Node/Bun after emitting files.
+`tragc run` executes a script immediately. `tragc build` compiles a folder for the web, and `tragc app` bundles the entry script and its imports into a standalone native executable (`tragc exe` is a backwards-compatible alias). The compiler output is plain ES2022 JavaScript, so it also runs in browsers and Node/Bun after emitting files.
 
 ## Install
 
@@ -126,17 +126,20 @@ tragc <file.trag|file.tragscript>
 tragc <file.trag|file.tragscript> -o <out.js>
 tragc <file.trag|file.tragscript> --stdout
 tragc <file.trag|file.tragscript> --check
-tragc run <file.trag|file.tragscript>
-tragc exe <file.trag|file.tragscript> [-o <outfile>]
+tragc run <file.trag|file.tragscript|project.tgsproj>
+tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
+tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]  # alias for app
 tragc fmt <file|dir> [--check]
 tragc switch <file|dir> [--out <dir>] [--overwrite]
 tragc test [path]
 tragc lsp
 ```
 
-`tragc run` compiles the script and its module graph to temporary `.mjs` modules and executes the entry. Compilation emits an inline V3 source map by default, and runtime stack frames are mapped back to the original `.trag`/`.tragscript` file, line, column, and source snippet. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
+`tragc run` compiles the script and its module graph to temporary `.mjs` modules and executes the entry. It also accepts a `.tgsproj` project file and runs `scripts/main.trag` from the unpacked project. Compilation emits an inline V3 source map by default, and runtime stack frames are mapped back to the original `.trag`/`.tragscript` file, line, column, and source snippet. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
 
-`tragc exe` bundles the entry script plus relative, `.trag_modules`, and `trag/*` library imports into a standalone executable using `bun build --compile` (Bun must be installed and on `PATH`).
+`tragc app` bundles the entry script plus relative, `.trag_modules`, and `trag/*` library imports into a standalone native executable using `bun build --compile` (Bun must be installed and on `PATH`). It also accepts a `.tgsproj` project (bundling `scripts/main.trag`). `tragc exe` is a backwards-compatible alias for `tragc app`.
+
+`.tgsproj` is a real ZIP archive (store + CRC32, no dependencies) containing `project.json`, `world.json` (`nodes: []` by default), and `scripts/main.trag` plus any `scripts/*.trag`.
 
 ### Building a web project
 
@@ -290,6 +293,17 @@ Each file runs in its own process with `trag/test` automatically executing regis
 
 The VS Code extension in [`editors/vscode/`](editors/vscode/) launches `tragc lsp` automatically for `.trag` and `.tragscript` files with zero external npm dependencies.
 
+
+## v1.6.0
+
+v1.6.0 renames `tragc exe` to `tragc app` and adds the `.tgsproj` project format.
+
+- **`tragc app` (primary)**: `tragc app <entry.trag|project.tgsproj> [-o <outfile>]` compiles a standalone native executable via Bun. `tragc exe` remains as a silent backwards-compatible alias.
+- **`.tgsproj` projects**: A real ZIP archive (store + CRC32, no dependencies) containing:
+  - `project.json` — `{ name, mode: "2d"|"3d", width, height, toolbarPosition, version }`
+  - `world.json` — `{ nodes: [] }` (empty by default; each node has `id,name,kind,x,y,z,w,h,d,rotY,color,text,script,extendsScript`)
+  - `scripts/main.trag` plus any user scripts in `scripts/*.trag`
+- **Run/app projects**: `tragc run mygame.tgsproj` and `tragc app mygame.tgsproj` unpack the project to a temp directory and use `scripts/main.trag` as the entry.
 ## v1.5.0
 
 v1.5.0 makes TRAGScript easier to adopt, test, format, and edit:

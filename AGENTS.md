@@ -1,25 +1,20 @@
-# TRAGScript — Agent Guide
+# TRAGScript Agent Notes
 
-## Repo Map (Read Only What You Need)
-- `src/lexer.ts`: Tokenizer, keywords, operators (`..`, `..<`, `is`, `gains`, `loses`), string interpolation `#{}`.
-- `src/ast.ts`: AST node types.
-- `src/parser.ts`: Recursive-descent parser (`{}` & `do..end`, `fn`/`fun`/`def`/`procedure`, structs, classes, enums, `match`, polyglot `*code` blocks).
-- `src/checker.ts`: Static type checker, built-in globals/methods, safety warnings, Levenshtein hints.
-- `src/codegen.ts`: AST -> ES2022 JS emitter, tree-shaken runtime helpers, inline source maps.
-- `src/compiler.ts`: Browser-safe `compile()` entrypoint (NEVER add static `node:*` imports here).
-- `src/stdlib.ts`: `trag/*` module map & resolver (must stay browser-bundleable via `bun build src/compiler.ts --target=browser`).
-- `src/cli.ts`: `tragc` CLI (`run`, `build`, `serve`, `fmt`, `repl`, `exe`).
-- `src/pkg.ts` & `src/lavender.ts`: `lav` / `lavender` package manager & `.trag_modules/` resolver.
-- `Lib/*.trag`: Built-in `trag/*` standard libraries.
-- `tests/*.test.ts`: Bun test suite.
-- `editors/vscode/`: VS Code syntax/extension (`package.json` version must match root `package.json`).
+## Key modules
+- `src/compiler.ts` — compile/transpile entrypoint (browser-safe build target).
+- `src/cli.ts` — `tragc` CLI (`build`, `serve`, `run`, `app`/`exe`, `repl`, `fmt`, `switch`, `test`, `lsp`).
+- `src/build.ts` — project build pipeline.
+- `src/switch.ts` — source-to-TRAGScript conversion (`tragc switch`).
+- `src/fmt.ts` — formatter (`tragc fmt`).
+- `src/lsp.ts` — stdio JSON-RPC language server (`tragc lsp`).
+- `src/tgsproj.ts` — pure-TypeScript `.tgsproj` ZIP (store + CRC32) reader/writer.
+- `src/stdlib.ts` — embedded `trag/*` stdlib sources (keep in sync with `Lib/*.trag`).
 
-## Strict Rules
-- **Browser Safety**: `src/compiler.ts` and `src/stdlib.ts` are bundled for browsers. Use dynamic `import("node:...")` inside runtime functions for Node/Bun-only `Lib/` modules (`trag/fs`, `trag/os`, `trag/http`, `trag/gui`).
-- **Additive TIMTOWTDI**: Never break existing syntax or tests (`v1.x` backwards compatibility).
-- **Token Efficiency**: Read targeted line ranges (`offset`/`limit`), batch edits cleanly, avoid re-reading unchanged files, and run verification once at the end.
+## v1.6.0 notes
+- `tragc app <entry.trag|project.tgsproj> [-o <outfile>]` is the primary native build command; `tragc exe` is a silent backwards-compatible alias.
+- `tragc run` and `tragc app` accept `.tgsproj` projects by unpacking to a temp dir and using `scripts/main.trag`.
+- `.tgsproj` is a real ZIP archive (store + CRC32, no dependencies) containing `project.json`, `world.json` (`nodes: []` by default), and `scripts/main.trag` plus any `scripts/*.trag`.
 
-## Verification (Run Once Before Finishing)
-```bash
-bun run typecheck && bun test && bun run build
-```
+## Constraints
+- Keep `bun build src/compiler.ts --target=browser` browser-safe.
+- Keep existing tests passing.

@@ -627,7 +627,7 @@ describe("v0.5.0 tragc run", () => {
       },
     });
     expect(help).toBe(0);
-    expect(stdout).toContain("tragc run <file.trag|file.tragscript>");
+    expect(stdout).toContain("tragc run <file.trag|file.tragscript|project.tgsproj>");
 
     let stderr = "";
     const missing = runCliMain(["run", "/definitely/missing.trag"], {

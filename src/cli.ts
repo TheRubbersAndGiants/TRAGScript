@@ -36,14 +36,16 @@ import { rewriteModuleSpecifier } from "./codegen.ts";
 import { formatSource } from "./fmt.ts";
 import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
+import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
-       tragc run <file.trag|file.tragscript>
-       tragc exe <file.trag|file.tragscript> [-o <outfile>]
+       tragc run <file.trag|file.tragscript|project.tgsproj>
+       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
+       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
        tragc repl
        tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
        tragc switch <file|dir> [--out <dir>] [--overwrite]
@@ -71,12 +73,14 @@ Serve options:
   and injects a live-reload client into HTML pages.
 
 Run options:
-  <file>               Compile to a temporary .mjs module and run it
-  --sourcemap          Emit a source map next to the temporary module
+  <file>               Compile and run a .trag/.tragscript file, or a .tgsproj
+                       (runs scripts/main.trag from the unpacked project)
 
-Exe options:
-  <file>               Compile the script and its imports into a standalone executable
-  -o, --output <file>  Output executable path (default: input without .trag)
+App options:
+  <file>               Compile into a standalone native executable via Bun
+  -o, --output <file>  Output executable path (default: input without extension)
+                       Accepts .trag/.tragscript or .tgsproj (bundles scripts/main.trag)
+                       'tragc exe' is a backwards-compatible alias for 'tragc app'.
 
 REPL options:
   :type <expr>         Show inferred type
@@ -616,21 +620,40 @@ function runScriptCommand(
     return 1;
   }
 
+  let projectTempDir = "";
+  let effectiveInput = input;
+  if (input.toLowerCase().endsWith(".tgsproj")) {
+    try {
+      projectTempDir = mkdtempSync(join(tmpdir(), "tragc-proj-"));
+      unpackProjectToDir(resolve(cwd, input), projectTempDir);
+      effectiveInput = join(projectTempDir, "scripts", "main.trag");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr(`tragc: cannot open project '${input}': ${message}\n`);
+      if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
+      return 1;
+    }
+  }
+
   let source: string;
   try {
-    source = readFileSync(input, "utf8");
+    source = readFileSync(resolve(cwd, effectiveInput), "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    stderr(`tragc: cannot read '${input}': ${message}\n`);
+    stderr(`tragc: cannot read '${effectiveInput}': ${message}\n`);
+    if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
     return 1;
   }
 
-  const compiled = compileFileSource(input, source, stderr, {
+  const compiled = compileFileSource(effectiveInput, source, stderr, {
     allowSha1Prompt: true,
     sourceMap: true,
     inlineSourceMap: true,
   });
-  if (!compiled.ok || !compiled.result) return 1;
+  if (!compiled.ok || !compiled.result) {
+    if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
+    return 1;
+  }
   const result = compiled.result;
   const cleanedSource = compiled.source ?? source;
   const graphModules: ModuleGraphEntry[] =
@@ -638,8 +661,8 @@ function runScriptCommand(
       ? result.modules
       : [
           {
-            id: result.entryId ?? resolve(cwd, input),
-            fileName: input,
+            id: result.entryId ?? resolve(cwd, effectiveInput),
+            fileName: effectiveInput,
             source: cleanedSource,
             code: result.code,
             imports: [],
@@ -657,6 +680,7 @@ function runScriptCommand(
     stdout("Are you sure you want to run this script? [y/N] ");
     const answer = readLineFromStdin();
     if (!/^y(?:es)?$/i.test(answer.trim())) {
+      if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
       return 1;
     }
   }
@@ -676,7 +700,7 @@ function runScriptCommand(
     const mapError = (text: string): string =>
       text
         ? mapRuntimeStack(text, {
-            fileName: input,
+            fileName: effectiveInput,
             source: cleanedSource,
             sourceMap: result.sourceMap,
             generatedFile: tempFile,
@@ -720,6 +744,13 @@ function runScriptCommand(
         rmSync(tempDir, { recursive: true, force: true });
       } catch {
         // Best-effort temp cleanup.
+      }
+    }
+    if (projectTempDir !== "") {
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort project temp cleanup.
       }
     }
   }
@@ -790,22 +821,42 @@ function runExeCommand(
     return 1;
   }
 
-  const entryPath = resolve(cwd, input);
+  let projectTempDir = "";
+  let effectiveInput = input;
+  let effectiveCwd = cwd;
+  if (input.toLowerCase().endsWith(".tgsproj")) {
+    try {
+      projectTempDir = mkdtempSync(join(tmpdir(), "tragc-proj-"));
+      unpackProjectToDir(resolve(cwd, input), projectTempDir);
+      effectiveInput = join(projectTempDir, "scripts", "main.trag");
+      effectiveCwd = projectTempDir;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr(`tragc: cannot open project '${input}': ${message}\n`);
+      if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
+      return 1;
+    }
+  }
+
+  const entryPath = resolve(cwd, effectiveInput);
   let source: string;
   try {
     source = readFileSync(entryPath, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    stderr(`tragc: cannot read '${input}': ${message}\n`);
+    stderr(`tragc: cannot read '${effectiveInput}': ${message}\n`);
+    if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
     return 1;
   }
 
   const bunCheck = spawnSync("bun", ["--version"], { encoding: "utf8" });
   if (bunCheck.error || bunCheck.status !== 0) {
     stderr(
-      "tragc: `tragc exe` requires the Bun runtime, which could not be found on PATH.\n" +
-        "Install Bun from https://bun.sh and try again.\n",
+      "tragc: `tragc app` requires the Bun runtime, which could not be found on PATH.\n" +
+        "Install Bun from https://bun.sh and try again.\n" +
+        "(Note: `tragc exe` is a backwards-compatible alias for `tragc app`.)\n",
     );
+    if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
     return 1;
   }
 
@@ -817,24 +868,26 @@ function runExeCommand(
   } catch (error) {
     if (error instanceof CompileError) {
       stderr(`${error.diagnostics.map(formatDiagnostic).join("\n")}\n`);
+      if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
       return 1;
     }
     stderr(
       `tragc: cannot compile '${input}': ${error instanceof Error ? error.message : String(error)}\n`,
     );
+    if (projectTempDir) try { rmSync(projectTempDir, { recursive: true, force: true }); } catch {}
     return 1;
   }
 
   const graph = compiled.modules ?? [];
   const entryId = compiled.entryId;
-  const outputPath = resolve(
-    cwd,
-    output ?? stripModuleExtension(input) ?? input,
-  );
+  const defaultOutBase = input.toLowerCase().endsWith(".tgsproj")
+    ? input.replace(/\.tgsproj$/i, "")
+    : (stripModuleExtension(input) ?? input);
+  const outputPath = resolve(cwd, output ?? defaultOutBase);
 
   let tempDir = "";
   try {
-    tempDir = mkdtempSync(join(tmpdir(), "tragc-exe-"));
+    tempDir = mkdtempSync(join(tmpdir(), "tragc-app-"));
     const entryVirtual = join(tempDir, "entry.mjs");
     const virtualPaths = new Map<string, string>();
     let dependencyIndex = 0;
@@ -885,6 +938,7 @@ function runExeCommand(
       );
       return 1;
     }
+    stdout(`Built ${outputPath}\n`);
     return 0;
   } catch (error) {
     stderr(
@@ -895,6 +949,13 @@ function runExeCommand(
     if (tempDir !== "") {
       try {
         rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    if (projectTempDir !== "") {
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
       } catch {
         // Best-effort cleanup.
       }
@@ -1164,7 +1225,7 @@ export function main(argv: string[], io: CliIo = {}): number {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
     return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
   }
-  if (argv[0] === "exe") {
+  if (argv[0] === "app" || argv[0] === "exe") {
     return runExeCommand(argv.slice(1), stdout, stderr, cwd);
   }
   if (argv[0] === "repl") {
