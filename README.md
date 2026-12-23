@@ -471,3 +471,5 @@ Install community and official packages directly from GitHub with `lav add`:
 | **`trag-3d`** | `lav add TheRubbersAndGiants/trag-3d` | 3D vectors (`Vec3`), `lerp3D`, `distance3D`, and box/sphere collision helpers |
 | **`trag-schema`** | `lav add TheRubbersAndGiants/trag-schema` | Lightweight runtime object & config schema validator (`validateObject`, `inRange`) |
 | **`trag-router`** | `lav add TheRubbersAndGiants/trag-router` | Clean URL path and `:param` router (`Router`, `findRoute`) for `trag/http` |
+| **`trag-json`** | `lav add TheRubbersAndGiants/trag-json` | Safe JSON parsing (`parseOr`), nested dot-path lookup (`getPath`), `pretty`, and `mergeObjects` |
+| **`trag-crypto`** | `lav add TheRubbersAndGiants/trag-crypto` | Fast FNV-1a hashing, Hex encoding/decoding, UUID v4, and random token generation |
