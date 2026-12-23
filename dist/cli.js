@@ -167700,21 +167700,22 @@ var require_dist2 = __commonJS(function(exports) {
 
 // src/cli.ts
 import {
-  existsSync as existsSync2,
-  mkdirSync as mkdirSync2,
+  existsSync as existsSync3,
+  mkdirSync as mkdirSync3,
   mkdtempSync,
-  readFileSync as readFileSync2,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync3,
   readSync,
   realpathSync,
   rmSync,
-  statSync as statSync2,
+  statSync as statSync3,
   watch as fsWatch,
-  writeFileSync as writeFileSync2
+  writeFileSync as writeFileSync3
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname as dirname2, extname, join as join2, resolve as resolve2, sep as sep2 } from "node:path";
+import { dirname as dirname3, extname as extname2, join as join3, resolve as resolve3, sep as sep3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/build.ts
@@ -182040,6 +182041,139 @@ export class Window {
 }
 `;
 
+// Lib/test.trag
+var test_default = `// Built-in unit test framework for TRAGScript.
+// Import with: import { test, assertEqual, runTests } from "trag/test"
+
+const __trag_tests: dynamic[] = []
+var __trag_suite = ""
+var __trag_ran = false
+
+function __trag_message(base: String, msg: dynamic): String {
+  if (msg == null) {
+    return base
+  }
+  return base + ": " + String(msg)
+}
+
+function __trag_show(value: dynamic): String {
+  if (value == null) {
+    return "null"
+  }
+  if (typeof value is "object") {
+    return JSON.stringify(value)
+  }
+  return String(value)
+}
+
+function __trag_deep_equal(a: dynamic, b: dynamic): bool {
+  if (a is b) {
+    return true
+  }
+  if (a == null || b == null) {
+    return false
+  }
+  if (typeof a is "object" && typeof b is "object") {
+    return JSON.stringify(a) is JSON.stringify(b)
+  }
+  return false
+}
+
+export function test(name: String, callback: dynamic): void {
+  __trag_tests.push({ name: name, suite: __trag_suite, callback: callback })
+}
+
+export function describe(suite: String, callback: dynamic): void {
+  const previous = __trag_suite
+  __trag_suite = previous is "" ? suite : previous + " > " + suite
+  callback()
+  __trag_suite = previous
+}
+
+export function assert(cond: dynamic, msg: dynamic = null): void {
+  if (!cond) {
+    throw new Error(__trag_message("Assertion failed", msg))
+  }
+}
+
+export function assertEqual(actual: dynamic, expected: dynamic, msg: dynamic = null): void {
+  if (!__trag_deep_equal(actual, expected)) {
+    throw new Error(
+      __trag_message(
+        "Expected " + __trag_show(expected) + ", got " + __trag_show(actual),
+        msg,
+      ),
+    )
+  }
+}
+
+export function assertNotEqual(actual: dynamic, expected: dynamic, msg: dynamic = null): void {
+  if (__trag_deep_equal(actual, expected)) {
+    throw new Error(
+      __trag_message(
+        "Expected value not to equal " + __trag_show(expected),
+        msg,
+      ),
+    )
+  }
+}
+
+export function assertThrows(callback: dynamic, msg: dynamic = null): void {
+  var threw = false
+  try {
+    callback()
+  } catch (error) {
+    threw = true
+  }
+  if (!threw) {
+    throw new Error(__trag_message("Expected function to throw", msg))
+  }
+}
+
+export function runTests(): void {
+  if (__trag_ran) {
+    return
+  }
+  __trag_ran = true
+  var passed = 0
+  var failed = 0
+  const startedAll = Date.now()
+  for (const entry of __trag_tests) {
+    const started = Date.now()
+    const fullName = entry.suite is "" ? entry.name : entry.suite + " > " + entry.name
+    try {
+      entry.callback()
+      passed += 1
+      puts("  \\u2713 " + fullName + " (" + String(Date.now() - started) + "ms)")
+    } catch (error) {
+      failed += 1
+      puts("  \\u2717 " + fullName + " (" + String(Date.now() - started) + "ms)")
+      puts("    " + (error && error.stack ? String(error.stack) : String(error)))
+    }
+  }
+  const elapsed = Date.now() - startedAll
+  puts("")
+  if (failed is 0) {
+    puts("\\u2713 " + String(passed) + " test(s) passed (" + String(elapsed) + "ms)")
+  } else {
+    puts(
+      "\\u2717 " + String(failed) + " failed, " + String(passed) + " passed (" + String(elapsed) + "ms)",
+    )
+    if (typeof process !== "undefined") {
+      process.exitCode = 1
+    }
+  }
+}
+
+// When run under \`tragc test\`, automatically execute registered tests after the
+// importing module finishes evaluating.
+if (typeof process !== "undefined" && process.env && process.env.TRAGC_TEST is "1") {
+  queueMicrotask(() => {
+    runTests()
+  })
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -182058,7 +182192,8 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["csv", csv_default],
   ["color", color_default],
   ["collections", collections_default],
-  ["gui", gui_default]
+  ["gui", gui_default],
+  ["test", test_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -182901,14 +183036,2163 @@ function buildProject(options) {
 
 // src/cli.ts
 import { relative as relativePath, dirname as pathDirname } from "node:path";
-var VERSION = "1.4.1";
+
+// src/fmt.ts
+var PLACEHOLDER_PREFIX = "__TRAG_FMT_PH_";
+var PLACEHOLDER_SUFFIX = "__";
+function placeholderAt(index) {
+  return `${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`;
+}
+function protectLine(line) {
+  const placeholders = [];
+  let out = "";
+  let i = 0;
+  const stash = (raw) => {
+    const token = placeholderAt(placeholders.length);
+    placeholders.push(raw);
+    return token;
+  };
+  while (i < line.length) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (ch === "/" && next === "/") {
+      out += stash(line.slice(i));
+      i = line.length;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = line.indexOf("*/", i + 2);
+      const stop = end === -1 ? line.length : end + 2;
+      out += stash(line.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < line.length) {
+        const c = line[j];
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === ch) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += stash(line.slice(i, Math.min(j, line.length)));
+      i = Math.min(j, line.length);
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  out = out.replace(/\b(?:Array|List|Map|Set|Option|Result|Promise|Record|(?:function|fn|class|interface|struct)\s+[A-Za-z_$][\w$]*)\s*<[^<>\n]+>/g, (match) => stash(match));
+  return { text: out, placeholders };
+}
+function restoreLine(line, placeholders) {
+  let out = line;
+  for (let i = 0;i < placeholders.length; i++) {
+    out = out.split(placeholderAt(i)).join(placeholders[i]);
+  }
+  return out;
+}
+function formatSpacing(protectedText) {
+  let s = protectedText.trim();
+  if (s.length === 0)
+    return "";
+  s = s.replace(/\s*(\?\?=|\|\|=|&&=|\+=|-=|\*=|\/=|%=|<<=|>>=|===|!==|==|!=|<=|>=|&&|\|\||\?\?|=>|<<|>>)\s*/g, (_m, op) => ` ${op} `);
+  s = s.replace(/(?<![=!<>+\-*/%&|^?])\s*=\s*(?![=>])/g, " = ");
+  s = s.replace(/(?<=[A-Za-z0-9_\)\]\}])\s*([+\-*\/%])\s*(?=[A-Za-z0-9_\(\[\{])/g, " $1 ");
+  s = s.replace(/(?<=[A-Za-z0-9_\)\]\}])\s*([<>])\s*(?=[A-Za-z0-9_\(\[\{])/g, " $1 ");
+  s = s.replace(/(?<![.\w])\b(isnt|is)\b(?![.\w])/g, " $1 ");
+  s = s.replace(/\s*,\s*/g, ", ");
+  s = s.replace(/[ \t]{2,}/g, " ").trim();
+  return s;
+}
+function analyzeProtectedLine(text) {
+  const trimmed = text.trim();
+  let leadingClosers = 0;
+  let rest = trimmed;
+  while (rest.startsWith("}")) {
+    leadingClosers += 1;
+    rest = rest.slice(1).trimStart();
+  }
+  const startsWithEnd = /^end\b/.test(rest);
+  if (startsWithEnd) {
+    leadingClosers += 1;
+  }
+  const isClause = /^(?:elsif|else|catch|finally)\b/.test(rest) || leadingClosers > 0 && /^(?:elsif|else|catch|finally)\b/.test(rest);
+  let opens = 0;
+  let closes = 0;
+  for (const ch of text) {
+    if (ch === "{")
+      opens += 1;
+    else if (ch === "}")
+      closes += 1;
+  }
+  const doMatches = text.match(/(?<![.\w])do\b(?!\s*\{)/g);
+  opens += doMatches ? doMatches.length : 0;
+  const endMatches = text.match(/(?<![.\w])end\b/g);
+  closes += endMatches ? endMatches.length : 0;
+  return { opens, closes, leadingClosers, isClause };
+}
+function applySemicolonPolicy(line, policy) {
+  if (policy === "preserve")
+    return line;
+  const trimmed = line.trim();
+  if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*"))
+    return line;
+  if (policy === "never") {
+    return line.replace(/;([ \t]*)$/g, "$1");
+  }
+  if (trimmed.length > 0 && !trimmed.endsWith(";") && !trimmed.endsWith("{") && !trimmed.endsWith("}") && !trimmed.endsWith(",") && !trimmed.endsWith(":") && !trimmed.endsWith("do")) {
+    if (/^(?:const|let|var|return|throw|break|continue|import|export|trace|puts|print|say|sleep|wait|pp|dbg|await)\b/.test(trimmed) || /=/.test(trimmed)) {
+      return `${line};`;
+    }
+  }
+  return line;
+}
+function formatSource(source, options = {}) {
+  const indentWidth = options.indent ?? 2;
+  const semiPolicy = options.semicolons ?? "preserve";
+  const rawLines = source.replace(/\r\n?/g, `
+`).split(`
+`);
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+  const out = [];
+  let depth = 0;
+  for (const rawLine of rawLines) {
+    if (rawLine.trim().length === 0) {
+      out.push("");
+      continue;
+    }
+    const protectedLine = protectLine(rawLine);
+    const formattedProtected = formatSpacing(protectedLine.text);
+    const analysis = analyzeProtectedLine(formattedProtected);
+    let lineDepth;
+    if (analysis.isClause) {
+      lineDepth = Math.max(0, depth - Math.max(1, analysis.leadingClosers));
+      depth = lineDepth + 1;
+    } else {
+      lineDepth = Math.max(0, depth - analysis.leadingClosers);
+      depth = Math.max(0, depth + analysis.opens - analysis.closes);
+    }
+    let restored = restoreLine(formattedProtected, protectedLine.placeholders);
+    restored = applySemicolonPolicy(restored, semiPolicy);
+    restored = restored.replace(/[ \t]+$/g, "");
+    out.push(`${" ".repeat(lineDepth * indentWidth)}${restored}`);
+  }
+  while (out.length > 0 && out[out.length - 1].trim().length === 0) {
+    out.pop();
+  }
+  if (out.length === 0)
+    return "";
+  return `${out.join(`
+`)}
+`;
+}
+
+// src/lsp.ts
+var KEYWORDS2 = [
+  "const",
+  "var",
+  "let",
+  "function",
+  "fn",
+  "def",
+  "if",
+  "else",
+  "elsif",
+  "for",
+  "in",
+  "of",
+  "while",
+  "loop",
+  "return",
+  "break",
+  "continue",
+  "class",
+  "struct",
+  "enum",
+  "impl",
+  "interface",
+  "type",
+  "import",
+  "export",
+  "from",
+  "as",
+  "match",
+  "switch",
+  "case",
+  "default",
+  "try",
+  "catch",
+  "finally",
+  "throw",
+  "async",
+  "await",
+  "new",
+  "this",
+  "super",
+  "true",
+  "false",
+  "null",
+  "unless",
+  "do",
+  "end",
+  "declare",
+  "static",
+  "public",
+  "private",
+  "protected",
+  "is",
+  "isnt",
+  "extends",
+  "instanceof",
+  "typeof",
+  "void",
+  "pass",
+  "say",
+  "puts",
+  "print",
+  "trace",
+  "echo",
+  "sleep",
+  "wait",
+  "guard",
+  "defer"
+];
+var BUILTIN_METHODS = [
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "slice",
+  "splice",
+  "concat",
+  "join",
+  "map",
+  "filter",
+  "reduce",
+  "forEach",
+  "each",
+  "collect",
+  "select",
+  "find",
+  "findIndex",
+  "some",
+  "every",
+  "includes",
+  "indexOf",
+  "lastIndexOf",
+  "sort",
+  "reverse",
+  "flat",
+  "flatMap",
+  "fill",
+  "splice",
+  "length",
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "strip",
+  "split",
+  "replace",
+  "replaceAll",
+  "toLowerCase",
+  "toUpperCase",
+  "upcase",
+  "downcase",
+  "startsWith",
+  "endsWith",
+  "substring",
+  "substr",
+  "charAt",
+  "charCodeAt",
+  "padStart",
+  "padEnd",
+  "repeat",
+  "match",
+  "search",
+  "toString",
+  "includes"
+];
+function uriToPath(uri) {
+  if (!uri.startsWith("file://"))
+    return uri;
+  let pathname = uri.slice("file://".length);
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {}
+  if (/^\/[A-Za-z]:\//.test(pathname))
+    pathname = pathname.slice(1);
+  return pathname;
+}
+function diagnosticRange(line, column, text) {
+  const startLine = Math.max(0, line - 1);
+  const startChar = Math.max(0, column - 1);
+  let length = 1;
+  if (text) {
+    const sourceLine = text.split(/\r?\n/)[startLine] ?? "";
+    const match = /^[A-Za-z_$][\w$]*|^\d+/.exec(sourceLine.slice(startChar));
+    if (match)
+      length = Math.max(1, match[0].length);
+  }
+  return {
+    start: { line: startLine, character: startChar },
+    end: { line: startLine, character: startChar + length }
+  };
+}
+function typeNodeToString(node) {
+  if (!node)
+    return "dynamic";
+  switch (node.kind) {
+    case "NamedType":
+      return String(node.name);
+    case "StarType":
+      return "*";
+    case "ArrayType":
+      return `${typeNodeToString(node.elementType)}[]`;
+    case "FunctionType":
+      return `(${(node.params ?? []).map(typeNodeToString).join(", ")}) => ${typeNodeToString(node.returnType)}`;
+    case "ObjectType":
+      return `{ ${(node.fields ?? []).map((f) => `${f.name}: ${typeNodeToString(f.type)}`).join(", ")} }`;
+    default:
+      return "dynamic";
+  }
+}
+function typeForBinding(info, binding) {
+  if (binding?.typeAnnotation)
+    return typeNodeToString(binding.typeAnnotation);
+  if (info) {
+    const type = info.bindingTypes.get(binding);
+    if (type)
+      return typeToString(type);
+    if (binding?.initializer) {
+      const exprType = info.expressionTypes.get(binding.initializer);
+      if (exprType)
+        return typeToString(exprType);
+    }
+  }
+  return "dynamic";
+}
+function typeForParameter(info, param) {
+  if (param?.typeAnnotation)
+    return typeNodeToString(param.typeAnnotation);
+  if (info) {
+    const type = info.parameterTypes.get(param);
+    if (type)
+      return typeToString(type);
+  }
+  return "dynamic";
+}
+function functionSignature(info, name, params, returnTypeNode, functionReturn, prefix = "function", asyncFlag = false) {
+  const paramText = (params ?? []).map((param) => {
+    const rest = param.rest ? "..." : "";
+    return `${rest}${param.name}: ${typeForParameter(info, param)}`;
+  }).join(", ");
+  let ret = "dynamic";
+  if (returnTypeNode)
+    ret = typeNodeToString(returnTypeNode);
+  else if (functionReturn)
+    ret = typeToString(functionReturn);
+  return `${asyncFlag ? "async " : ""}${prefix} ${name}(${paramText}): ${ret}`;
+}
+function classSignature(info, node) {
+  const lines = [`class ${node.name}${node.superClass ? ` extends ${node.superClass}` : ""} {`];
+  for (const member of node.members ?? []) {
+    if (member.kind === "FieldDeclaration") {
+      const type = member.typeAnnotation ? typeNodeToString(member.typeAnnotation) : info?.fieldTypes.get(member) ? typeToString(info.fieldTypes.get(member)) : "dynamic";
+      lines.push(`  ${member.declarationKind ?? "var"} ${member.name}: ${type}`);
+    } else if (member.kind === "ConstructorDeclaration") {
+      const params = (member.params ?? []).map((p) => `${p.name}: ${typeForParameter(info, p)}`).join(", ");
+      lines.push(`  constructor(${params})`);
+    } else if (member.kind === "MethodDeclaration") {
+      const params = (member.params ?? []).map((p) => `${p.name}: ${typeForParameter(info, p)}`).join(", ");
+      const ret = member.returnType ? typeNodeToString(member.returnType) : "dynamic";
+      lines.push(`  ${member.static ? "static " : ""}${member.name}(${params}): ${ret}`);
+    }
+  }
+  lines.push("}");
+  return lines.join(`
+`);
+}
+function structSignature(info, node) {
+  const fields = (node.fields ?? []).map((field) => {
+    const type = field.typeAnnotation ? typeNodeToString(field.typeAnnotation) : "dynamic";
+    return `  ${field.name}: ${type}`;
+  });
+  return [`struct ${node.name} {`, ...fields, "}"].join(`
+`);
+}
+function collectDeclarations(program, info, entries, imports) {
+  const add = (name, signature, kind) => {
+    if (name)
+      entries.push({ name, signature, kind });
+  };
+  for (const statement of program.body) {
+    if (statement.kind === "ImportDeclaration") {
+      for (const binding of statement.bindings) {
+        if (binding.kind === "namespace") {
+          imports.set(binding.local, {
+            specifier: statement.specifier,
+            namespace: true,
+            local: binding.local
+          });
+          add(binding.local, resolveImportSignature(statement.specifier, undefined, true) ?? `import * as ${binding.local} from "${statement.specifier}"`, "module");
+        } else if (binding.kind === "default") {
+          imports.set(binding.local, {
+            specifier: statement.specifier,
+            imported: "default",
+            local: binding.local
+          });
+          add(binding.local, resolveImportSignature(statement.specifier, "default", false) ?? `import ${binding.local} from "${statement.specifier}"`, "module");
+        } else {
+          imports.set(binding.local, {
+            specifier: statement.specifier,
+            imported: binding.imported,
+            local: binding.local
+          });
+          add(binding.local, resolveImportSignature(statement.specifier, binding.imported, false) ?? `import { ${binding.imported} } from "${statement.specifier}"`, "module");
+        }
+      }
+    }
+  }
+  const walk = (node) => {
+    if (!node || typeof node !== "object")
+      return;
+    if (Array.isArray(node)) {
+      for (const item of node)
+        walk(item);
+      return;
+    }
+    switch (node.kind) {
+      case "VarDecl": {
+        const declarationKind = node.declarationKind ?? "const";
+        for (const binding of node.bindings ?? []) {
+          if (binding.name) {
+            const type = typeForBinding(info, binding);
+            add(binding.name, `${declarationKind} ${binding.name}: ${type}`, "variable");
+          } else if (binding.pattern) {
+            for (const name of patternNames(binding.pattern)) {
+              add(name, `${declarationKind} ${name}: dynamic`, "variable");
+            }
+          }
+        }
+        break;
+      }
+      case "FunctionDeclaration": {
+        const ret = info?.functionReturnTypes.get(node);
+        add(node.name, functionSignature(info, node.name, node.params, node.returnType, ret, "function", node.async), "function");
+        for (const param of node.params ?? []) {
+          add(param.name, `${param.name}: ${typeForParameter(info, param)}`, "parameter");
+        }
+        break;
+      }
+      case "ClassDeclaration": {
+        add(node.name, classSignature(info, node), "class");
+        for (const member of node.members ?? []) {
+          if (member.kind === "MethodDeclaration") {
+            add(member.name, functionSignature(info, member.name, member.params, member.returnType, undefined, `${node.name}.`), "function");
+            for (const param of member.params ?? []) {
+              add(param.name, `${param.name}: ${typeForParameter(info, param)}`, "parameter");
+            }
+          } else if (member.kind === "ConstructorDeclaration") {
+            for (const param of member.params ?? []) {
+              add(param.name, `${param.name}: ${typeForParameter(info, param)}`, "parameter");
+            }
+          } else if (member.kind === "FieldDeclaration" && member.name) {
+            const type = member.typeAnnotation ? typeNodeToString(member.typeAnnotation) : info?.fieldTypes.get(member) ? typeToString(info.fieldTypes.get(member)) : "dynamic";
+            add(member.name, `${node.name}.${member.name}: ${type}`, "variable");
+          }
+        }
+        break;
+      }
+      case "StructDeclaration":
+        add(node.name, structSignature(info, node), "class");
+        for (const field of node.fields ?? []) {
+          const type = field.typeAnnotation ? typeNodeToString(field.typeAnnotation) : "dynamic";
+          add(field.name, `${node.name}.${field.name}: ${type}`, "variable");
+        }
+        break;
+      case "EnumDeclaration":
+        add(node.name, `enum ${node.name}`, "type");
+        break;
+      case "InterfaceDeclaration":
+        add(node.name, `interface ${node.name}`, "type");
+        break;
+      case "TypeAliasDeclaration":
+        add(node.name, `type ${node.name} = ${typeNodeToString(node.type)}`, "type");
+        break;
+      default:
+        break;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "span" || key === "kind")
+        continue;
+      if (key === "params" || key === "bindings")
+        continue;
+      walk(value);
+    }
+  };
+  walk(program);
+}
+function patternNames(pattern, acc = []) {
+  if (!pattern)
+    return acc;
+  switch (pattern.kind) {
+    case "NamePattern":
+      if (pattern.name)
+        acc.push(pattern.name);
+      break;
+    case "RestPattern":
+      patternNames(pattern.target, acc);
+      break;
+    case "ArrayPattern":
+      for (const element of pattern.elements ?? [])
+        patternNames(element, acc);
+      break;
+    case "ObjectPattern":
+      for (const prop of pattern.properties ?? [])
+        patternNames(prop.target, acc);
+      break;
+  }
+  return acc;
+}
+function parseModuleSource(source) {
+  try {
+    return parse(tokenize(source, { file: "<library>" }), "<library>");
+  } catch {
+    return;
+  }
+}
+function moduleExportSignatures(specifier) {
+  if (!specifier.startsWith("trag/"))
+    return;
+  const subpath = specifier.slice("trag/".length);
+  const source = EMBEDDED_LIBRARY_SOURCES.get(subpath);
+  if (source === undefined)
+    return;
+  const ast = parseModuleSource(source);
+  if (!ast)
+    return;
+  const out = new Map;
+  for (const statement of ast.body) {
+    if (!statement.exported)
+      continue;
+    switch (statement.kind) {
+      case "FunctionDeclaration": {
+        const params = (statement.params ?? []).map((p) => `${p.name}: ${p.typeAnnotation ? typeNodeToString(p.typeAnnotation) : "dynamic"}`).join(", ");
+        const ret = statement.returnType ? typeNodeToString(statement.returnType) : "dynamic";
+        out.set(statement.name, `${statement.async ? "async " : ""}function ${statement.name}(${params}): ${ret}`);
+        break;
+      }
+      case "ClassDeclaration":
+        out.set(statement.name, classSignature(undefined, statement));
+        break;
+      case "StructDeclaration":
+        out.set(statement.name, structSignature(undefined, statement));
+        break;
+      case "VarDecl":
+        for (const binding of statement.bindings ?? []) {
+          if (binding.name) {
+            const type = binding.typeAnnotation ? typeNodeToString(binding.typeAnnotation) : "dynamic";
+            out.set(binding.name, `${statement.declarationKind} ${binding.name}: ${type}`);
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+function resolveImportSignature(specifier, imported, namespace) {
+  const exports = moduleExportSignatures(specifier);
+  if (namespace) {
+    if (exports) {
+      return `module "${specifier}" { ${[...exports.keys()].join(", ")} }`;
+    }
+    return `module "${specifier}"`;
+  }
+  if (imported && exports) {
+    return exports.get(imported) ?? `import { ${imported} } from "${specifier}"`;
+  }
+  return;
+}
+function moduleHover(specifier) {
+  const exports = moduleExportSignatures(specifier);
+  if (exports) {
+    const names = [...exports.keys()];
+    return `module "${specifier}"
+exports: ${names.join(", ")}`;
+  }
+  if (specifier.startsWith("trag/")) {
+    return `module "${specifier}"`;
+  }
+  return;
+}
+function wordAt(line, character) {
+  if (line.length === 0)
+    return;
+  const isWordChar = (ch) => ch !== undefined && /[A-Za-z0-9_$?]/.test(ch);
+  let index = Math.min(Math.max(character, 0), line.length);
+  if (!isWordChar(line[index]) && isWordChar(line[index - 1]))
+    index -= 1;
+  if (!isWordChar(line[index]))
+    return;
+  let start = index;
+  let end = index + 1;
+  while (start > 0 && isWordChar(line[start - 1]))
+    start -= 1;
+  while (end < line.length && isWordChar(line[end]))
+    end += 1;
+  let word = line.slice(start, end);
+  if (word.endsWith("?"))
+    word = word.slice(0, -1);
+  return { word, start, end };
+}
+function stringAt(line, character) {
+  let quote;
+  let start = -1;
+  for (let i = 0;i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        if (character > start && character <= i) {
+          return line.slice(start + 1, i);
+        }
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      start = i;
+    }
+  }
+  return;
+}
+function lexicalSignatures(source) {
+  const entries = [];
+  const lines = source.split(/\r?\n/);
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if (m = /^\s*(?:export\s+)?(?:async\s+)?(?:function|fn|def)\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*([^{=\n]+))?/.exec(line)) {
+      const name = m[1];
+      const params = (m[2] ?? "").trim();
+      const ret = (m[3] ?? "dynamic").trim();
+      entries.push({ name, signature: `function ${name}(${params}): ${ret}`, kind: "function" });
+    } else if (m = /^\s*(?:export\s+)?(?:declare\s+)?class\s+([A-Za-z_$][\w$]*)/.exec(line)) {
+      entries.push({ name: m[1], signature: `class ${m[1]}`, kind: "class" });
+    } else if (m = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*([^=\n]+))?/.exec(line)) {
+      entries.push({
+        name: m[1],
+        signature: `const ${m[1]}: ${(m[2] ?? "dynamic").trim()}`,
+        kind: "variable"
+      });
+    } else if (m = /^\s*(?:export\s+)?struct\s+([A-Za-z_$][\w$]*)/.exec(line)) {
+      entries.push({ name: m[1], signature: `struct ${m[1]}`, kind: "class" });
+    } else if (m = /^\s*(?:export\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/.exec(line)) {
+      entries.push({ name: m[1], signature: `${m[0].trim()}`, kind: "type" });
+    }
+    if (m = /^\s*import\s*(?:\*\s*as\s+([A-Za-z_$][\w$]*)|(?:default\s+)?([A-Za-z_$][\w$]*)|(?:\{([^}]+)\}))?\s*from\s*["']([^"']+)["']/.exec(line)) {
+      const specifier = m[4];
+      if (m[1]) {
+        entries.push({
+          name: m[1],
+          signature: resolveImportSignature(specifier, undefined, true) ?? `module "${specifier}"`,
+          kind: "module"
+        });
+      } else if (m[2]) {
+        entries.push({
+          name: m[2],
+          signature: resolveImportSignature(specifier, "default", false) ?? `import ${m[2]} from "${specifier}"`,
+          kind: "module"
+        });
+      } else if (m[3]) {
+        for (const part of m[3].split(",")) {
+          const trimmed = part.trim();
+          if (!trimmed)
+            continue;
+          const [imported, alias] = trimmed.split(/\s+as\s+/);
+          const local = (alias ?? imported ?? "").trim();
+          const importedName = (imported ?? "").trim();
+          if (!local)
+            continue;
+          entries.push({
+            name: local,
+            signature: resolveImportSignature(specifier, importedName, false) ?? `import { ${importedName} } from "${specifier}"`,
+            kind: "module"
+          });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+class LspServer {
+  send;
+  onExit;
+  documents = new Map;
+  shutdownRequested = false;
+  exited = false;
+  constructor(send, onExit) {
+    this.send = send;
+    this.onExit = onExit;
+  }
+  handleMessage(message) {
+    if (!message || typeof message !== "object")
+      return;
+    const { id, method, params } = message;
+    const isRequest = id !== undefined && id !== null;
+    try {
+      if (method === "initialize") {
+        this.respond(id, {
+          capabilities: {
+            textDocumentSync: {
+              openClose: true,
+              change: 1,
+              save: { includeText: true }
+            },
+            hoverProvider: true,
+            completionProvider: {
+              triggerCharacters: [".", ":", "/", '"', "'"],
+              resolveProvider: false
+            }
+          },
+          serverInfo: { name: "tragscript-lsp", version: "1.5.0" }
+        });
+        return;
+      }
+      if (method === "initialized")
+        return;
+      if (method === "shutdown") {
+        this.shutdownRequested = true;
+        this.respond(id, null);
+        return;
+      }
+      if (method === "exit") {
+        this.exited = true;
+        this.onExit?.();
+        return;
+      }
+      if (method === "textDocument/didOpen") {
+        const doc = params?.textDocument;
+        if (doc?.uri) {
+          this.documents.set(doc.uri, {
+            uri: doc.uri,
+            text: String(doc.text ?? ""),
+            version: doc.version
+          });
+          this.publishDiagnostics(doc.uri);
+        }
+        return;
+      }
+      if (method === "textDocument/didChange") {
+        const uri = params?.textDocument?.uri;
+        if (typeof uri !== "string")
+          return;
+        const doc = this.documents.get(uri) ?? { uri, text: "" };
+        const changes = params?.contentChanges ?? [];
+        for (const change of changes) {
+          if (change?.range) {
+            doc.text = applyContentChange(doc.text, change.range, String(change.text ?? ""));
+          } else {
+            doc.text = String(change?.text ?? "");
+          }
+        }
+        if (params?.textDocument?.version !== undefined) {
+          doc.version = params.textDocument.version;
+        }
+        this.documents.set(uri, doc);
+        this.publishDiagnostics(uri);
+        return;
+      }
+      if (method === "textDocument/didSave") {
+        const uri = params?.textDocument?.uri;
+        if (typeof uri === "string") {
+          const doc = this.documents.get(uri);
+          if (doc && typeof params?.text === "string") {
+            doc.text = params.text;
+          }
+          if (doc)
+            this.publishDiagnostics(uri);
+        }
+        return;
+      }
+      if (method === "textDocument/hover") {
+        const uri = params?.textDocument?.uri;
+        const position = params?.position;
+        this.respond(id, this.hover(uri, position));
+        return;
+      }
+      if (method === "textDocument/completion") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.completion(uri));
+        return;
+      }
+      if (isRequest) {
+        this.respondError(id, -32601, `Method not found: ${String(method)}`);
+      }
+    } catch (error) {
+      if (isRequest) {
+        this.respondError(id, -32603, error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+  respond(id, result) {
+    this.send({ jsonrpc: "2.0", id, result });
+  }
+  respondError(id, code, message) {
+    this.send({ jsonrpc: "2.0", id, error: { code, message } });
+  }
+  analyzeDocument(uri) {
+    const doc = this.documents.get(uri);
+    if (!doc)
+      return {};
+    const fileName = uriToPath(uri);
+    const cache = {};
+    try {
+      cache.result = compile3(doc.text, { fileName, sourceMap: false });
+      cache.ast = cache.result.ast;
+      cache.info = cache.result.info;
+      return cache;
+    } catch {
+      try {
+        const tokens = tokenize(doc.text, { file: fileName });
+        cache.ast = parse(tokens, fileName);
+      } catch {}
+      return cache;
+    }
+  }
+  publishDiagnostics(uri) {
+    const doc = this.documents.get(uri);
+    if (!doc)
+      return;
+    const diagnostics = [];
+    const fileName = uriToPath(uri);
+    try {
+      const result = compile3(doc.text, { fileName, sourceMap: false });
+      for (const warning of result.warnings) {
+        diagnostics.push({
+          range: diagnosticRange(warning.line, warning.column, doc.text),
+          severity: 2,
+          source: "tragscript",
+          message: warning.message,
+          code: warning.code
+        });
+      }
+    } catch (error) {
+      if (error instanceof CompileError) {
+        for (const diagnostic of error.diagnostics) {
+          if (diagnostic.file && diagnostic.file !== fileName && !diagnostic.file.startsWith("<")) {
+            continue;
+          }
+          diagnostics.push(this.toLspDiagnostic(diagnostic, doc.text));
+        }
+        if (diagnostics.length === 0) {
+          diagnostics.push(...error.diagnostics.map((d) => this.toLspDiagnostic(d, doc.text)));
+        }
+      } else {
+        const message = error instanceof Error ? error.message : String(error);
+        diagnostics.push({
+          range: diagnosticRange(1, 1, doc.text),
+          severity: 1,
+          source: "tragscript",
+          message
+        });
+      }
+    }
+    this.send({
+      jsonrpc: "2.0",
+      method: "textDocument/publishDiagnostics",
+      params: { uri, diagnostics }
+    });
+  }
+  toLspDiagnostic(diagnostic, text) {
+    return {
+      range: diagnosticRange(diagnostic.line, diagnostic.column, text),
+      severity: 1,
+      source: "tragscript",
+      message: diagnostic.message,
+      code: diagnostic.phase
+    };
+  }
+  hover(uri, position) {
+    if (typeof uri !== "string" || !position || typeof position !== "object")
+      return null;
+    const doc = this.documents.get(uri);
+    if (!doc)
+      return null;
+    const pos = position;
+    const lines = doc.text.split(/\r?\n/);
+    const lineText = lines[pos.line] ?? "";
+    if (lineText.length === 0)
+      return null;
+    const stringValue = stringAt(lineText, pos.character);
+    if (stringValue && (stringValue.startsWith("trag/") || stringValue.startsWith("."))) {
+      const signature = moduleHover(stringValue);
+      if (signature) {
+        return hoverResult(signature, pos.line, pos.character, pos.character);
+      }
+    }
+    const wordInfo = wordAt(lineText, pos.character);
+    if (!wordInfo)
+      return null;
+    const name = wordInfo.word;
+    const cache = this.analyzeDocument(uri);
+    const entries = [];
+    const imports = new Map;
+    if (cache.ast)
+      collectDeclarations(cache.ast, cache.info, entries, imports);
+    entries.push(...lexicalSignatures(doc.text));
+    const found = entries.find((entry) => entry.name === name);
+    const signature = found?.signature;
+    if (!signature)
+      return null;
+    return {
+      contents: { kind: "markdown", value: "```trag\n" + signature + "\n```" },
+      range: {
+        start: { line: pos.line, character: wordInfo.start },
+        end: { line: pos.line, character: wordInfo.end }
+      }
+    };
+  }
+  completion(uri) {
+    const items = [];
+    const seen = new Set;
+    const add = (label, kind, detail, documentation) => {
+      if (seen.has(label))
+        return;
+      seen.add(label);
+      items.push({
+        label,
+        kind,
+        detail,
+        ...documentation ? { documentation } : {}
+      });
+    };
+    for (const keyword of KEYWORDS2) {
+      add(keyword, 14, "keyword");
+    }
+    if (typeof uri === "string") {
+      const doc = this.documents.get(uri);
+      if (doc) {
+        const cache = this.analyzeDocument(uri);
+        const entries = [];
+        const imports = new Map;
+        if (cache.ast)
+          collectDeclarations(cache.ast, cache.info, entries, imports);
+        entries.push(...lexicalSignatures(doc.text));
+        for (const entry of entries) {
+          const kind = entry.kind === "function" ? 3 : entry.kind === "class" ? 7 : entry.kind === "module" ? 9 : entry.kind === "type" ? 25 : 6;
+          add(entry.name, kind, entry.signature);
+        }
+      }
+    }
+    for (const method of BUILTIN_METHODS) {
+      add(method, 2, "built-in array/string method");
+    }
+    for (const name of EMBEDDED_LIBRARY_NAMES) {
+      add(`trag/${name}`, 9, "TRAGScript standard library", `import ... from "trag/${name}"`);
+    }
+    return { isIncomplete: false, items };
+  }
+}
+function hoverResult(signature, line, startChar, endChar) {
+  return {
+    contents: { kind: "markdown", value: "```trag\n" + signature + "\n```" },
+    range: {
+      start: { line, character: Math.max(0, startChar) },
+      end: { line, character: Math.max(startChar + 1, endChar) }
+    }
+  };
+}
+function applyContentChange(text, range, replacement) {
+  const lines = text.split(`
+`);
+  const offsetAt = (pos) => {
+    let offset = 0;
+    const maxLine = Math.min(pos.line, lines.length);
+    for (let i = 0;i < maxLine; i++)
+      offset += (lines[i]?.length ?? 0) + 1;
+    offset += Math.min(pos.character, lines[maxLine]?.length ?? 0);
+    return offset;
+  };
+  const start = offsetAt(range.start);
+  const end = offsetAt(range.end);
+  return text.slice(0, start) + replacement + text.slice(end);
+}
+function runLspServer(io = {}) {
+  const input = io.input ?? process.stdin;
+  const output = io.output ?? process.stdout;
+  const send = (message) => {
+    const body = JSON.stringify(message);
+    const header = `Content-Length: ${Buffer.byteLength(body, "utf8")}\r
+\r
+`;
+    output.write(header + body);
+  };
+  const server = new LspServer(send, () => {
+    if (io.onExit)
+      io.onExit();
+    else {
+      setImmediate(() => process.exit(0));
+    }
+  });
+  let buffer = Buffer.alloc(0);
+  const processBuffer = () => {
+    while (true) {
+      const headerEnd = buffer.indexOf(`\r
+\r
+`);
+      let separatorLength = 4;
+      let end = headerEnd;
+      if (headerEnd === -1) {
+        const lfEnd = buffer.indexOf(`
+
+`);
+        if (lfEnd === -1)
+          return;
+        end = lfEnd;
+        separatorLength = 2;
+      }
+      const headerText = buffer.slice(0, end).toString("utf8");
+      const lengthMatch = /Content-Length:\s*(\d+)/i.exec(headerText);
+      if (!lengthMatch) {
+        buffer = buffer.slice(end + separatorLength);
+        continue;
+      }
+      const contentLength = Number(lengthMatch[1]);
+      const bodyStart = end + separatorLength;
+      if (buffer.length < bodyStart + contentLength)
+        return;
+      const bodyText = buffer.slice(bodyStart, bodyStart + contentLength).toString("utf8");
+      buffer = buffer.slice(bodyStart + contentLength);
+      try {
+        const message = JSON.parse(bodyText);
+        server.handleMessage(message);
+      } catch {}
+    }
+  };
+  input.on("data", (chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    buffer = Buffer.concat([buffer, buf]);
+    processBuffer();
+  });
+  input.on("end", () => {
+    if (!server.exited) {}
+  });
+}
+if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("lsp.ts")) {
+  runLspServer();
+}
+
+// src/switch.ts
+import {
+  existsSync as existsSync2,
+  mkdirSync as mkdirSync2,
+  readdirSync as readdirSync2,
+  readFileSync as readFileSync2,
+  statSync as statSync2,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { basename, dirname as dirname2, extname, join as join2, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+var SKIP_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
+var EXTENSION_LANGUAGE = {
+  ".ts": "typescript",
+  ".tsx": "typescript",
+  ".js": "javascript",
+  ".jsx": "javascript",
+  ".mjs": "javascript",
+  ".cjs": "javascript",
+  ".py": "python",
+  ".pyw": "python",
+  ".rb": "ruby",
+  ".lua": "lua"
+};
+function detectLanguage(filePath) {
+  if (filePath.endsWith(".d.ts"))
+    return "typescript";
+  return EXTENSION_LANGUAGE[extname(filePath).toLowerCase()];
+}
+function normalizeLanguage(language) {
+  switch (language.toLowerCase()) {
+    case "ts":
+    case "tsx":
+    case "typescript":
+      return "typescript";
+    case "js":
+    case "jsx":
+    case "mjs":
+    case "cjs":
+    case "javascript":
+      return "javascript";
+    case "py":
+    case "python":
+      return "python";
+    case "rb":
+    case "ruby":
+      return "ruby";
+    case "lua":
+      return "lua";
+    default:
+      throw new Error(`Unsupported source language: ${language}`);
+  }
+}
+function transformCodeOnly(source, options, transformCode) {
+  let out = "";
+  let code = "";
+  const flushCode = () => {
+    if (code.length > 0) {
+      out += transformCode(code);
+      code = "";
+    }
+  };
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (options.commentStyle === "slash" && ch === "/" && next === "/") {
+      flushCode();
+      const end = source.indexOf(`
+`, i);
+      const stop = end === -1 ? source.length : end;
+      out += source.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (options.commentStyle === "slash" && ch === "/" && next === "*") {
+      flushCode();
+      const end = source.indexOf("*/", i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += source.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (options.commentStyle === "hash" && ch === "#") {
+      flushCode();
+      const end = source.indexOf(`
+`, i);
+      const stop = end === -1 ? source.length : end;
+      out += "//" + source.slice(i + 1, stop);
+      i = stop;
+      continue;
+    }
+    if (options.commentStyle === "lua" && ch === "-" && next === "-") {
+      flushCode();
+      if (source.startsWith("--[[", i)) {
+        const end = source.indexOf("]]", i + 4);
+        const stop = end === -1 ? source.length : end + 2;
+        out += "/*" + source.slice(i + 4, end === -1 ? stop : end) + (end === -1 ? "" : "*/");
+        i = stop;
+        continue;
+      }
+      const end = source.indexOf(`
+`, i);
+      const stop = end === -1 ? source.length : end;
+      out += "//" + source.slice(i + 2, stop);
+      i = stop;
+      continue;
+    }
+    if (options.tripleQuotes && (ch === '"' || ch === "'") && source.startsWith(ch.repeat(3), i)) {
+      flushCode();
+      const marker = ch.repeat(3);
+      const end = source.indexOf(marker, i + 3);
+      const stop = end === -1 ? source.length : end + 3;
+      const raw = source.slice(i, stop);
+      out += options.transformString ? options.transformString(raw) : raw;
+      i = stop;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      flushCode();
+      let j = i + 1;
+      while (j < source.length) {
+        const c = source[j];
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === ch) {
+          j += 1;
+          break;
+        }
+        if (c === `
+` && ch !== "`")
+          break;
+        j += 1;
+      }
+      const raw = source.slice(i, Math.min(j, source.length));
+      out += options.transformString ? options.transformString(raw) : raw;
+      i = Math.min(j, source.length);
+      continue;
+    }
+    code += ch;
+    i += 1;
+  }
+  flushCode();
+  return out;
+}
+function appendBeforeLineComment(line, suffix) {
+  const idx = line.indexOf("//");
+  if (idx === -1) {
+    return line.replace(/\s+$/, "") + suffix;
+  }
+  const code = line.slice(0, idx).replace(/\s+$/, "");
+  const comment = line.slice(idx);
+  return `${code}${suffix} ${comment}`;
+}
+function ensureFinalNewline(text) {
+  if (text.length === 0)
+    return text;
+  return text.replace(/\n+$/, "") + `
+`;
+}
+function stripTsTypeAliases(source, notes) {
+  const lines = source.split(`
+`);
+  const out = [];
+  let removing = false;
+  let balance = 0;
+  let typeName = "";
+  for (const line of lines) {
+    if (removing) {
+      const opened = (line.match(/[{([]/g) ?? []).length;
+      const closed = (line.match(/[})\]]/g) ?? []).length;
+      balance += opened - closed;
+      const endsWithContinuation = /(?:\||&|,|=|\()\s*$/.test(line.trimEnd());
+      if (balance <= 0 && !endsWithContinuation) {
+        removing = false;
+        if (typeName)
+          notes.push(`Stripped TypeScript type alias '${typeName}' (types are structural in TRAGScript).`);
+      }
+      continue;
+    }
+    const match = /^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*=/.exec(line);
+    if (!match) {
+      out.push(line);
+      continue;
+    }
+    typeName = match[1] ?? "type";
+    const rest = line.slice(match.index + match[0].length);
+    const opened = (rest.match(/[{([]/g) ?? []).length;
+    const closed = (rest.match(/[})\]]/g) ?? []).length;
+    balance = opened - closed;
+    const endsWithContinuation = /(?:\||&|,|=|\()\s*$/.test(rest.trimEnd());
+    if (balance > 0 || endsWithContinuation) {
+      removing = true;
+    } else {
+      notes.push(`Stripped TypeScript type alias '${typeName}' (types are structural in TRAGScript).`);
+    }
+  }
+  if (removing) {
+    notes.push(`Stripped TypeScript type alias '${typeName}' (types are structural in TRAGScript).`);
+  }
+  return out.join(`
+`);
+}
+function countNetBraces(line) {
+  let protectedLine = "";
+  transformCodeOnly(line, { commentStyle: "slash" }, (code) => {
+    protectedLine += code;
+    return code;
+  });
+  let net = 0;
+  for (const ch of protectedLine) {
+    if (ch === "{")
+      net += 1;
+    else if (ch === "}")
+      net -= 1;
+  }
+  return net;
+}
+function convertTsClassMembers(source) {
+  const lines = source.split(`
+`);
+  const out = [];
+  let depth = 0;
+  const classDepths = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    let current = line;
+    const insideClass = classDepths.length > 0 && depth === classDepths[classDepths.length - 1];
+    if (insideClass && trimmed.length > 0 && !trimmed.startsWith("//") && !trimmed.startsWith("/*") && !trimmed.startsWith("*") && !/^(?:public|private|protected|internal|static|async)?\s*(?:constructor|function|fn|def|get|set)\b/.test(trimmed) && !/\bfunction\b|=>/.test(trimmed)) {
+      const fieldMatch = /^(\s*)((?:(?:public|private|protected|internal)\s+)?(?:static\s+)?(?:readonly\s+)?)([A-Za-z_$][\w$]*)(\??\s*:\s*[^(){}]+?(?:=\s*[^;]+)?)(;?)\s*$/.exec(line);
+      if (fieldMatch) {
+        const indent = fieldMatch[1] ?? "";
+        const modifiers = (fieldMatch[2] ?? "").replace(/\breadonly\s+/g, "");
+        const name = fieldMatch[3] ?? "";
+        const typeAndInit = fieldMatch[4] ?? "";
+        const semi = fieldMatch[5] ?? "";
+        current = `${indent}${modifiers}var ${name}${typeAndInit}${semi}`;
+      }
+    }
+    current = current.replace(/\b(constructor|function)\s*\(([^)]*)\)/g, (_match, keyword, params) => {
+      const converted = params.replace(/\b(?:public|private|protected|readonly)\s+([A-Za-z_$][\w$]*)/g, "var $1");
+      return `${keyword}(${converted})`;
+    });
+    out.push(current);
+    const classHeader = /^\s*(?:export\s+)?class\b/.test(line);
+    depth += countNetBraces(current);
+    if (classHeader)
+      classDepths.push(depth);
+    while (classDepths.length > 0 && depth < classDepths[classDepths.length - 1]) {
+      classDepths.pop();
+    }
+  }
+  return out.join(`
+`);
+}
+function rewriteRelativeImports(source) {
+  const toTrag = (specifier) => specifier.replace(/\.(?:tsx?|jsx?|mjs|cjs)$/i, ".trag");
+  let out = source.replace(/(\bfrom\s*["'])(\.[^"']+)(["'])/g, (_m, before, spec, after) => `${before}${toTrag(spec)}${after}`);
+  out = out.replace(/(\bimport\s*["'])(\.[^"']+)(["'])/g, (_m, before, spec, after) => `${before}${toTrag(spec)}${after}`);
+  out = out.replace(/(\b(?:require|import)\s*\(\s*["'])(\.[^"']+)(["']\s*\))/g, (_m, before, spec, after) => `${before}${toTrag(spec)}${after}`);
+  return out;
+}
+function convertPythonType(typeText) {
+  const t = typeText.trim();
+  switch (t) {
+    case "str":
+      return "String";
+    case "int":
+      return "int";
+    case "float":
+      return "double";
+    case "bool":
+      return "bool";
+    case "None":
+      return "void";
+    case "list":
+      return "dynamic[]";
+    case "dict":
+      return "dynamic";
+    case "any":
+    case "Any":
+      return "*";
+    default:
+      if (t.startsWith("list[") && t.endsWith("]")) {
+        return `${convertPythonType(t.slice(5, -1))}[]`;
+      }
+      if (t.startsWith("List[") && t.endsWith("]")) {
+        return `${convertPythonType(t.slice(5, -1))}[]`;
+      }
+      if (t.startsWith("Optional[") && t.endsWith("]")) {
+        return convertPythonType(t.slice(9, -1));
+      }
+      return t;
+  }
+}
+function convertPythonParams(paramsText) {
+  const trimmed = paramsText.trim();
+  if (trimmed.length === 0)
+    return { params: "", names: [] };
+  const rawParams = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of trimmed) {
+    if (ch === "(" || ch === "[" || ch === "{")
+      depth += 1;
+    if (ch === ")" || ch === "]" || ch === "}")
+      depth -= 1;
+    if (ch === "," && depth === 0) {
+      rawParams.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim().length > 0)
+    rawParams.push(current);
+  const converted = [];
+  const names = [];
+  for (let index = 0;index < rawParams.length; index++) {
+    let param = rawParams[index].trim();
+    if (param.length === 0)
+      continue;
+    if (index === 0 && param === "self")
+      continue;
+    const defaultSplit = param.split("=");
+    const left = defaultSplit[0].trim();
+    const defaultValue = defaultSplit.length > 1 ? defaultSplit.slice(1).join("=").trim() : undefined;
+    const colon = left.indexOf(":");
+    let name = left;
+    let type;
+    if (colon !== -1) {
+      name = left.slice(0, colon).trim();
+      type = convertPythonType(left.slice(colon + 1));
+    }
+    name = name.replace(/^\*+/, "");
+    names.push(name);
+    let out = name;
+    if (type)
+      out += `: ${type}`;
+    if (defaultValue !== undefined)
+      out += ` = ${convertPythonTokens(defaultValue)}`;
+    converted.push(out);
+  }
+  return { params: converted.join(", "), names };
+}
+function convertFStrings(line) {
+  return line.replace(/(\b[fF])(["'])((?:\\.|(?!\2).)*)\2/g, (_m, _prefix, quote, body) => {
+    const placeholderOpen = "\x01";
+    const placeholderClose = "\x02";
+    let converted = body.replace(/\{\{/g, placeholderOpen).replace(/\}\}/g, placeholderClose).replace(/\{([^{}]+)\}/g, (_all, expr) => `#{${expr}}`).replace(/\u0001/g, "{").replace(/\u0002/g, "}");
+    return `${quote}${converted}${quote}`;
+  });
+}
+function convertPythonTokens(code) {
+  let out = code;
+  out = out.replace(/\bNone\b/g, "null");
+  out = out.replace(/\bTrue\b/g, "true");
+  out = out.replace(/\bFalse\b/g, "false");
+  out = out.replace(/\bprint\s*\(/g, "say(");
+  out = out.replace(/\bis\s+not\b/g, "isnt");
+  out = out.replace(/\bself\./g, "this.");
+  return out;
+}
+function splitPythonComment(line) {
+  let inString;
+  for (let i = 0;i < line.length; i++) {
+    const ch = line[i];
+    if (inString) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === inString)
+        inString = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      continue;
+    }
+    if (ch === "#") {
+      return {
+        code: line.slice(0, i),
+        comment: "//" + line.slice(i + 1)
+      };
+    }
+  }
+  return { code: line };
+}
+function splitTopLevelCommas2(text) {
+  const parts = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of text) {
+    if (ch === "(" || ch === "[" || ch === "{")
+      depth += 1;
+    if (ch === ")" || ch === "]" || ch === "}")
+      depth -= 1;
+    if (ch === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim().length > 0)
+    parts.push(current.trim());
+  return parts;
+}
+function convertPython(source) {
+  const notes = [];
+  const rawLines = source.replace(/\r\n?/g, `
+`).split(`
+`);
+  const out = [];
+  const blocks = [];
+  let declared = new Set;
+  let statementDepth = 0;
+  let sawImport = false;
+  let sawSelf = false;
+  const indentForLevel = (level) => "  ".repeat(Math.max(0, level));
+  const popBlock = () => {
+    const block = blocks.pop();
+    if (block.isFunction && block.savedDeclared)
+      declared = block.savedDeclared;
+    return block;
+  };
+  for (let lineIndex = 0;lineIndex < rawLines.length; lineIndex++) {
+    const rawLine = rawLines[lineIndex].replace(/\t/g, "    ");
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0) {
+      out.push("");
+      continue;
+    }
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (trimmed.startsWith("#")) {
+      let level = blocks.length;
+      while (blocks.length > 0 && indent <= blocks[blocks.length - 1].indent) {
+        level = blocks.length - 1;
+        break;
+      }
+      out.push(`${indentForLevel(Math.max(0, level))}//${trimmed.slice(1)}`);
+      continue;
+    }
+    const { code: codePart, comment } = splitPythonComment(trimmed);
+    const codeTrim = codePart.trim();
+    if (codeTrim.length === 0) {
+      out.push(comment ?? "");
+      continue;
+    }
+    const isClause = /^(?:else\s*:|elif\b|except\b|finally\s*:)/.test(codeTrim);
+    let closingPrefix = "";
+    let closedCount = 0;
+    if (isClause) {
+      while (blocks.length > 0 && blocks[blocks.length - 1].indent >= indent) {
+        popBlock();
+        closedCount += 1;
+      }
+      if (closedCount > 0)
+        closingPrefix = `${indentForLevel(blocks.length)}} `;
+    } else {
+      while (blocks.length > 0 && indent <= blocks[blocks.length - 1].indent) {
+        popBlock();
+        out.push(`${indentForLevel(blocks.length)}}`);
+      }
+    }
+    let convertedHeader;
+    let opensBlock = false;
+    let isFunctionHeader = false;
+    let functionParams = [];
+    let headerComment = comment;
+    let m;
+    if (m = /^async\s+def\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*(.+?))?\s*:$/.exec(codeTrim)) {
+      sawSelf = sawSelf || /\bself\b/.test(codeTrim);
+      const convertedParams = convertPythonParams(m[2] ?? "");
+      functionParams = convertedParams.names;
+      const ret = m[3] ? `: ${convertPythonType(m[3])}` : "";
+      convertedHeader = `async function ${m[1]}(${convertedParams.params})${ret} {`;
+      opensBlock = true;
+      isFunctionHeader = true;
+    } else if (m = /^def\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*(.+?))?\s*:$/.exec(codeTrim)) {
+      sawSelf = sawSelf || /\bself\b/.test(codeTrim);
+      const convertedParams = convertPythonParams(m[2] ?? "");
+      functionParams = convertedParams.names;
+      const ret = m[3] ? `: ${convertPythonType(m[3])}` : "";
+      convertedHeader = `fn ${m[1]}(${convertedParams.params})${ret} {`;
+      opensBlock = true;
+      isFunctionHeader = true;
+    } else if (m = /^class\s+([A-Za-z_]\w*)\s*(?:\((.*?)\))?\s*:$/.exec(codeTrim)) {
+      const bases = (m[2] ?? "").split(",").map((part) => part.trim()).filter((part) => part.length > 0 && part !== "object");
+      const base = bases.length > 0 ? ` extends ${bases[0]}` : "";
+      convertedHeader = `class ${m[1]}${base} {`;
+      opensBlock = true;
+    } else if (m = /^elif\s+(.+?)\s*:$/.exec(codeTrim)) {
+      convertedHeader = `elsif (${convertPythonTokens(m[1] ?? "")}) {`;
+      opensBlock = true;
+    } else if (/^else\s*:$/.test(codeTrim)) {
+      convertedHeader = `else {`;
+      opensBlock = true;
+    } else if (m = /^if\s+(.+?)\s*:$/.exec(codeTrim)) {
+      convertedHeader = `if (${convertPythonTokens(m[1] ?? "")}) {`;
+      opensBlock = true;
+    } else if (m = /^while\s+(.+?)\s*:$/.exec(codeTrim)) {
+      convertedHeader = `while (${convertPythonTokens(m[1] ?? "")}) {`;
+      opensBlock = true;
+    } else if (m = /^for\s+([A-Za-z_]\w*)\s+in\s+(.+?)\s*:$/.exec(codeTrim)) {
+      const variable = m[1] ?? "item";
+      const iterable = (m[2] ?? "").trim();
+      const rangeMatch = /^range\s*\((.*)\)$/.exec(iterable);
+      if (rangeMatch) {
+        const args = splitTopLevelCommas2(rangeMatch[1] ?? "");
+        let start = "0";
+        let end = "0";
+        let step;
+        if (args.length === 1) {
+          end = args[0];
+        } else if (args.length >= 2) {
+          start = args[0];
+          end = args[1];
+          if (args.length >= 3)
+            step = args[2];
+        }
+        const stepPart = step !== undefined ? ` step ${convertPythonTokens(step)}` : "";
+        convertedHeader = `for (${variable} in ${convertPythonTokens(start)}..<${convertPythonTokens(end)}${stepPart}) {`;
+      } else {
+        convertedHeader = `for (${variable} of ${convertPythonTokens(iterable)}) {`;
+      }
+      declared.add(variable);
+      opensBlock = true;
+    } else if (/^try\s*:$/.test(codeTrim)) {
+      convertedHeader = `try {`;
+      opensBlock = true;
+    } else if (m = /^except\s+(.+?)\s+as\s+([A-Za-z_]\w*)\s*:$/.exec(codeTrim)) {
+      convertedHeader = `catch (${m[2]}) {`;
+      declared.add(m[2] ?? "");
+      opensBlock = true;
+    } else if (/^except(?:\s+.+)?\s*:$/.test(codeTrim)) {
+      convertedHeader = `catch {`;
+      opensBlock = true;
+    } else if (/^finally\s*:$/.test(codeTrim)) {
+      convertedHeader = `finally {`;
+      opensBlock = true;
+    } else if (/^(?:import|from)\s+/.test(codeTrim)) {
+      sawImport = true;
+      notes.push(`Python import '${codeTrim}' requires manual conversion to TRAGScript import syntax (line ${lineIndex + 1}).`);
+      out.push(`${indentForLevel(blocks.length)}// TODO(switch): ${codeTrim}${headerComment ? ` ${headerComment}` : ""}`);
+      continue;
+    } else if (/^with\s+.+:$/.test(codeTrim)) {
+      notes.push(`Python 'with' block on line ${lineIndex + 1} was converted to a plain block; review resource cleanup manually.`);
+      convertedHeader = `{`;
+      opensBlock = true;
+    } else if (/^@/.test(codeTrim)) {
+      notes.push(`Python decorator '${codeTrim}' requires manual review (line ${lineIndex + 1}).`);
+      out.push(`${indentForLevel(blocks.length)}// ${codeTrim}`);
+      continue;
+    }
+    if (convertedHeader !== undefined) {
+      const level = blocks.length;
+      const lineOut = closingPrefix.length > 0 ? `${closingPrefix}${convertedHeader}${headerComment ? ` ${headerComment}` : ""}` : `${indentForLevel(level)}${convertedHeader}${headerComment ? ` ${headerComment}` : ""}`;
+      out.push(lineOut);
+      const block = { indent };
+      if (isFunctionHeader) {
+        block.isFunction = true;
+        block.savedDeclared = declared;
+        declared = new Set(functionParams);
+      }
+      blocks.push(block);
+      continue;
+    }
+    if (/^[A-Za-z_]\w*\s*=(?!=)/.test(codeTrim)) {
+      const assign = /^([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$/.exec(codeTrim);
+      const name = assign[1];
+      if (!declared.has(name)) {
+        declared.add(name);
+        const commentSuffix = comment ?? "";
+        const converted = convertFStrings(assign[2] ?? "");
+        let body = transformCodeOnly(converted, { commentStyle: "hash" }, (code) => convertPythonTokens(code));
+        out.push(`${indentForLevel(blocks.length)}var ${name} = ${body}${commentSuffix ? ` ${commentSuffix}` : ""}`.replace(/\s+$/, ""));
+        continue;
+      }
+    }
+    if (/^[A-Za-z_]\w*\s*:\s*[^=]+=/.test(codeTrim)) {
+      const typed = /^([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*=(?!=)\s*(.*)$/.exec(codeTrim);
+      if (typed) {
+        const name = typed[1];
+        const type = convertPythonType(typed[2] ?? "");
+        const value = transformCodeOnly(convertFStrings(typed[3] ?? ""), { commentStyle: "hash" }, (code) => convertPythonTokens(code));
+        const suffix = comment ? ` ${comment}` : "";
+        if (!declared.has(name)) {
+          declared.add(name);
+          out.push(`${indentForLevel(blocks.length)}var ${name}: ${type} = ${value}${suffix}`);
+        } else {
+          out.push(`${indentForLevel(blocks.length)}${name} = ${value}${suffix}`);
+        }
+        continue;
+      }
+    }
+    const withF = convertFStrings(codeTrim);
+    const convertedBody = transformCodeOnly(withF, { commentStyle: "hash" }, (code) => convertPythonTokens(code));
+    const commentOut = headerComment ? ` ${headerComment}` : "";
+    out.push(`${closingPrefix}${indentForLevel(blocks.length)}${convertedBody}${commentOut}`);
+  }
+  while (blocks.length > 0) {
+    popBlock();
+    out.push(`${indentForLevel(blocks.length)}}`);
+  }
+  if (sawImport) {}
+  if (sawSelf) {
+    notes.push("Converted Python 'self.' to TRAGScript 'this.' and removed the self parameter.");
+  }
+  if (/\b(?:lambda|yield|with|global|nonlocal)\b/.test(source)) {
+    notes.push("Review Python-only features (lambda/yield/with/global/nonlocal) where used.");
+  }
+  return {
+    source: ensureFinalNewline(out.join(`
+`).replace(/\n{3,}/g, `
+
+`)),
+    language: "python",
+    notes
+  };
+}
+function convertRubyCode(code) {
+  let out = code;
+  out = out.replace(/(?<![\w$])@([A-Za-z_]\w*)/g, "this.$1");
+  out = out.replace(/\bnil\b/g, "null");
+  out = out.replace(/\bputs\s*\(/g, "say(");
+  return out;
+}
+function convertRuby(source) {
+  const notes = [];
+  let text = source.replace(/\r\n?/g, `
+`);
+  text = transformCodeOnly(text, {
+    commentStyle: "hash",
+    transformString: (raw) => raw.replace(/#\{([^}]*)\}/g, (_m, expr) => `#{${convertRubyCode(expr)}}`)
+  }, (code) => convertRubyCode(code));
+  const lines = text.split(`
+`);
+  const out = [];
+  let sawRequire = false;
+  const declared = new Set;
+  for (const line of lines) {
+    let current = line;
+    const leading = /^(\s*)/.exec(current)?.[1] ?? "";
+    const trimmed = current.trimStart();
+    if (/^require(?:_relative)?\b/.test(trimmed)) {
+      sawRequire = true;
+      notes.push(`Ruby '${trimmed.trim()}' requires conversion to a TRAGScript import.`);
+      out.push(`${leading}// TODO(switch): ${trimmed}`);
+      continue;
+    }
+    const barePuts = /^(\s*)puts(?:\s+(.*))?$/.exec(current);
+    if (barePuts) {
+      const args = (barePuts[2] ?? "").trim();
+      current = `${barePuts[1] ?? ""}say(${args})`;
+    } else {
+      current = current.replace(/\bputs\b/g, "say");
+    }
+    const defMatch = /^(\s*)def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)\s*(\([^)]*\))?\s*$/.exec(current);
+    if (defMatch) {
+      const params = defMatch[3] ?? "";
+      current = `${defMatch[1] ?? ""}fn ${defMatch[2]}${params} do`;
+      for (const param of params.replace(/[()]/g, "").split(",")) {
+        const name = param.trim().split(/[=:]/)[0]?.trim();
+        if (name && /^[A-Za-z_][\w]*$/.test(name))
+          declared.add(name);
+      }
+    } else {
+      current = current.replace(/^(\s*)def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)/, "$1fn $2");
+    }
+    const unlessMatch = /^(\s*)unless\s+(.+?)(?:\s+do)?\s*$/.exec(current);
+    if (unlessMatch) {
+      const body = (unlessMatch[2] ?? "").replace(/\s+then\s*$/, "");
+      current = `${unlessMatch[1] ?? ""}if not (${body}) do`;
+    }
+    const blockHeader = /^(\s*)((?:if|elsif|while|until|class)\b.+?)(?:\s+then)?\s*$/.exec(current);
+    if (blockHeader) {
+      const head = (blockHeader[2] ?? "").trimEnd();
+      if (!/\bdo\s*$/.test(head) && !head.endsWith("{")) {
+        current = appendBeforeLineComment(`${blockHeader[1] ?? ""}${head}`, " do");
+      }
+    }
+    const bareAssign = /^(\s*)([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$/.exec(current);
+    if (bareAssign && !/^(?:var|const|let|if|unless|while|until|for|return|case|when|elsif|else)\b/.test(bareAssign[2] ?? "")) {
+      const name = bareAssign[2] ?? "";
+      if (!declared.has(name)) {
+        declared.add(name);
+        current = `${bareAssign[1] ?? ""}var ${name} = ${bareAssign[3] ?? ""}`;
+      }
+    }
+    out.push(current);
+  }
+  if (sawRequire) {}
+  if (/\b(?:module|attr_accessor|attr_reader|attr_writer|yield|lambda|proc)\b/.test(source)) {
+    notes.push("Review Ruby-only constructs (modules/attr_*/yield/lambda) after conversion.");
+  }
+  if (/\bputs\s+[^\s(]/.test(source)) {
+    notes.push("Converted bare Ruby `puts` calls to `say(...)`.");
+  }
+  return {
+    source: ensureFinalNewline(out.join(`
+`)),
+    language: "ruby",
+    notes
+  };
+}
+function convertLuaCode(code) {
+  let out = code;
+  out = out.replace(/\blocal\s+function\s+/g, "fn ");
+  out = out.replace(/\bfunction\s+([A-Za-z_]\w*)/g, "fn $1");
+  out = out.replace(/\blocal\s+/g, "var ");
+  out = out.replace(/\belseif\b/g, "elsif");
+  out = out.replace(/\bthen\b/g, "do");
+  out = out.replace(/~=/g, "isnt");
+  out = out.replace(/(?<!\.)\.\.(?!\.)/g, "+");
+  out = out.replace(/\bprint\s*\(/g, "say(");
+  out = out.replace(/\bnil\b/g, "null");
+  return out;
+}
+function convertLua(source) {
+  const notes = [];
+  let text = source.replace(/\r\n?/g, `
+`);
+  text = transformCodeOnly(text, { commentStyle: "lua" }, (code) => convertLuaCode(code));
+  const lines = text.split(`
+`);
+  const out = [];
+  for (const line of lines) {
+    let current = line;
+    const leading = /^(\s*)/.exec(current)?.[1] ?? "";
+    const trimmed = current.trimStart();
+    if (/^fn\s+[A-Za-z_]\w*\s*\(/.test(trimmed)) {
+      const codeBeforeComment = current.split("//")[0] ?? current;
+      if (!/\bdo\s*$/.test(codeBeforeComment.trimEnd()) && !codeBeforeComment.includes("=")) {
+        current = appendBeforeLineComment(current, " do");
+      }
+    }
+    const numericFor = /^(\s*)for\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*,\s*(.+?)\s+do\b(.*)$/.exec(current);
+    if (numericFor) {
+      current = `${numericFor[1] ?? ""}for (${numericFor[2]} in ${numericFor[3]}..${numericFor[4]}) do${numericFor[5] ?? ""}`;
+    } else if (/^for\s+/.test(trimmed)) {}
+    out.push(current);
+  }
+  if (/\b(?:metatable|setmetatable|require|coroutine|pcall|xpcall|ipairs|pairs)\b/.test(source)) {
+    notes.push("Review Lua-specific runtime features (metatables/require/pcall/coroutines/ipairs/pairs) after conversion.");
+  }
+  if (/\bfor\s+/.test(source) && !/for\s*\(/.test(text)) {
+    notes.push("Review Lua for-loop forms that could not be fully converted.");
+  }
+  return {
+    source: ensureFinalNewline(out.join(`
+`)),
+    language: "lua",
+    notes
+  };
+}
+function convertSource(source, language) {
+  const normalized = normalizeLanguage(language);
+  switch (normalized) {
+    case "typescript":
+    case "javascript":
+      return convertTypeScriptImpl(source, normalized);
+    case "python":
+      return convertPython(source);
+    case "ruby":
+      return convertRuby(source);
+    case "lua":
+      return convertLua(source);
+  }
+}
+function expandInlineInterfaceBody(line, indent) {
+  const trimmed = line.trim();
+  const open = trimmed.indexOf("{");
+  const close = trimmed.lastIndexOf("}");
+  if (open === -1 || close === -1 || close <= open)
+    return [line];
+  const header = trimmed.slice(0, open + 1);
+  const body = trimmed.slice(open + 1, close).trim();
+  const result = [`${indent}${header}`];
+  if (body.length > 0) {
+    const members = [];
+    let depth = 0;
+    let current = "";
+    for (const ch of body) {
+      if (ch === "(" || ch === "[" || ch === "{" || ch === "<")
+        depth += 1;
+      if (ch === ")" || ch === "]" || ch === "}" || ch === ">")
+        depth -= 1;
+      if ((ch === ";" || ch === ",") && depth === 0) {
+        if (current.trim().length > 0)
+          members.push(current.trim());
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim().length > 0)
+      members.push(current.trim());
+    for (const member of members) {
+      result.push(`${indent}  ${member}`);
+    }
+  }
+  result.push(`${indent}}`);
+  return result;
+}
+function convertTypeScriptImpl(source, language) {
+  const notes = [];
+  let text = source.replace(/\r\n?/g, `
+`);
+  text = stripTsTypeAliases(text, notes);
+  {
+    const expanded = [];
+    for (const line of text.split(`
+`)) {
+      const interfaceMatch = /^(\s*)(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)/.exec(line);
+      if (!interfaceMatch) {
+        expanded.push(line);
+        continue;
+      }
+      const indent = interfaceMatch[1] ?? "";
+      const name = interfaceMatch[2] ?? "";
+      const converted = `${indent}declare class ${name}${line.slice(interfaceMatch[0].length)}`;
+      notes.push(`Converted interface '${name}' to 'declare class ${name}'.`);
+      expanded.push(...expandInlineInterfaceBody(converted, indent));
+    }
+    text = expanded.join(`
+`);
+  }
+  let sawAny = false;
+  text = transformCodeOnly(text, { commentStyle: "slash" }, (code) => {
+    let out = code;
+    out = out.replace(/:\s*number\b/g, ": double");
+    out = out.replace(/:\s*boolean\b/g, ": bool");
+    out = out.replace(/:\s*string\b/g, ": String");
+    if (/:\s*any\b/.test(out))
+      sawAny = true;
+    out = out.replace(/:\s*any\b/g, ": *");
+    out = out.replace(/\bArray<(?:number|string|boolean|any)>/g, (m) => {
+      const inner = m.slice("Array<".length, -1);
+      const mapped = inner === "number" ? "double" : inner === "string" ? "String" : inner === "boolean" ? "bool" : "*";
+      return `${mapped}[]`;
+    });
+    out = out.replace(/[ \t]*!==[ \t]*/g, " isnt ");
+    out = out.replace(/[ \t]*===[ \t]*/g, " is ");
+    out = out.replace(/\bconsole\.log\s*\(/g, "say(");
+    out = out.replace(/\bexport\s+default\s+(?=(?:async\s+)?(?:function|fn|class)\b)/g, "export ");
+    out = out.replace(/\s+as\s+(?:number|string|boolean|any)\b/g, "");
+    return out;
+  });
+  if (sawAny)
+    notes.push("Mapped TypeScript 'any' to TRAGScript dynamic type '*'. Review dynamic values manually.");
+  text = convertTsClassMembers(text);
+  text = rewriteRelativeImports(text);
+  if (/\b(?:enum|namespace|declare\s+module|decorator)\b/.test(source)) {
+    notes.push("Review TypeScript-only constructs (enums/namespaces/decorators) after conversion.");
+  }
+  return { source: ensureFinalNewline(text), language, notes };
+}
+function collectSourceFiles(root) {
+  const files = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync2(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort()) {
+      const full = join2(dir, entry);
+      let stats;
+      try {
+        stats = statSync2(full);
+      } catch {
+        continue;
+      }
+      if (stats.isDirectory()) {
+        if (SKIP_DIRS.has(entry))
+          continue;
+        walk(full);
+      } else if (stats.isFile() && detectLanguage(full)) {
+        files.push(full);
+      }
+    }
+  };
+  walk(root);
+  return files;
+}
+function replaceWithTragExtension(path) {
+  const ext = extname(path);
+  return ext.length > 0 ? `${path.slice(0, -ext.length)}.trag` : `${path}.trag`;
+}
+function switchPath(inputPath, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const absoluteInput = resolve2(cwd, inputPath);
+  const results = [];
+  const allNotes = [];
+  if (!existsSync2(absoluteInput)) {
+    return {
+      results: [],
+      notes: [`Input path does not exist: ${inputPath}`],
+      exitCode: 1
+    };
+  }
+  const stats = statSync2(absoluteInput);
+  const isDirectory = stats.isDirectory();
+  let files;
+  let rootDir;
+  if (isDirectory) {
+    rootDir = absoluteInput;
+    files = collectSourceFiles(rootDir);
+  } else {
+    rootDir = dirname2(absoluteInput);
+    const language = detectLanguage(absoluteInput);
+    if (!language) {
+      return {
+        results: [
+          {
+            input: absoluteInput,
+            status: "error",
+            notes: [],
+            error: `Unsupported source file extension '${extname(absoluteInput) || "(none)"}'`
+          }
+        ],
+        notes: [],
+        exitCode: 1
+      };
+    }
+    files = [absoluteInput];
+  }
+  const outRoot = options.outDir ? resolve2(cwd, options.outDir) : undefined;
+  const singleFile = !isDirectory;
+  for (const file of files) {
+    const language = detectLanguage(file);
+    if (!language)
+      continue;
+    let output;
+    if (singleFile && outRoot) {
+      if (extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
+        output = outRoot;
+      } else {
+        output = join2(outRoot, `${basename(replaceWithTragExtension(file))}`);
+      }
+    } else if (outRoot) {
+      const rel = relative2(rootDir, file);
+      output = join2(outRoot, replaceWithTragExtension(rel));
+    } else {
+      output = replaceWithTragExtension(file);
+    }
+    if (existsSync2(output) && !options.overwrite) {
+      results.push({
+        input: file,
+        output,
+        language,
+        status: "skipped",
+        notes: [],
+        error: `output already exists: ${output} (use --overwrite to replace)`
+      });
+      continue;
+    }
+    try {
+      const source = readFileSync2(file, "utf8");
+      const converted = convertSource(source, language);
+      mkdirSync2(dirname2(output), { recursive: true });
+      writeFileSync2(output, converted.source, "utf8");
+      const notes = converted.notes.map((note) => `${file}: ${note}`);
+      allNotes.push(...notes);
+      results.push({
+        input: file,
+        output,
+        language,
+        status: "converted",
+        notes: converted.notes
+      });
+    } catch (error) {
+      results.push({
+        input: file,
+        output,
+        language,
+        status: "error",
+        notes: [],
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+  if (files.length === 0) {
+    return {
+      results: [],
+      notes: [`No convertible source files found in ${inputPath}`],
+      exitCode: 1
+    };
+  }
+  const hasError = results.some((r) => r.status !== "converted");
+  const convertedCount = results.filter((r) => r.status === "converted").length;
+  const exitCode = hasError ? 1 : convertedCount > 0 ? 0 : 1;
+  return { results, notes: allNotes, exitCode };
+}
+function runSwitchCommand(argv, stdout, stderr, cwd) {
+  let target;
+  let outDir;
+  let overwrite = false;
+  for (let i = 0;i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      stdout(`Usage: tragc switch <file-or-dir> [--out <dir>] [--overwrite]
+` + `  Converts TypeScript/JavaScript, Python, Ruby, and Lua files to .trag
+`);
+      return 0;
+    }
+    if (arg === "--overwrite" || arg === "-f") {
+      overwrite = true;
+      continue;
+    }
+    if (arg === "--out" || arg === "-o") {
+      const next = argv[++i];
+      if (!next) {
+        stderr(`tragc switch: option '${arg}' requires a directory
+`);
+        return 1;
+      }
+      outDir = next;
+      continue;
+    }
+    if (arg.startsWith("--out=")) {
+      outDir = arg.slice("--out=".length);
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      stderr(`tragc switch: unknown option '${arg}'
+`);
+      return 1;
+    }
+    if (target !== undefined) {
+      stderr(`tragc switch: multiple input paths are not supported
+`);
+      return 1;
+    }
+    target = arg;
+  }
+  if (!target) {
+    stderr(`tragc switch: missing file or directory
+`);
+    return 1;
+  }
+  const result = switchPath(target, { cwd, outDir, overwrite });
+  const relativeToCwd = (path) => {
+    const rel = relative2(cwd, path) || path;
+    return rel.split(sep2).join("/");
+  };
+  let convertedCount = 0;
+  for (const item of result.results) {
+    if (item.status === "converted") {
+      convertedCount += 1;
+      stdout(`converted ${relativeToCwd(item.input)} -> ${relativeToCwd(item.output ?? "")} (${item.language ?? "unknown"})
+`);
+    } else if (item.status === "skipped") {
+      stderr(`tragc switch: skipped ${relativeToCwd(item.input)}: ${item.error ?? "skipped"}
+`);
+    } else {
+      stderr(`tragc switch: failed ${relativeToCwd(item.input)}: ${item.error ?? "error"}
+`);
+    }
+  }
+  for (const note of result.notes.filter((n) => n.includes("does not exist") || n.startsWith("No convertible"))) {
+    stderr(`tragc switch: ${note}
+`);
+  }
+  if (result.exitCode !== 0 && result.results.length === 0) {}
+  stdout(`tragc switch summary: ${convertedCount} file(s) converted` + (result.results.filter((r) => r.status === "skipped").length > 0 ? `, ${result.results.filter((r) => r.status === "skipped").length} skipped` : "") + (result.results.filter((r) => r.status === "error").length > 0 ? `, ${result.results.filter((r) => r.status === "error").length} failed` : "") + `
+`);
+  if (result.notes.length > 0) {
+    stdout(`Manual review notes:
+`);
+    for (const note of result.notes) {
+      stdout(`  - ${note.split(cwd + sep2).join("").replace(/^\//, "")}
+`);
+    }
+  }
+  return result.exitCode;
+}
+
+// src/cli.ts
+var VERSION = "1.5.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
        tragc run <file.trag|file.tragscript>
        tragc exe <file.trag|file.tragscript> [-o <outfile>]
        tragc repl
-       tragc fmt <file|dir> [--semicolons|--no-semicolons]
+       tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
+       tragc switch <file|dir> [--out <dir>] [--overwrite]
+       tragc test [path]
+       tragc lsp
 
 Options:
   -o, --output <file>  Write generated JavaScript to <file>
@@ -182942,6 +185226,24 @@ REPL options:
   :type <expr>         Show inferred type
   :js <code...>        Show compiled JS
   :quit                Exit the REPL
+
+Fmt options:
+  <file|dir>           Format a .trag file or every .trag file in a directory
+  --check              Check formatting without writing files (CI mode)
+  --semicolons         Ensure statements end with semicolons
+  --no-semicolons      Strip trailing semicolons
+
+Switch options:
+  <file|dir>           Convert TypeScript/JS, Python, Ruby, or Lua sources
+  --out <dir>          Write converted .trag files to <dir>
+  --overwrite          Replace existing .trag output files
+
+Test options:
+  [path]               Run a test file, or discover *.test.trag and *_test.trag
+                       files recursively (defaults to the current directory)
+
+LSP options:
+  tragc lsp            Start the TRAGScript language server (JSON-RPC stdio)
 `;
 function defaultOutputPath(input) {
   const stripped = stripModuleExtension(input);
@@ -182979,7 +185281,7 @@ function compileFileSource(input, source, stderr, options = {}) {
       if (ans === "y" || ans === "yes") {
         const updated = cleaned.replace(/\bsha1\b/g, "sha256");
         if (updated !== cleaned) {
-          writeFileSync2(input, updated, "utf8");
+          writeFileSync3(input, updated, "utf8");
           cleaned = updated;
           result = compile3(cleaned, {
             fileName: input,
@@ -183197,8 +185499,8 @@ ${USAGE}`);
       return;
     }
     const relativePath = pathname.replace(/^\/+/, "");
-    const candidate = resolve2(serveRoot, relativePath || "index.html");
-    const rootWithSep = serveRoot.endsWith(sep2) ? serveRoot : `${serveRoot}${sep2}`;
+    const candidate = resolve3(serveRoot, relativePath || "index.html");
+    const rootWithSep = serveRoot.endsWith(sep3) ? serveRoot : `${serveRoot}${sep3}`;
     if (candidate !== serveRoot && !candidate.startsWith(rootWithSep)) {
       response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
       response.end("Forbidden");
@@ -183206,24 +185508,24 @@ ${USAGE}`);
     }
     let filePath = candidate;
     try {
-      if (existsSync2(filePath) && statSync2(filePath).isDirectory()) {
-        filePath = join2(filePath, "index.html");
+      if (existsSync3(filePath) && statSync3(filePath).isDirectory()) {
+        filePath = join3(filePath, "index.html");
       }
     } catch {}
-    if (!existsSync2(filePath)) {
+    if (!existsSync3(filePath)) {
       response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       response.end("Not found");
       return;
     }
-    const extension = extname(filePath).toLowerCase();
+    const extension = extname2(filePath).toLowerCase();
     const contentType = MIME_TYPES[extension] ?? "application/octet-stream";
     let body;
     try {
       if (extension === ".html" || extension === ".htm") {
-        const html = stripFrontMatter(readFileSync2(filePath, "utf8"));
+        const html = stripFrontMatter(readFileSync3(filePath, "utf8"));
         body = injectLiveReload(html);
       } else {
-        body = readFileSync2(filePath);
+        body = readFileSync3(filePath);
       }
     } catch (error) {
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
@@ -183275,7 +185577,7 @@ ${USAGE}`);
     }, 50);
   };
   const watchCallback = (_event, filename) => {
-    const name = filename === null ? "" : String(filename).split(sep2).join("/");
+    const name = filename === null ? "" : String(filename).split(sep3).join("/");
     if (name.includes("node_modules/") || name.includes("/.git/"))
       return;
     if (name.endsWith(".trag") || name.endsWith(".tragscript") || name.endsWith(".scss") || name.endsWith(".sass")) {
@@ -183307,7 +185609,7 @@ ${USAGE}`);
   return 0;
 }
 function materializeModuleGraph(modules, entryId, tempDir, entryName) {
-  const entryFile = join2(tempDir, entryName);
+  const entryFile = join3(tempDir, entryName);
   const virtualPaths = new Map;
   let dependencyIndex = 0;
   const effectiveEntryId = entryId ?? modules[0]?.id ?? "";
@@ -183315,7 +185617,7 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
     if (mod.id === effectiveEntryId) {
       virtualPaths.set(mod.id, entryFile);
     } else {
-      virtualPaths.set(mod.id, join2(tempDir, "modules", `m${dependencyIndex++}.mjs`));
+      virtualPaths.set(mod.id, join3(tempDir, "modules", `m${dependencyIndex++}.mjs`));
     }
   }
   if (effectiveEntryId && !virtualPaths.has(effectiveEntryId)) {
@@ -183332,14 +185634,14 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
       if (!targetPath)
         continue;
       const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
-      let rel = relativePath(thisDir, targetPath).split(sep2).join("/");
+      let rel = relativePath(thisDir, targetPath).split(sep3).join("/");
       if (!rel.startsWith("."))
         rel = `./${rel}`;
       const needle = `from ${JSON.stringify(fromSpec)};`;
       code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
     }
-    mkdirSync2(pathDirname(thisPath), { recursive: true });
-    writeFileSync2(thisPath, code, "utf8");
+    mkdirSync3(pathDirname(thisPath), { recursive: true });
+    writeFileSync3(thisPath, code, "utf8");
   }
   return {
     entryFile,
@@ -183382,7 +185684,7 @@ ${USAGE}`);
   }
   let source;
   try {
-    source = readFileSync2(input, "utf8");
+    source = readFileSync3(input, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -183400,7 +185702,7 @@ ${USAGE}`);
   const cleanedSource = compiled.source ?? source;
   const graphModules = result.modules && result.modules.length > 0 ? result.modules : [
     {
-      id: result.entryId ?? resolve2(cwd, input),
+      id: result.entryId ?? resolve3(cwd, input),
       fileName: input,
       source: cleanedSource,
       code: result.code,
@@ -183420,7 +185722,7 @@ ${USAGE}`);
   let tempDir = "";
   let tempFile = "";
   try {
-    tempDir = mkdtempSync(join2(tmpdir(), "tragc-run-"));
+    tempDir = mkdtempSync(join3(tmpdir(), "tragc-run-"));
     const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "script.mjs");
     tempFile = materialized.entryFile;
     const inheritStdio = !hasCustomIo && isTty;
@@ -183537,10 +185839,10 @@ ${USAGE}`);
 ${USAGE}`);
     return 1;
   }
-  const entryPath = resolve2(cwd, input);
+  const entryPath = resolve3(cwd, input);
   let source;
   try {
-    source = readFileSync2(entryPath, "utf8");
+    source = readFileSync3(entryPath, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -183571,18 +185873,18 @@ ${USAGE}`);
   }
   const graph = compiled.modules ?? [];
   const entryId = compiled.entryId;
-  const outputPath = resolve2(cwd, output ?? stripModuleExtension(input) ?? input);
+  const outputPath = resolve3(cwd, output ?? stripModuleExtension(input) ?? input);
   let tempDir = "";
   try {
-    tempDir = mkdtempSync(join2(tmpdir(), "tragc-exe-"));
-    const entryVirtual = join2(tempDir, "entry.mjs");
+    tempDir = mkdtempSync(join3(tmpdir(), "tragc-exe-"));
+    const entryVirtual = join3(tempDir, "entry.mjs");
     const virtualPaths = new Map;
     let dependencyIndex = 0;
     for (const mod of graph) {
       if (mod.id === entryId) {
         virtualPaths.set(mod.id, entryVirtual);
       } else {
-        virtualPaths.set(mod.id, join2(tempDir, "modules", `m${dependencyIndex++}.js`));
+        virtualPaths.set(mod.id, join3(tempDir, "modules", `m${dependencyIndex++}.js`));
       }
     }
     if (!entryId || !virtualPaths.has(entryId)) {
@@ -183599,16 +185901,16 @@ ${USAGE}`);
         if (!targetPath)
           continue;
         const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
-        let rel = relativePath(thisDir, targetPath).split(sep2).join("/");
+        let rel = relativePath(thisDir, targetPath).split(sep3).join("/");
         if (!rel.startsWith("."))
           rel = `./${rel}`;
         const needle = `from ${JSON.stringify(fromSpec)};`;
         code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
       }
-      mkdirSync2(pathDirname(thisPath), { recursive: true });
-      writeFileSync2(thisPath, code, "utf8");
+      mkdirSync3(pathDirname(thisPath), { recursive: true });
+      writeFileSync3(thisPath, code, "utf8");
     }
-    mkdirSync2(pathDirname(outputPath), { recursive: true });
+    mkdirSync3(pathDirname(outputPath), { recursive: true });
     const build = spawnSync("bun", ["build", entryVirtual, "--compile", "--outfile", outputPath], { cwd: tempDir, encoding: "utf8" });
     if (build.error || build.status !== 0) {
       const details = [build.stderr, build.stdout].filter(Boolean).join(`
@@ -183632,19 +185934,51 @@ ${details}` : `
     }
   }
 }
+var CLI_IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
+function collectTragFiles2(root, testOnly) {
+  const files = [];
+  const walk = (current) => {
+    const stats = statSync3(current);
+    if (stats.isDirectory()) {
+      for (const entry of readdirSync3(current).sort()) {
+        if (CLI_IGNORED_DIRS.has(entry))
+          continue;
+        walk(join3(current, entry));
+      }
+      return;
+    }
+    if (!stats.isFile())
+      return;
+    if (!current.endsWith(".trag") && !current.endsWith(".tragscript"))
+      return;
+    if (testOnly && !current.endsWith(".test.trag") && !current.endsWith("_test.trag")) {
+      return;
+    }
+    files.push(current);
+  };
+  walk(root);
+  return files;
+}
 function runFmtCommand(argv, stdout, stderr, cwd) {
   let target;
   let semicolons = "preserve";
+  let check = false;
   for (const arg of argv) {
     if (arg === "--semicolons")
       semicolons = "always";
     else if (arg === "--no-semicolons")
       semicolons = "never";
+    else if (arg === "--check")
+      check = true;
     else if (arg === "-h" || arg === "--help") {
       stdout(USAGE);
       return 0;
     } else if (arg.startsWith("-")) {
-      stderr(`tragc: unknown option '${arg}'
+      stderr(`tragc fmt: unknown option '${arg}'
+`);
+      return 1;
+    } else if (target !== undefined) {
+      stderr(`tragc fmt: multiple input paths are not supported
 `);
       return 1;
     } else
@@ -183655,44 +185989,157 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
 `);
     return 1;
   }
-  const fs = __require("node:fs");
-  const path = __require("node:path");
-  const root = path.resolve(cwd, target);
-  const files = [];
-  const walk = (p) => {
-    const st = fs.statSync(p);
-    if (st.isDirectory()) {
-      for (const e of fs.readdirSync(p))
-        walk(path.join(p, e));
-      return;
-    }
-    if (p.endsWith(".trag") || p.endsWith(".tragscript"))
-      files.push(p);
-  };
-  walk(root);
-  for (const file of files) {
-    const src = fs.readFileSync(file, "utf8");
-    const lines = src.split(/\r?\n/);
-    const out = lines.map((line) => {
-      let l = line.replace(/[ \t]+$/g, "");
-      if (semicolons === "never") {
-        if (!l.trim().startsWith("//") && !l.trim().startsWith("*"))
-          l = l.replace(/;([ \t]*)$/g, "$1");
-      } else if (semicolons === "always") {
-        const t = l.trim();
-        if (t && !t.endsWith(";") && !t.endsWith("{") && !t.endsWith("}") && !t.endsWith(",") && !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*") && !t.endsWith(":")) {
-          if (/^(?:const|let|var|return|throw|break|continue|import|export|trace|puts|print|sleep|wait|pp|dbg)\b/.test(t) || /=/.test(t))
-            l = l + ";";
-        }
-      }
-      return l;
-    }).join(`
+  const root = resolve3(cwd, target);
+  if (!existsSync3(root)) {
+    stderr(`tragc fmt: cannot read '${target}': no such file or directory
 `);
-    fs.writeFileSync(file, out, "utf8");
+    return 1;
+  }
+  const stats = statSync3(root);
+  let files;
+  if (stats.isDirectory()) {
+    files = collectTragFiles2(root, false);
+  } else if (root.endsWith(".trag") || root.endsWith(".tragscript")) {
+    files = [root];
+  } else {
+    stderr(`tragc fmt: unsupported file '${target}'
+`);
+    return 1;
+  }
+  if (files.length === 0)
+    return 0;
+  let needsFormatting = 0;
+  for (const file of files) {
+    const src = readFileSync3(file, "utf8");
+    const formatted = formatSource(src, { semicolons });
+    if (formatted === src) {
+      if (!check)
+        stdout(`formatted ${file}
+`);
+      continue;
+    }
+    if (check) {
+      needsFormatting += 1;
+      stdout(`would reformat ${file}
+`);
+      continue;
+    }
+    writeFileSync3(file, formatted, "utf8");
     stdout(`formatted ${file}
 `);
   }
-  return 0;
+  return check && needsFormatting > 0 ? 1 : 0;
+}
+function runTestCommand(argv, stdout, stderr, cwd) {
+  let target;
+  for (const arg of argv) {
+    if (arg === "-h" || arg === "--help") {
+      stdout(USAGE);
+      return 0;
+    }
+    if (arg.startsWith("-")) {
+      stderr(`tragc test: unknown option '${arg}'
+`);
+      return 1;
+    }
+    if (target !== undefined) {
+      stderr(`tragc test: multiple input paths are not supported
+`);
+      return 1;
+    }
+    target = arg;
+  }
+  const root = resolve3(cwd, target ?? ".");
+  if (!existsSync3(root)) {
+    stderr(`tragc test: cannot read '${target ?? root}': no such file or directory
+`);
+    return 1;
+  }
+  const stats = statSync3(root);
+  const files = stats.isDirectory() ? collectTragFiles2(root, true) : [root];
+  if (files.length === 0) {
+    stdout(`No test files found
+`);
+    return 0;
+  }
+  let passedFiles = 0;
+  let failedFiles = 0;
+  const startedAll = Date.now();
+  for (const file of files) {
+    let source;
+    try {
+      source = readFileSync3(file, "utf8");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr(`tragc test: cannot read '${file}': ${message}
+`);
+      failedFiles += 1;
+      continue;
+    }
+    const compiled = compileFileSource(file, source, stderr, {
+      sourceMap: true,
+      inlineSourceMap: true
+    });
+    if (!compiled.ok || !compiled.result) {
+      failedFiles += 1;
+      continue;
+    }
+    const result = compiled.result;
+    const cleanedSource = compiled.source ?? source;
+    const graphModules = result.modules && result.modules.length > 0 ? result.modules : [
+      {
+        id: result.entryId ?? resolve3(cwd, file),
+        fileName: file,
+        source: cleanedSource,
+        code: result.code,
+        imports: [],
+        ...result.sourceMap ? { sourceMap: result.sourceMap } : {}
+      }
+    ];
+    let tempDir = "";
+    try {
+      tempDir = mkdtempSync(join3(tmpdir(), "tragc-test-"));
+      const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "test.mjs");
+      const tempFile = materialized.entryFile;
+      const mapError = (text) => text ? mapRuntimeStack(text, {
+        fileName: file,
+        source: cleanedSource,
+        sourceMap: result.sourceMap,
+        generatedFile: tempFile,
+        modules: materialized.modules
+      }) : text;
+      const child = spawnSync(process.execPath, [tempFile], {
+        cwd,
+        env: { ...process.env, TRAGC_TEST: "1" },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      if (child.stdout)
+        stdout(mapError(String(child.stdout)));
+      if (child.stderr)
+        stderr(mapError(String(child.stderr)));
+      if (child.error) {
+        stderr(`tragc test: failed to run '${file}': ${child.error.message}
+`);
+        failedFiles += 1;
+        continue;
+      }
+      if ((child.status ?? 1) === 0)
+        passedFiles += 1;
+      else
+        failedFiles += 1;
+    } finally {
+      if (tempDir !== "") {
+        try {
+          rmSync(tempDir, { recursive: true, force: true });
+        } catch {}
+      }
+    }
+  }
+  const elapsed = Date.now() - startedAll;
+  stdout(`Test files: ${passedFiles} passed, ${failedFiles} failed (${elapsed}ms)
+`);
+  return failedFiles > 0 ? 1 : 0;
 }
 function runReplCommand(stdout, stderr, cwd) {
   const nodeReadline = __require("node:readline");
@@ -183792,6 +186239,16 @@ function main(argv, io = {}) {
   if (argv[0] === "fmt") {
     return runFmtCommand(argv.slice(1), stdout, stderr, cwd);
   }
+  if (argv[0] === "switch") {
+    return runSwitchCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "test") {
+    return runTestCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "lsp") {
+    runLspServer();
+    return 0;
+  }
   let input;
   let output;
   let toStdout = false;
@@ -183861,7 +186318,7 @@ ${USAGE}`);
   }
   let source;
   try {
-    source = readFileSync2(input, "utf8");
+    source = readFileSync3(input, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -183884,13 +186341,13 @@ ${USAGE}`);
   }
   const outputPath = output ?? defaultOutputPath(input);
   try {
-    mkdirSync2(dirname2(outputPath), { recursive: true });
+    mkdirSync3(dirname3(outputPath), { recursive: true });
     const code = sourceMap && result.sourceMap ? result.code + `
 //# sourceMappingURL=` + outputPath.split("/").pop() + `.map
 ` : result.code;
-    writeFileSync2(outputPath, code, "utf8");
+    writeFileSync3(outputPath, code, "utf8");
     if (sourceMap && result.sourceMap)
-      writeFileSync2(outputPath + ".map", result.sourceMap, "utf8");
+      writeFileSync3(outputPath + ".map", result.sourceMap, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}
@@ -183910,7 +186367,7 @@ function isMainModule() {
   try {
     return realpathSync(entry) === realpathSync(selfPath);
   } catch {
-    return resolve2(entry) === resolve2(selfPath);
+    return resolve3(entry) === resolve3(selfPath);
   }
 }
 if (isMainModule()) {

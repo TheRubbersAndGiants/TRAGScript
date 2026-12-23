@@ -8,6 +8,7 @@ This extension activates automatically for `.trag` and `.tragscript` files.
 
 - Syntax highlighting for keywords, static and dynamic types, browser globals (`document`, `window`, `Math`, `JSON`), Ruby-style `?` methods, and `#{...}` string interpolation
 - Comment toggling (`//` and `/* ... */`) and auto-closing brackets and quotes
+- An LSP client that auto-launches `tragc lsp` for `.trag`/`.tragscript` files, providing live diagnostics, hover signatures, and completions (no external npm dependencies required)
 
 ## Example
 
@@ -24,7 +25,7 @@ if user.active? and not user.banned? {
 
 ## Compiler Setup
 
-This extension handles editor highlighting only. To compile `.trag` and `.tragscript` files to JavaScript, install the `tragc` compiler via npm:
+This extension handles editor highlighting and launches the `tragc lsp` language server (configurable with `tragscript.lsp.command` and `tragscript.lsp.args`, or run **TRAGScript: Restart Language Server**). To compile `.trag` and `.tragscript` files to JavaScript, install the `tragc` compiler via npm:
 
 ```bash
 npm install -D tragscript

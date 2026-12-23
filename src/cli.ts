@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -32,8 +33,11 @@ import {
 } from "./modules.ts";
 import { relative as relativePath, dirname as pathDirname } from "node:path";
 import { rewriteModuleSpecifier } from "./codegen.ts";
+import { formatSource } from "./fmt.ts";
+import { runLspServer } from "./lsp.ts";
+import { runSwitchCommand } from "./switch.ts";
 
-const VERSION = "1.4.1";
+const VERSION = "1.5.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
@@ -41,7 +45,10 @@ const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc run <file.trag|file.tragscript>
        tragc exe <file.trag|file.tragscript> [-o <outfile>]
        tragc repl
-       tragc fmt <file|dir> [--semicolons|--no-semicolons]
+       tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
+       tragc switch <file|dir> [--out <dir>] [--overwrite]
+       tragc test [path]
+       tragc lsp
 
 Options:
   -o, --output <file>  Write generated JavaScript to <file>
@@ -75,6 +82,24 @@ REPL options:
   :type <expr>         Show inferred type
   :js <code...>        Show compiled JS
   :quit                Exit the REPL
+
+Fmt options:
+  <file|dir>           Format a .trag file or every .trag file in a directory
+  --check              Check formatting without writing files (CI mode)
+  --semicolons         Ensure statements end with semicolons
+  --no-semicolons      Strip trailing semicolons
+
+Switch options:
+  <file|dir>           Convert TypeScript/JS, Python, Ruby, or Lua sources
+  --out <dir>          Write converted .trag files to <dir>
+  --overwrite          Replace existing .trag output files
+
+Test options:
+  [path]               Run a test file, or discover *.test.trag and *_test.trag
+                       files recursively (defaults to the current directory)
+
+LSP options:
+  tragc lsp            Start the TRAGScript language server (JSON-RPC stdio)
 `;
 
 export interface CliIo {
@@ -877,48 +902,205 @@ function runExeCommand(
   }
 }
 
+const CLI_IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
+
+function collectTragFiles(root: string, testOnly: boolean): string[] {
+  const files: string[] = [];
+  const walk = (current: string) => {
+    const stats = statSync(current);
+    if (stats.isDirectory()) {
+      for (const entry of readdirSync(current).sort()) {
+        if (CLI_IGNORED_DIRS.has(entry)) continue;
+        walk(join(current, entry));
+      }
+      return;
+    }
+    if (!stats.isFile()) return;
+    if (!current.endsWith(".trag") && !current.endsWith(".tragscript")) return;
+    if (testOnly && !current.endsWith(".test.trag") && !current.endsWith("_test.trag")) {
+      return;
+    }
+    files.push(current);
+  };
+  walk(root);
+  return files;
+}
+
 function runFmtCommand(argv: string[], stdout: (t:string)=>void, stderr:(t:string)=>void, cwd:string): number {
   let target: string | undefined;
   let semicolons: "preserve"|"always"|"never" = "preserve";
+  let check = false;
   for (const arg of argv) {
     if (arg === "--semicolons") semicolons = "always";
     else if (arg === "--no-semicolons") semicolons = "never";
+    else if (arg === "--check") check = true;
     else if (arg === "-h" || arg === "--help") { stdout(USAGE); return 0; }
-    else if (arg.startsWith("-")) { stderr(`tragc: unknown option '${arg}'\n`); return 1; }
+    else if (arg.startsWith("-")) { stderr(`tragc fmt: unknown option '${arg}'\n`); return 1; }
+    else if (target !== undefined) { stderr("tragc fmt: multiple input paths are not supported\n"); return 1; }
     else target = arg;
   }
   if (!target) { stderr("tragc fmt: missing file or directory\n"); return 1; }
-  const fs = require("node:fs") as typeof import("node:fs");
-  const path = require("node:path") as typeof import("node:path");
-  const root = path.resolve(cwd, target);
-  const files: string[] = [];
-  const walk = (p: string) => {
-    const st = fs.statSync(p);
-    if (st.isDirectory()) { for (const e of fs.readdirSync(p)) walk(path.join(p, e)); return; }
-    if (p.endsWith(".trag") || p.endsWith(".tragscript")) files.push(p);
-  };
-  walk(root);
+  const root = resolve(cwd, target);
+  if (!existsSync(root)) {
+    stderr(`tragc fmt: cannot read '${target}': no such file or directory\n`);
+    return 1;
+  }
+  const stats = statSync(root);
+  let files: string[];
+  if (stats.isDirectory()) {
+    files = collectTragFiles(root, false);
+  } else if (root.endsWith(".trag") || root.endsWith(".tragscript")) {
+    files = [root];
+  } else {
+    stderr(`tragc fmt: unsupported file '${target}'\n`);
+    return 1;
+  }
+  if (files.length === 0) return 0;
+
+  let needsFormatting = 0;
   for (const file of files) {
-    const src = fs.readFileSync(file, "utf8");
-    const lines = src.split(/\r?\n/);
-    const out = lines.map((line) => {
-      let l = line.replace(/[ \t]+$/g, "");
-      if (semicolons === "never") {
-        // don't touch strings/comments naively except simple case
-        if (!l.trim().startsWith("//") && !l.trim().startsWith("*")) l = l.replace(/;([ \t]*)$/g, "$1");
-      } else if (semicolons === "always") {
-        const t = l.trim();
-        if (t && !t.endsWith(";") && !t.endsWith("{") && !t.endsWith("}") && !t.endsWith(",") && !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*") && !t.endsWith(":")) {
-          // heuristic: add semicolon to simple statements
-          if (/^(?:const|let|var|return|throw|break|continue|import|export|trace|puts|print|sleep|wait|pp|dbg)\b/.test(t) || /=/.test(t)) l = l + ";";
-        }
-      }
-      return l;
-    }).join("\n");
-    fs.writeFileSync(file, out, "utf8");
+    const src = readFileSync(file, "utf8");
+    const formatted = formatSource(src, { semicolons });
+    if (formatted === src) {
+      if (!check) stdout(`formatted ${file}\n`);
+      continue;
+    }
+    if (check) {
+      needsFormatting += 1;
+      stdout(`would reformat ${file}\n`);
+      continue;
+    }
+    writeFileSync(file, formatted, "utf8");
     stdout(`formatted ${file}\n`);
   }
-  return 0;
+  return check && needsFormatting > 0 ? 1 : 0;
+}
+
+function runTestCommand(
+  argv: string[],
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+  cwd: string,
+): number {
+  let target: string | undefined;
+  for (const arg of argv) {
+    if (arg === "-h" || arg === "--help") {
+      stdout(USAGE);
+      return 0;
+    }
+    if (arg.startsWith("-")) {
+      stderr(`tragc test: unknown option '${arg}'\n`);
+      return 1;
+    }
+    if (target !== undefined) {
+      stderr("tragc test: multiple input paths are not supported\n");
+      return 1;
+    }
+    target = arg;
+  }
+
+  const root = resolve(cwd, target ?? ".");
+  if (!existsSync(root)) {
+    stderr(`tragc test: cannot read '${target ?? root}': no such file or directory\n`);
+    return 1;
+  }
+  const stats = statSync(root);
+  const files = stats.isDirectory() ? collectTragFiles(root, true) : [root];
+  if (files.length === 0) {
+    stdout("No test files found\n");
+    return 0;
+  }
+
+  let passedFiles = 0;
+  let failedFiles = 0;
+  const startedAll = Date.now();
+
+  for (const file of files) {
+    let source: string;
+    try {
+      source = readFileSync(file, "utf8");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr(`tragc test: cannot read '${file}': ${message}\n`);
+      failedFiles += 1;
+      continue;
+    }
+
+    const compiled = compileFileSource(file, source, stderr, {
+      sourceMap: true,
+      inlineSourceMap: true,
+    });
+    if (!compiled.ok || !compiled.result) {
+      failedFiles += 1;
+      continue;
+    }
+    const result = compiled.result;
+    const cleanedSource = compiled.source ?? source;
+    const graphModules: ModuleGraphEntry[] =
+      result.modules && result.modules.length > 0
+        ? result.modules
+        : [
+            {
+              id: result.entryId ?? resolve(cwd, file),
+              fileName: file,
+              source: cleanedSource,
+              code: result.code,
+              imports: [],
+              ...(result.sourceMap ? { sourceMap: result.sourceMap } : {}),
+            },
+          ];
+
+    let tempDir = "";
+    try {
+      tempDir = mkdtempSync(join(tmpdir(), "tragc-test-"));
+      const materialized = materializeModuleGraph(
+        graphModules,
+        result.entryId,
+        tempDir,
+        "test.mjs",
+      );
+      const tempFile = materialized.entryFile;
+      const mapError = (text: string): string =>
+        text
+          ? mapRuntimeStack(text, {
+              fileName: file,
+              source: cleanedSource,
+              sourceMap: result.sourceMap,
+              generatedFile: tempFile,
+              modules: materialized.modules,
+            })
+          : text;
+      const child = spawnSync(process.execPath, [tempFile], {
+        cwd,
+        env: { ...process.env, TRAGC_TEST: "1" },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (child.stdout) stdout(mapError(String(child.stdout)));
+      if (child.stderr) stderr(mapError(String(child.stderr)));
+      if (child.error) {
+        stderr(`tragc test: failed to run '${file}': ${child.error.message}\n`);
+        failedFiles += 1;
+        continue;
+      }
+      if ((child.status ?? 1) === 0) passedFiles += 1;
+      else failedFiles += 1;
+    } finally {
+      if (tempDir !== "") {
+        try {
+          rmSync(tempDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort temp cleanup.
+        }
+      }
+    }
+  }
+
+  const elapsed = Date.now() - startedAll;
+  stdout(
+    `Test files: ${passedFiles} passed, ${failedFiles} failed (${elapsed}ms)\n`,
+  );
+  return failedFiles > 0 ? 1 : 0;
 }
 
 function runReplCommand(stdout:(t:string)=>void, stderr:(t:string)=>void, cwd:string): number {
@@ -990,6 +1172,16 @@ export function main(argv: string[], io: CliIo = {}): number {
   }
   if (argv[0] === "fmt") {
     return runFmtCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "switch") {
+    return runSwitchCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "test") {
+    return runTestCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "lsp") {
+    runLspServer();
+    return 0;
   }
 
   let input: string | undefined;

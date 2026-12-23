@@ -1,0 +1,130 @@
+// Built-in unit test framework for TRAGScript.
+// Import with: import { test, assertEqual, runTests } from "trag/test"
+
+const __trag_tests: dynamic[] = []
+var __trag_suite = ""
+var __trag_ran = false
+
+function __trag_message(base: String, msg: dynamic): String {
+  if (msg == null) {
+    return base
+  }
+  return base + ": " + String(msg)
+}
+
+function __trag_show(value: dynamic): String {
+  if (value == null) {
+    return "null"
+  }
+  if (typeof value is "object") {
+    return JSON.stringify(value)
+  }
+  return String(value)
+}
+
+function __trag_deep_equal(a: dynamic, b: dynamic): bool {
+  if (a is b) {
+    return true
+  }
+  if (a == null || b == null) {
+    return false
+  }
+  if (typeof a is "object" && typeof b is "object") {
+    return JSON.stringify(a) is JSON.stringify(b)
+  }
+  return false
+}
+
+export function test(name: String, callback: dynamic): void {
+  __trag_tests.push({ name: name, suite: __trag_suite, callback: callback })
+}
+
+export function describe(suite: String, callback: dynamic): void {
+  const previous = __trag_suite
+  __trag_suite = previous is "" ? suite : previous + " > " + suite
+  callback()
+  __trag_suite = previous
+}
+
+export function assert(cond: dynamic, msg: dynamic = null): void {
+  if (!cond) {
+    throw new Error(__trag_message("Assertion failed", msg))
+  }
+}
+
+export function assertEqual(actual: dynamic, expected: dynamic, msg: dynamic = null): void {
+  if (!__trag_deep_equal(actual, expected)) {
+    throw new Error(
+      __trag_message(
+        "Expected " + __trag_show(expected) + ", got " + __trag_show(actual),
+        msg,
+      ),
+    )
+  }
+}
+
+export function assertNotEqual(actual: dynamic, expected: dynamic, msg: dynamic = null): void {
+  if (__trag_deep_equal(actual, expected)) {
+    throw new Error(
+      __trag_message(
+        "Expected value not to equal " + __trag_show(expected),
+        msg,
+      ),
+    )
+  }
+}
+
+export function assertThrows(callback: dynamic, msg: dynamic = null): void {
+  var threw = false
+  try {
+    callback()
+  } catch (error) {
+    threw = true
+  }
+  if (!threw) {
+    throw new Error(__trag_message("Expected function to throw", msg))
+  }
+}
+
+export function runTests(): void {
+  if (__trag_ran) {
+    return
+  }
+  __trag_ran = true
+  var passed = 0
+  var failed = 0
+  const startedAll = Date.now()
+  for (const entry of __trag_tests) {
+    const started = Date.now()
+    const fullName = entry.suite is "" ? entry.name : entry.suite + " > " + entry.name
+    try {
+      entry.callback()
+      passed += 1
+      puts("  \u2713 " + fullName + " (" + String(Date.now() - started) + "ms)")
+    } catch (error) {
+      failed += 1
+      puts("  \u2717 " + fullName + " (" + String(Date.now() - started) + "ms)")
+      puts("    " + (error && error.stack ? String(error.stack) : String(error)))
+    }
+  }
+  const elapsed = Date.now() - startedAll
+  puts("")
+  if (failed is 0) {
+    puts("\u2713 " + String(passed) + " test(s) passed (" + String(elapsed) + "ms)")
+  } else {
+    puts(
+      "\u2717 " + String(failed) + " failed, " + String(passed) + " passed (" + String(elapsed) + "ms)",
+    )
+    if (typeof process !== "undefined") {
+      process.exitCode = 1
+    }
+  }
+}
+
+// When run under `tragc test`, automatically execute registered tests after the
+// importing module finishes evaluating.
+if (typeof process !== "undefined" && process.env && process.env.TRAGC_TEST is "1") {
+  queueMicrotask(() => {
+    runTests()
+  })
+}

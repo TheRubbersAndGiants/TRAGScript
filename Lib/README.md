@@ -41,6 +41,9 @@ compiler bundle.
 - `csv.trag` — `parseCsv`, `toCsv`.
 - `color.trag` — `rgbToHex`, `hexToRgb`, `blendHex`.
 - `collections.trag` — `Stack`, `Queue`, `Counter`, `chunk`, `zip`, `rangeList`.
+- `test.trag` — built-in test framework: `test`, `describe`, `assert`,
+  `assertEqual`, `assertNotEqual`, `assertThrows`, and `runTests`. Used by
+  `tragc test` and importable as `trag/test`.
 - `gui.trag` — Tcl/Tk (`wish`) GUI helpers. `Window(title, width, height)`
   provides `.label`, `.button`, `.input`, `.checkbox`, `.canvas(width, height)`
   (with `.rect`, `.oval`, `.line`, `.text`, `.clear`), `.alert`, `.setTitle`,

@@ -1,8 +1,8 @@
 {
   "name": "tragscript-language",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "displayName": "TRAGScript",
-  "description": "TextMate syntax highlighting and language configuration for TRAGScript (.trag, .tragscript).",
+  "description": "Syntax highlighting, language configuration, and LSP support for TRAGScript (.trag, .tragscript).",
   "icon": "./icon.png",
   "publisher": "SunlitGold",
   "license": "MIT",
@@ -15,6 +15,11 @@
   },
   "categories": [
     "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:tragscript",
+    "onCommand:tragscript.restartServer"
   ],
   "scripts": {
     "vscode:prepublish": "mkdir -p syntaxes && cp ../../syntaxes/tragscript.tmLanguage.json syntaxes/tragscript.tmLanguage.json"
@@ -40,6 +45,32 @@
         "scopeName": "source.tragscript",
         "path": "../../syntaxes/tragscript.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "tragscript.restartServer",
+        "title": "TRAGScript: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "TRAGScript",
+      "properties": {
+        "tragscript.lsp.command": {
+          "type": "string",
+          "default": "tragc",
+          "description": "Command used to launch the TRAGScript language server."
+        },
+        "tragscript.lsp.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lsp"
+          ],
+          "description": "Arguments passed to the TRAGScript language server command."
+        }
+      }
+    }
   }
 }

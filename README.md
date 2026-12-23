@@ -128,6 +128,10 @@ tragc <file.trag|file.tragscript> --stdout
 tragc <file.trag|file.tragscript> --check
 tragc run <file.trag|file.tragscript>
 tragc exe <file.trag|file.tragscript> [-o <outfile>]
+tragc fmt <file|dir> [--check]
+tragc switch <file|dir> [--out <dir>] [--overwrite]
+tragc test [path]
+tragc lsp
 ```
 
 `tragc run` compiles the script and its module graph to temporary `.mjs` modules and executes the entry. Compilation emits an inline V3 source map by default, and runtime stack frames are mapped back to the original `.trag`/`.tragscript` file, line, column, and source snippet. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
@@ -183,6 +187,119 @@ puts(Greeting.greet("namespace"))
 - Built-in libraries live in [`Lib/`](Lib/) and are resolved to `Lib/<name>.trag` or `Lib/<name>.tragscript`; see [`Lib/README.md`](Lib/README.md) for the included modules and how to add one.
 - Emitted imports rewrite relative `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
+
+## Switching to TRAGScript (for TypeScript/JS, Python & Ruby Developers)
+
+TRAGScript keeps familiar braces, `const`/`var`, and Ruby-style `do ... end` blocks, so you can bring existing code across in one command:
+
+```bash
+tragc switch ./src                      # converts .ts/.tsx/.js/.jsx/.mjs/.py/.rb/.lua to .trag
+tragc switch ./app.py --out ./trag      # writes converted files into ./trag
+tragc switch ./lib --overwrite          # replaces existing .trag outputs
+```
+
+`switch` auto-detects the language from the file extension, recursively walks directories (skipping `node_modules`, `.git`, `dist`, and `.trag_modules`), writes `.trag` files, prints a converted-file summary, and lists manual-review notes for language-specific constructs.
+
+### TypeScript / JavaScript
+
+| TypeScript / JavaScript | TRAGScript |
+| --- | --- |
+| `const n: number = 1` | `const n: double = 1` |
+| `name: string` | `name: String` |
+| `active: boolean` | `active: bool` |
+| `value: any` | `value: *` |
+| `a === b` / `a !== b` | `a is b` / `a isnt b` |
+| `console.log(value)` | `say(value)` |
+| `type User = { ... }` | stripped (types are structural) |
+| `interface User { ... }` | `declare class User { ... }` |
+| `import { x } from "./mod.ts"` | `import { x } from "./mod.trag"` |
+
+### Python
+
+| Python | TRAGScript |
+| --- | --- |
+| indentation blocks | `{ ... }` blocks |
+| `def greet(name):` | `fn greet(name) {` |
+| `elif condition:` | `elsif (condition) {` |
+| `None` / `True` / `False` | `null` / `true` / `false` |
+| `print(value)` | `say(value)` |
+| `for i in range(a, b):` | `for (i in a..<b) {` |
+| `for item in items:` | `for (item of items) {` |
+| `f"hi {name}"` | `"hi #{name}"` |
+| `# comment` | `// comment` |
+
+### Ruby
+
+| Ruby | TRAGScript |
+| --- | --- |
+| `def foo(a, b)` | `fn foo(a, b) do` |
+| `puts "hi"` | `say("hi")` |
+| `nil` | `null` |
+| `unless cond` | `if not (cond)` |
+| `@field` | `this.field` |
+| `elsif` | `elsif` |
+| `# comment` | `// comment` |
+
+### Lua
+
+`tragc switch` also converts Lua files: `local x = 1` becomes `var x = 1`, `function foo(a, b)` becomes `fn foo(a, b) do`, `elseif` becomes `elsif`, `then` becomes `do`, `~=` becomes `isnt`, `..` string concatenation becomes `+`, `print(...)` becomes `say(...)`, and `--` comments become `//`.
+
+### Formatting: `tragc fmt`
+
+```bash
+tragc fmt src/                  # format every .trag/.tragscript file under src/
+tragc fmt src/main.trag         # format one file
+tragc fmt src/ --check          # CI check: exits 1 if any file would change
+```
+
+`fmt` applies 2-space indentation across `{ ... }` and `do ... end` blocks, trims trailing whitespace, normalizes binary operator spacing, and guarantees a single trailing newline. `--semicolons` adds statement semicolons; `--no-semicolons` removes trailing ones.
+
+### Testing: `tragc test` and `trag/test`
+
+```bash
+tragc test                      # discovers *.test.trag and *_test.trag recursively
+tragc test src/math.test.trag   # run a specific file
+tragc test tests/               # run every test file in a directory
+```
+
+The built-in `trag/test` module exports `test`, `describe`, `assert`, `assertEqual`, `assertNotEqual`, `assertThrows`, and `runTests`:
+
+```trag
+import { test, describe, assertEqual, assertThrows } from "trag/test"
+
+describe("math", () => {
+  test("adds", () => {
+    assertEqual(1 + 1, 2)
+  })
+  test("throws on bad input", () => {
+    assertThrows(() => { throw new Error("boom") })
+  })
+})
+```
+
+Each file runs in its own process with `trag/test` automatically executing registered tests. Results print `✓` / `✗` checkmarks with timings, runtime failure stacks are mapped back to the original `.trag` source, and `tragc test` exits with status `1` when any test fails.
+
+### Editor support: `tragc lsp`
+
+`tragc lsp` starts a JSON-RPC language server over stdio using `Content-Length` framing. It supports:
+
+- `initialize`
+- `textDocument/didOpen`, `didChange`, and `didSave`, with live `textDocument/publishDiagnostics` for errors and warnings using exact line/column ranges
+- `textDocument/hover` for inferred and declared signatures of variables, functions, classes, and `trag/*` imports
+- `textDocument/completion` for keywords, in-scope declarations, built-in array/string methods, and `trag/*` standard library modules
+
+The VS Code extension in [`editors/vscode/`](editors/vscode/) launches `tragc lsp` automatically for `.trag` and `.tragscript` files with zero external npm dependencies.
+
+## v1.5.0
+
+v1.5.0 makes TRAGScript easier to adopt, test, format, and edit:
+
+- **`tragc switch`:** converts TypeScript/JavaScript, Python, Ruby, and Lua files and directories to `.trag`, with summary output and manual-review notes.
+- **`tragc test` + `trag/test`:** built-in test runner and assertion library (`test`, `describe`, `assert`, `assertEqual`, `assertNotEqual`, `assertThrows`, `runTests`) with source-mapped failure stacks and per-test timings.
+- **`tragc fmt`:** built-in formatter with 2-space block indentation, operator spacing normalization, trailing-whitespace cleanup, single trailing newline, and `--check` for CI.
+- **`tragc lsp`:** JSON-RPC language server with live diagnostics, hover signatures, and completions for keywords, declarations, built-in methods, and `trag/*` modules.
+- **VS Code LSP client:** `editors/vscode/extension.js` auto-launches `tragc lsp` for `.trag`/`.tragscript` files using only Node built-ins.
+- **Migration guide:** comparison tables and walkthroughs for TypeScript/JS, Python, Ruby, and Lua developers (see [Switching to TRAGScript](#switching-to-tragscript-for-typescriptjs-python--ruby-developers)).
 
 ## v1.4.0
 
@@ -313,8 +430,12 @@ Lexer -> Parser (AST) -> Module Graph -> Type Checker -> ES2022 Generator
 - `src/codegen.ts` — ES2022 code generation, module output, auto-async/await emission, tree-shaken `__trag_sleep`, and Ruby helper lowering.
 - `src/compiler.ts` — `compile` and `transpile` API returning code, AST, semantic info, and warnings.
 - `src/build.ts` — recursive project builds, package/config loading, exclusions, Jekyll front-matter stripping, and Sass compilation.
-- `src/cli.ts` — `tragc` command-line interface including `build`, `serve`, and `run`.
-- `syntaxes/` and `editors/vscode/` — TextMate grammar and VS Code language wrapper.
+- `src/cli.ts` — `tragc` command-line interface including `build`, `serve`, `run`, `fmt`, `switch`, `test`, and `lsp`.
+- `src/switch.ts` — converts TypeScript/JavaScript, Python, Ruby, and Lua sources to `.trag`.
+- `src/fmt.ts` — TRAGScript source formatter (2-space indentation, operator spacing, trailing newline).
+- `src/lsp.ts` — JSON-RPC language server with diagnostics, hover, and completions.
+- `Lib/test.trag` — built-in `trag/test` assertion and test registration library.
+- `syntaxes/` and `editors/vscode/` — TextMate grammar and VS Code language + LSP client.
 
 ## Development
 
