@@ -458,3 +458,13 @@ bun test
 bun run typecheck
 bun run build
 ```
+
+## Official `lav` Packages
+
+Install community and official packages directly from GitHub with `lav add`:
+
+| Package | Install | Description |
+| :--- | :--- | :--- |
+| **`trag-easing`** | `lav add TheRubbersAndGiants/trag-easing` | Smooth animation & game easing curves (`easeOutBounce`, `easeInOutQuad`, `smoothstep`, `pingPong`) |
+| **`trag-2d`** | `lav add TheRubbersAndGiants/trag-2d` | 2D vectors (`Vec2`), distance, `moveToward`, and box/circle collision helpers |
+| **`trag-tui`** | `lav add TheRubbersAndGiants/trag-tui` | ANSI terminal colors, Unicode boxes, and progress bars for CLI tools |
