@@ -468,3 +468,4 @@ Install community and official packages directly from GitHub with `lav add`:
 | **`trag-easing`** | `lav add TheRubbersAndGiants/trag-easing` | Smooth animation & game easing curves (`easeOutBounce`, `easeInOutQuad`, `smoothstep`, `pingPong`) |
 | **`trag-2d`** | `lav add TheRubbersAndGiants/trag-2d` | 2D vectors (`Vec2`), distance, `moveToward`, and box/circle collision helpers |
 | **`trag-tui`** | `lav add TheRubbersAndGiants/trag-tui` | ANSI terminal colors, Unicode boxes, and progress bars for CLI tools |
+| **`trag-3d`** | `lav add TheRubbersAndGiants/trag-3d` | 3D vectors (`Vec3`), `lerp3D`, `distance3D`, and box/sphere collision helpers |
