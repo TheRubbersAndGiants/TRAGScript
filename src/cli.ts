@@ -28,17 +28,17 @@ import { CompileError, attachSourceLine, formatDiagnostic, mapRuntimeStack } fro
 import {
   compileModuleGraph,
   hasModuleExtension,
+  rewriteGraphImports,
   stripModuleExtension,
   type ModuleGraphEntry,
 } from "./modules.ts";
-import { relative as relativePath, dirname as pathDirname } from "node:path";
-import { rewriteModuleSpecifier } from "./codegen.ts";
+import { dirname as pathDirname } from "node:path";
 import { formatSource } from "./fmt.ts";
 import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
@@ -557,21 +557,10 @@ function materializeModuleGraph(
   }
   for (const mod of modules) {
     const thisPath = virtualPaths.get(mod.id) ?? entryFile;
-    const thisDir = pathDirname(thisPath);
-    let code = mod.code;
-    for (const imp of mod.imports) {
-      if (!imp.targetId) continue;
-      const targetPath = virtualPaths.get(imp.targetId);
-      if (!targetPath) continue;
-      const fromSpec =
-        imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
-          ? rewriteModuleSpecifier(imp.specifier)
-          : imp.specifier;
-      let rel = relativePath(thisDir, targetPath).split(sep).join("/");
-      if (!rel.startsWith(".")) rel = `./${rel}`;
-      const needle = `from ${JSON.stringify(fromSpec)};`;
-      code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
-    }
+    const code = rewriteGraphImports(mod.code, mod.imports, thisPath, (id) =>
+      virtualPaths.get(id),
+      { rewriteLibraryImports: true },
+    );
     mkdirSync(pathDirname(thisPath), { recursive: true });
     writeFileSync(thisPath, code, "utf8");
   }
@@ -635,9 +624,10 @@ function runScriptCommand(
     }
   }
 
+  const resolvedInput = resolve(cwd, effectiveInput);
   let source: string;
   try {
-    source = readFileSync(resolve(cwd, effectiveInput), "utf8");
+    source = readFileSync(resolvedInput, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${effectiveInput}': ${message}\n`);
@@ -645,7 +635,7 @@ function runScriptCommand(
     return 1;
   }
 
-  const compiled = compileFileSource(effectiveInput, source, stderr, {
+  const compiled = compileFileSource(resolvedInput, source, stderr, {
     allowSha1Prompt: true,
     sourceMap: true,
     inlineSourceMap: true,
@@ -661,8 +651,8 @@ function runScriptCommand(
       ? result.modules
       : [
           {
-            id: result.entryId ?? resolve(cwd, effectiveInput),
-            fileName: effectiveInput,
+            id: result.entryId ?? resolvedInput,
+            fileName: resolvedInput,
             source: cleanedSource,
             code: result.code,
             imports: [],
@@ -903,21 +893,10 @@ function runExeCommand(
     }
     for (const mod of graph) {
       const thisPath = virtualPaths.get(mod.id) ?? entryVirtual;
-      let code = mod.code;
-      const thisDir = pathDirname(thisPath);
-      for (const imp of mod.imports) {
-        if (!imp.targetId) continue;
-        const targetPath = virtualPaths.get(imp.targetId);
-        if (!targetPath) continue;
-        const fromSpec =
-          imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
-            ? rewriteModuleSpecifier(imp.specifier)
-            : imp.specifier;
-        let rel = relativePath(thisDir, targetPath).split(sep).join("/");
-        if (!rel.startsWith(".")) rel = `./${rel}`;
-        const needle = `from ${JSON.stringify(fromSpec)};`;
-        code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
-      }
+      const code = rewriteGraphImports(mod.code, mod.imports, thisPath, (id) =>
+        virtualPaths.get(id),
+        { rewriteLibraryImports: true },
+      );
       mkdirSync(pathDirname(thisPath), { recursive: true });
       writeFileSync(thisPath, code, "utf8");
     }

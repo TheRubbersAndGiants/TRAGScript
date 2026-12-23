@@ -1,6 +1,6 @@
 {
   "name": "tragscript-language",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "displayName": "TRAGScript",
   "description": "Syntax highlighting, language configuration, and LSP support for TRAGScript (.trag, .tragscript).",
   "icon": "./icon.png",

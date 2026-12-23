@@ -7,7 +7,7 @@ import {
   type ModuleInterface,
   type SemanticInfo,
 } from "./checker.ts";
-import { generate, generateWithSourceMap } from "./codegen.ts";
+import { generate, generateWithSourceMap, rewriteModuleSpecifier } from "./codegen.ts";
 import { CompileError, attachSourceLine, type Diagnostic } from "./diagnostics.ts";
 import { tokenize } from "./lexer.ts";
 import { parse } from "./parser.ts";
@@ -213,6 +213,37 @@ function defaultExists(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Rewrites import specifiers in generated JS so that resolved module-graph imports
+ * (including bare `.trag_modules` packages) point at their emitted JS files.
+ */
+export function rewriteGraphImports(
+  code: string,
+  imports: ModuleGraphImport[],
+  thisOutputPath: string,
+  outputPathForId: (id: string) => string | undefined,
+  options: { rewriteLibraryImports?: boolean } = {},
+): string {
+  let out = code;
+  const thisDir = dirnamePosix(thisOutputPath);
+  for (const imp of imports) {
+    if (!imp.targetId) continue;
+    if (!options.rewriteLibraryImports && imp.specifier.startsWith("trag/")) continue;
+    const targetPath = outputPathForId(imp.targetId);
+    if (!targetPath) continue;
+    const fromSpec =
+      imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
+        ? rewriteModuleSpecifier(imp.specifier)
+        : imp.specifier;
+    let rel = relativePosix(thisDir, targetPath).split("/").join("/");
+    const isRelative = rel === "." || rel === ".." || rel.startsWith("./") || rel.startsWith("../");
+    if (!isRelative) rel = `./${rel}`;
+    const needle = `from ${JSON.stringify(fromSpec)};`;
+    out = out.split(needle).join(`from ${JSON.stringify(rel)};`);
+  }
+  return out;
 }
 
 export function createFileSystemModuleHost(

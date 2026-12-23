@@ -42,7 +42,7 @@ afterAll(() => {
 });
 
 describe("Lib standard libraries", () => {
-  it("bumps package metadata to 1.6.0 and ships Lib", () => {
+  it("bumps package metadata to 1.6.1 and ships Lib", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
       version: string;
       files: string[];
@@ -50,8 +50,8 @@ describe("Lib standard libraries", () => {
     const vscode = JSON.parse(
       readFileSync(join(REPO_ROOT, "editors", "vscode", "package.json"), "utf8"),
     ) as { version: string };
-    expect(pkg.version).toBe("1.6.0");
-    expect(vscode.version).toBe("1.6.0");
+    expect(pkg.version).toBe("1.6.1");
+    expect(vscode.version).toBe("1.6.1");
     expect(pkg.files).toContain("Lib");
     expect(existsSync(join(LIB_DIR, "README.md"))).toBe(true);
     for (const name of ["math", "python", "ruby", "lua"]) {

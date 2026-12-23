@@ -182365,6 +182365,27 @@ function defaultExists(path) {
     return false;
   }
 }
+function rewriteGraphImports(code, imports, thisOutputPath, outputPathForId, options = {}) {
+  let out = code;
+  const thisDir = dirnamePosix(thisOutputPath);
+  for (const imp of imports) {
+    if (!imp.targetId)
+      continue;
+    if (!options.rewriteLibraryImports && imp.specifier.startsWith("trag/"))
+      continue;
+    const targetPath = outputPathForId(imp.targetId);
+    if (!targetPath)
+      continue;
+    const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
+    let rel = relativePosix(thisDir, targetPath).split("/").join("/");
+    const isRelative = rel === "." || rel === ".." || rel.startsWith("./") || rel.startsWith("../");
+    if (!isRelative)
+      rel = `./${rel}`;
+    const needle = `from ${JSON.stringify(fromSpec)};`;
+    out = out.split(needle).join(`from ${JSON.stringify(rel)};`);
+  }
+  return out;
+}
 function createFileSystemModuleHost(cache = new Map) {
   return {
     readFile(path) {
@@ -182969,6 +182990,31 @@ function outputPathFor(filePath, inputDir, outputDir) {
   const relJs = `${stripModuleExtension(relativePath) ?? relativePath}.js`;
   return join(outputDir, relJs);
 }
+function moduleOutputPath(moduleFileName, entryFilePath, entryOutputPath, settings) {
+  const resolvedMod = resolve(moduleFileName);
+  const resolvedEntry = resolve(entryFilePath);
+  if (resolvedMod === resolvedEntry)
+    return entryOutputPath;
+  const inputDirPrefix = settings.inputDir.endsWith(sep) ? settings.inputDir : settings.inputDir + sep;
+  if (resolvedMod === settings.inputDir || resolvedMod.startsWith(inputDirPrefix)) {
+    return outputPathFor(resolvedMod, settings.inputDir, settings.outputDir);
+  }
+  const marker = `${sep}.trag_modules${sep}`;
+  const idx = resolvedMod.lastIndexOf(marker);
+  if (idx !== -1) {
+    const relFromModules = resolvedMod.slice(idx + 1);
+    const relJs = relFromModules.replace(/\.tragscript$/, ".js").replace(/\.trag$/, ".js");
+    if (settings.outputDir)
+      return join(settings.outputDir, relJs);
+    return join(resolvedMod.slice(0, idx), relJs);
+  }
+  if (settings.outputDir) {
+    const rel = relative(settings.inputDir, resolvedMod);
+    const relJs = `${stripModuleExtension(rel) ?? rel}.js`;
+    return join(settings.outputDir, relJs);
+  }
+  return `${stripModuleExtension(resolvedMod) ?? resolvedMod}.js`;
+}
 function buildProject(options) {
   const settings = resolveBuildSettings(options.cwd, options.inputArg);
   if (!existsSync(settings.inputDir)) {
@@ -182999,15 +183045,51 @@ function buildProject(options) {
     seenDiagnostics.add(message);
     diagnostics.push(message);
   };
+  const emittedOutputs = new Set;
   for (const filePath of files) {
-    let code;
     let sourceForFile = "";
     try {
       sourceForFile = readFileSync(filePath, "utf8");
       if (isStyleExtension(filePath)) {
-        code = compileStylesheet(sourceForFile, filePath);
-      } else {
-        code = compile3(stripFrontMatter(sourceForFile), { fileName: filePath, sourceMap: false }).code;
+        const code = compileStylesheet(sourceForFile, filePath);
+        const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
+        mkdirSync(dirname(outputPath), { recursive: true });
+        writeFileSync(outputPath, code, "utf8");
+        if (!emittedOutputs.has(outputPath)) {
+          emittedOutputs.add(outputPath);
+          compiled.push(outputPath);
+        }
+        continue;
+      }
+      const result = compile3(stripFrontMatter(sourceForFile), {
+        fileName: filePath,
+        sourceMap: false
+      });
+      const graph = result.modules ?? [];
+      const entryOutput = outputPathFor(filePath, settings.inputDir, settings.outputDir);
+      const outputById = new Map;
+      const libraryModuleIds = new Set;
+      for (const mod of graph) {
+        outputById.set(mod.id, moduleOutputPath(mod.fileName, filePath, entryOutput, settings));
+        for (const imp of mod.imports) {
+          if (imp.targetId && imp.specifier.startsWith("trag/")) {
+            libraryModuleIds.add(imp.targetId);
+          }
+        }
+      }
+      for (const mod of graph) {
+        if (libraryModuleIds.has(mod.id))
+          continue;
+        const outPath = outputById.get(mod.id);
+        if (!outPath)
+          continue;
+        const rewritten = rewriteGraphImports(mod.code, mod.imports, outPath, (id) => outputById.get(id), { rewriteLibraryImports: false });
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, rewritten, "utf8");
+        if (!emittedOutputs.has(outPath)) {
+          emittedOutputs.add(outPath);
+          compiled.push(outPath);
+        }
       }
     } catch (error) {
       failed.push(filePath);
@@ -183020,22 +183102,12 @@ function buildProject(options) {
       }
       continue;
     }
-    const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
-    try {
-      mkdirSync(dirname(outputPath), { recursive: true });
-      writeFileSync(outputPath, code, "utf8");
-    } catch (error) {
-      failed.push(filePath);
-      addDiagnostic(`tragc: cannot write '${outputPath}': ${messageOf(error)}`);
-      continue;
-    }
-    compiled.push(outputPath);
   }
   return { settings, compiled, failed, diagnostics };
 }
 
 // src/cli.ts
-import { relative as relativePath, dirname as pathDirname } from "node:path";
+import { dirname as pathDirname } from "node:path";
 
 // src/fmt.ts
 var PLACEHOLDER_PREFIX = "__TRAG_FMT_PH_";
@@ -185277,7 +185349,7 @@ function createEmptyProject(name, mode) {
     width: 960,
     height: 600,
     toolbarPosition: "top",
-    version: "1.6.0",
+    version: "1.6.1",
     nodes: [],
     scripts: {
       "scripts/main.trag": defaultMainScript()
@@ -185297,7 +185369,7 @@ function normalizeProject(input) {
     width: Number(input.width ?? base.width),
     height: Number(input.height ?? base.height),
     toolbarPosition: input.toolbarPosition === "left" ? "left" : "top",
-    version: "1.6.0",
+    version: "1.6.1",
     nodes,
     scripts
   };
@@ -185310,7 +185382,7 @@ function projectToZipEntries(project) {
     width: normalized.width,
     height: normalized.height,
     toolbarPosition: normalized.toolbarPosition,
-    version: "1.6.0"
+    version: "1.6.1"
   };
   const world = { nodes: normalized.nodes };
   const entries = {
@@ -185350,7 +185422,7 @@ function unpackProject(buf) {
     width: manifest.width,
     height: manifest.height,
     toolbarPosition: manifest.toolbarPosition,
-    version: manifest.version ?? "1.6.0",
+    version: manifest.version ?? "1.6.1",
     nodes: Array.isArray(world.nodes) ? world.nodes : [],
     scripts
   });
@@ -185373,7 +185445,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.6.0";
+var VERSION = "1.6.1";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
@@ -185819,21 +185891,7 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
   }
   for (const mod of modules) {
     const thisPath = virtualPaths.get(mod.id) ?? entryFile;
-    const thisDir = pathDirname(thisPath);
-    let code = mod.code;
-    for (const imp of mod.imports) {
-      if (!imp.targetId)
-        continue;
-      const targetPath = virtualPaths.get(imp.targetId);
-      if (!targetPath)
-        continue;
-      const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
-      let rel = relativePath(thisDir, targetPath).split(sep3).join("/");
-      if (!rel.startsWith("."))
-        rel = `./${rel}`;
-      const needle = `from ${JSON.stringify(fromSpec)};`;
-      code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
-    }
+    const code = rewriteGraphImports(mod.code, mod.imports, thisPath, (id) => virtualPaths.get(id), { rewriteLibraryImports: true });
     mkdirSync4(pathDirname(thisPath), { recursive: true });
     writeFileSync4(thisPath, code, "utf8");
   }
@@ -185894,9 +185952,10 @@ ${USAGE}`);
       return 1;
     }
   }
+  const resolvedInput = resolve4(cwd, effectiveInput);
   let source;
   try {
-    source = readFileSync4(resolve4(cwd, effectiveInput), "utf8");
+    source = readFileSync4(resolvedInput, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${effectiveInput}': ${message}
@@ -185907,7 +185966,7 @@ ${USAGE}`);
       } catch {}
     return 1;
   }
-  const compiled = compileFileSource(effectiveInput, source, stderr, {
+  const compiled = compileFileSource(resolvedInput, source, stderr, {
     allowSha1Prompt: true,
     sourceMap: true,
     inlineSourceMap: true
@@ -185923,8 +185982,8 @@ ${USAGE}`);
   const cleanedSource = compiled.source ?? source;
   const graphModules = result.modules && result.modules.length > 0 ? result.modules : [
     {
-      id: result.entryId ?? resolve4(cwd, effectiveInput),
-      fileName: effectiveInput,
+      id: result.entryId ?? resolvedInput,
+      fileName: resolvedInput,
       source: cleanedSource,
       code: result.code,
       imports: [],
@@ -186159,21 +186218,7 @@ ${USAGE}`);
     }
     for (const mod of graph) {
       const thisPath = virtualPaths.get(mod.id) ?? entryVirtual;
-      let code = mod.code;
-      const thisDir = pathDirname(thisPath);
-      for (const imp of mod.imports) {
-        if (!imp.targetId)
-          continue;
-        const targetPath = virtualPaths.get(imp.targetId);
-        if (!targetPath)
-          continue;
-        const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
-        let rel = relativePath(thisDir, targetPath).split(sep3).join("/");
-        if (!rel.startsWith("."))
-          rel = `./${rel}`;
-        const needle = `from ${JSON.stringify(fromSpec)};`;
-        code = code.split(needle).join(`from ${JSON.stringify(rel)};`);
-      }
+      const code = rewriteGraphImports(mod.code, mod.imports, thisPath, (id) => virtualPaths.get(id), { rewriteLibraryImports: true });
       mkdirSync4(pathDirname(thisPath), { recursive: true });
       writeFileSync4(thisPath, code, "utf8");
     }

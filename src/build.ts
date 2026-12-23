@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import * as sass from "sass";
 import { compile } from "./compiler.ts";
 import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
-import { hasModuleExtension, stripModuleExtension } from "./modules.ts";
+import { hasModuleExtension, rewriteGraphImports, stripModuleExtension } from "./modules.ts";
 
 export interface TragConfig {
   inputDir?: string;
@@ -308,6 +308,40 @@ function outputPathFor(
   return join(outputDir, relJs);
 }
 
+function moduleOutputPath(
+  moduleFileName: string,
+  entryFilePath: string,
+  entryOutputPath: string,
+  settings: ResolvedBuildSettings,
+): string {
+  const resolvedMod = resolve(moduleFileName);
+  const resolvedEntry = resolve(entryFilePath);
+  if (resolvedMod === resolvedEntry) return entryOutputPath;
+
+  const inputDirPrefix = settings.inputDir.endsWith(sep)
+    ? settings.inputDir
+    : settings.inputDir + sep;
+  if (resolvedMod === settings.inputDir || resolvedMod.startsWith(inputDirPrefix)) {
+    return outputPathFor(resolvedMod, settings.inputDir, settings.outputDir);
+  }
+
+  const marker = `${sep}.trag_modules${sep}`;
+  const idx = resolvedMod.lastIndexOf(marker);
+  if (idx !== -1) {
+    const relFromModules = resolvedMod.slice(idx + 1); // ".trag_modules/..."
+    const relJs = relFromModules.replace(/\.tragscript$/, ".js").replace(/\.trag$/, ".js");
+    if (settings.outputDir) return join(settings.outputDir, relJs);
+    return join(resolvedMod.slice(0, idx), relJs);
+  }
+
+  if (settings.outputDir) {
+    const rel = relative(settings.inputDir, resolvedMod);
+    const relJs = `${stripModuleExtension(rel) ?? rel}.js`;
+    return join(settings.outputDir, relJs);
+  }
+  return `${stripModuleExtension(resolvedMod) ?? resolvedMod}.js`;
+}
+
 export function buildProject(options: {
   cwd: string;
   inputArg?: string;
@@ -354,15 +388,62 @@ export function buildProject(options: {
     diagnostics.push(message);
   };
 
+  const emittedOutputs = new Set<string>();
+
   for (const filePath of files) {
-    let code: string;
     let sourceForFile = "";
     try {
       sourceForFile = readFileSync(filePath, "utf8");
+
       if (isStyleExtension(filePath)) {
-        code = compileStylesheet(sourceForFile, filePath);
-      } else {
-        code = compile(stripFrontMatter(sourceForFile), { fileName: filePath, sourceMap: false }).code;
+        const code = compileStylesheet(sourceForFile, filePath);
+        const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
+        mkdirSync(dirname(outputPath), { recursive: true });
+        writeFileSync(outputPath, code, "utf8");
+        if (!emittedOutputs.has(outputPath)) {
+          emittedOutputs.add(outputPath);
+          compiled.push(outputPath);
+        }
+        continue;
+      }
+
+      const result = compile(stripFrontMatter(sourceForFile), {
+        fileName: filePath,
+        sourceMap: false,
+      });
+      const graph = result.modules ?? [];
+      const entryOutput = outputPathFor(filePath, settings.inputDir, settings.outputDir);
+      const outputById = new Map<string, string>();
+      const libraryModuleIds = new Set<string>();
+      for (const mod of graph) {
+        outputById.set(
+          mod.id,
+          moduleOutputPath(mod.fileName, filePath, entryOutput, settings),
+        );
+        for (const imp of mod.imports) {
+          if (imp.targetId && imp.specifier.startsWith("trag/")) {
+            libraryModuleIds.add(imp.targetId);
+          }
+        }
+      }
+
+      for (const mod of graph) {
+        if (libraryModuleIds.has(mod.id)) continue;
+        const outPath = outputById.get(mod.id);
+        if (!outPath) continue;
+        const rewritten = rewriteGraphImports(
+          mod.code,
+          mod.imports,
+          outPath,
+          (id) => outputById.get(id),
+          { rewriteLibraryImports: false },
+        );
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, rewritten, "utf8");
+        if (!emittedOutputs.has(outPath)) {
+          emittedOutputs.add(outPath);
+          compiled.push(outPath);
+        }
       }
     } catch (error) {
       failed.push(filePath);
@@ -380,17 +461,6 @@ export function buildProject(options: {
       }
       continue;
     }
-
-    const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
-    try {
-      mkdirSync(dirname(outputPath), { recursive: true });
-      writeFileSync(outputPath, code, "utf8");
-    } catch (error) {
-      failed.push(filePath);
-      addDiagnostic(`tragc: cannot write '${outputPath}': ${messageOf(error)}`);
-      continue;
-    }
-    compiled.push(outputPath);
   }
 
   return { settings, compiled, failed, diagnostics };

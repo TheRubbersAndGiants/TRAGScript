@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { main } from "../src/cli.ts";
+import { main as lavMain } from "../src/lavender.ts";
 import {
   createEmptyProject,
   packProject,
@@ -41,7 +42,7 @@ afterAll(() => {
   for (const dir of TEMP_DIRS) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("v1.6.0 tragc app / exe alias", () => {
+describe("v1.6.1 tragc app / exe alias", () => {
   it("shows app in help and keeps exe alias accepted", () => {
     const help = runCli(["--help"]);
     expect(help.exitCode).toBe(0);
@@ -85,7 +86,7 @@ describe("v1.6.0 tragc app / exe alias", () => {
   });
 });
 
-describe("v1.6.0 .tgsproj format and run", () => {
+describe("v1.6.1 .tgsproj format and run", () => {
   it("packs and unpacks a .tgsproj zip project", () => {
     const project: StudioProject = {
       name: "Demo",
@@ -93,7 +94,7 @@ describe("v1.6.0 .tgsproj format and run", () => {
       width: 960,
       height: 600,
       toolbarPosition: "top",
-      version: "1.6.0",
+      version: "1.6.1",
       nodes: [
         { id: "n1", name: "Player", kind: "Box", x: 10, y: 20, z: 0, w: 100, h: 50, d: 0, rotY: 0, color: "#ff0000", text: "P", script: "scripts/player.trag", extendsScript: "scripts/base.trag" },
       ],
@@ -114,7 +115,7 @@ describe("v1.6.0 .tgsproj format and run", () => {
     const round = unpackProject(bytes);
     expect(round.name).toBe("Demo");
     expect(round.mode).toBe("2d");
-    expect(round.version).toBe("1.6.0");
+    expect(round.version).toBe("1.6.1");
     expect(round.nodes.length).toBe(1);
     expect(round.nodes[0]!.name).toBe("Player");
     expect(round.nodes[0]!.extendsScript).toBe("scripts/base.trag");
@@ -148,5 +149,42 @@ describe("v1.6.0 .tgsproj format and run", () => {
     expect(p3.nodes).toEqual([]);
     expect(p2.scripts["scripts/main.trag"]).toBeTruthy();
     expect(p3.mode).toBe("3d");
+  });
+});
+
+describe("v1.6.1 .trag_modules package resolution", () => {
+  it("runs a script importing a local package installed via lav add", () => {
+    const dir = tempDir();
+    const pkgDir = join(dir, "my-easing");
+    writeFile(join(pkgDir, "index.trag"), "export fn ease(x: double): double {\n  return x * x\n}\n");
+    writeFile(join(pkgDir, "trag.config.json"), JSON.stringify({ name: "my-easing", version: "0.0.1", main: "index.trag" }));
+
+    const projectDir = join(dir, "app");
+    writeFile(join(projectDir, "main.trag"), 'import { ease } from "my-easing"\nsay(String(ease(3.0)))\n');
+
+    const lav = lavMain(["add", `file:${pkgDir}`], { cwd: projectDir, stdout: () => {}, stderr: () => {} });
+    expect(lav).toBe(0);
+    expect(existsSync(join(projectDir, ".trag_modules", "my-easing", "index.trag"))).toBe(true);
+
+    const result = runCli(["run", "main.trag"], projectDir);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("9");
+  });
+
+  it("builds a project importing a .trag_modules package with rewritten specifiers", () => {
+    const dir = tempDir();
+    const projectDir = join(dir, "app");
+    writeFile(join(projectDir, ".trag_modules", "my-easing", "index.trag"), "export fn ease(x: double): double {\n  return x * x\n}\n");
+    writeFile(join(projectDir, "main.trag"), 'import { ease } from "my-easing"\nsay(String(ease(3.0)))\n');
+
+    const result = runCli(["build", projectDir], projectDir);
+    expect(result.exitCode).toBe(0);
+    const builtMain = join(projectDir, "main.js");
+    expect(existsSync(builtMain)).toBe(true);
+    const mainJs = readFileSync(builtMain, "utf8");
+    expect(mainJs).not.toContain('from "my-easing"');
+    expect(mainJs).toContain("./.trag_modules/my-easing/index.js");
+    const builtDep = join(projectDir, ".trag_modules", "my-easing", "index.js");
+    expect(existsSync(builtDep)).toBe(true);
   });
 });
