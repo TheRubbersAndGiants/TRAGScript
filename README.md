@@ -469,3 +469,5 @@ Install community and official packages directly from GitHub with `lav add`:
 | **`trag-2d`** | `lav add TheRubbersAndGiants/trag-2d` | 2D vectors (`Vec2`), distance, `moveToward`, and box/circle collision helpers |
 | **`trag-tui`** | `lav add TheRubbersAndGiants/trag-tui` | ANSI terminal colors, Unicode boxes, and progress bars for CLI tools |
 | **`trag-3d`** | `lav add TheRubbersAndGiants/trag-3d` | 3D vectors (`Vec3`), `lerp3D`, `distance3D`, and box/sphere collision helpers |
+| **`trag-schema`** | `lav add TheRubbersAndGiants/trag-schema` | Lightweight runtime object & config schema validator (`validateObject`, `inRange`) |
+| **`trag-router`** | `lav add TheRubbersAndGiants/trag-router` | Clean URL path and `:param` router (`Router`, `findRoute`) for `trag/http` |
