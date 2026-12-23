@@ -451,18 +451,18 @@ describe("v1.4.0 standard libraries", () => {
 });
 
 describe("v1.4.0 metadata and docs", () => {
-  it("bumps package, VS Code extension, and CLI versions to 1.4.0", () => {
+  it("bumps package, VS Code extension, and CLI versions to 1.4.1", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
       version: string;
     };
     const vscode = JSON.parse(
       readFileSync(join(REPO_ROOT, "editors", "vscode", "package.json"), "utf8"),
     ) as { version: string };
-    expect(pkg.version).toBe("1.4.0");
-    expect(vscode.version).toBe("1.4.0");
+    expect(pkg.version).toBe("1.4.1");
+    expect(vscode.version).toBe("1.4.1");
     const version = runCli(["--version"]);
     expect(version.status).toBe(0);
-    expect(version.stdout).toBe("tragc 1.4.0\n");
+    expect(version.stdout).toBe("tragc 1.4.1\n");
   });
 
   it("documents the beginner guide and v1.4.0 reference", () => {

@@ -33,7 +33,7 @@ import {
 import { relative as relativePath, dirname as pathDirname } from "node:path";
 import { rewriteModuleSpecifier } from "./codegen.ts";
 
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]

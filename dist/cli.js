@@ -181757,7 +181757,7 @@ export class Canvas {
 
   constructor(window: dynamic, width: int, height: int) {
     this.window = window
-    this.path = ".tragcanvas_" + String(Date.now()) + "_" + String(Math.floor(Math.random() * 1000000))
+    this.path = this.window.path + ".canvas" + String(Math.floor(Math.random() * 1000000))
     this.window.send(
       "canvas " + this.path +
         " -width " + String(width) +
@@ -181911,6 +181911,13 @@ export class Window {
     return this
   }
 
+  onKey(key: String, handler: dynamic): dynamic {
+    const id = this.newId()
+    this.send("bind " + this.path + " <KeyPress-" + key + "> { __trag_emit \\"key " + id + "\\" }")
+    this.callbacks["k" + id] = handler
+    return this
+  }
+
   canvas(width: int, height: int): Canvas {
     return new Canvas(this, width, height)
   }
@@ -181956,6 +181963,9 @@ export class Window {
     } else if (kind === "input") {
       const handler = this.callbacks["i" + id]
       if (handler) { handler(value) }
+    } else if (kind === "key") {
+      const handler = this.callbacks["k" + id]
+      if (handler) { handler() }
     } else if (kind === "close") {
       this.closed = true
     }
@@ -182013,21 +182023,18 @@ export class Window {
     child.stdin.on("error", (error: dynamic) => {
       // Ignore broken pipes after the window has been closed.
     })
-    this.send("toplevel " + this.path)
-    this.send("wm title " + this.path + " " + tclQuote(this.title))
-    this.send(
-      "wm geometry " + this.path + " " + String(this.width) + "x" + String(this.height),
-    )
-    this.send(
-      "wm protocol " + this.path +
-        " WM_DELETE_WINDOW { __trag_emit \\"close " + this.path + "\\"; destroy " +
-        this.path + "; exit }",
-    )
     const queued = this.queue
     this.queue = []
+    this.send("wm withdraw .")
+    this.send("toplevel " + this.path)
+    this.send("wm title " + this.path + " " + tclQuote(this.title))
+    this.send("wm geometry " + this.path + " " + String(this.width) + "x" + String(this.height))
+    this.send("wm protocol " + this.path + " WM_DELETE_WINDOW { __trag_emit \\"close " + this.path + "\\"; destroy " + this.path + "; exit }")
     for (const command of queued) {
       this.send(command)
     }
+    this.send("raise " + this.path)
+    this.send("focus -force " + this.path)
     return this
   }
 }
