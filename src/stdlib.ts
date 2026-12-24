@@ -22,6 +22,9 @@ import colorSource from "../Lib/color.trag" with { type: "text" };
 import collectionsSource from "../Lib/collections.trag" with { type: "text" };
 import guiSource from "../Lib/gui.trag" with { type: "text" };
 import testSource from "../Lib/test.trag" with { type: "text" };
+import dbSource from "../Lib/db.trag" with { type: "text" };
+import channelSource from "../Lib/channel.trag" with { type: "text" };
+import envSource from "../Lib/env.trag" with { type: "text" };
 
 /** Keys are `Lib`-relative module paths without `.trag`/`.tragscript`. */
 export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
@@ -43,6 +46,9 @@ export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
   ["collections", collectionsSource],
   ["gui", guiSource],
   ["test", testSource],
+  ["db", dbSource],
+  ["channel", channelSource],
+  ["env", envSource],
 ]);
 
 export const EMBEDDED_LIBRARY_NAMES: readonly string[] = [...EMBEDDED_LIBRARY_SOURCES.keys()];

@@ -44,12 +44,18 @@ export interface ObjectTypeNode extends BaseNode {
   fields: ObjectTypeFieldNode[];
 }
 
+export interface NullableTypeNode extends BaseNode {
+  kind: "NullableType";
+  innerType: TypeNode;
+}
+
 export type TypeNode =
   | NamedTypeNode
   | StarTypeNode
   | ArrayTypeNode
   | FunctionTypeNode
-  | ObjectTypeNode;
+  | ObjectTypeNode
+  | NullableTypeNode;
 
 // ---------------------------------------------------------------------------
 // Statements and declarations

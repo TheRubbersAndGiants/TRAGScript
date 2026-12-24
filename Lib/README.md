@@ -28,9 +28,9 @@ compiler bundle.
 - `lua.trag` — `tableInsert`, `tableRemove`, `tableConcat`.
 - `fs.trag` — filesystem helpers: `readText`, `writeText`, `appendText`,
   `exists`, `removeFile`, `mkdirp`, `listDir`, `readJson`, `writeJson`.
-- `os.trag` — `platform`, `arch`, `cwd`, `env`, `setEnv`, `args`, `exec`, `exit`.
+- `os.trag` — `platform`, `arch`, `cwd`, `env`, `setEnv`, `args`, `exec`, `exit`, `openUrl`.
 - `path.trag` — `join`, `dirname`, `basename`, `extname`, `resolve`, `normalize`.
-- `http.trag` — async `getText`, `getJson`, `postJson`, and `serve(port, handler)`.
+- `http.trag` — async `getText`, `getJson`, `postJson`, `serve(port, handler)`, response helpers `sendText`, `sendJson`, `sendHtml`, and async `readBody(req)`.
 - `tui.trag` — ANSI `red`, `green`, `blue`, `cyan`, `yellow`, `magenta`, `bold`,
   `dim`, plus `box(title, text)`, `progressBar(current, total, width)`, and `hr()`.
 - `json.trag` — `parseJson`, `toJson`, `prettyJson`, `isValidJson`.

@@ -1,0 +1,52 @@
+// Async channel and concurrency helpers for TRAGScript.
+// Import with: import { createChannel, parallel, race } from "trag/channel"
+
+export class Channel {
+  var _ch: dynamic = null
+
+  constructor(ch: dynamic) {
+    this._ch = ch
+  }
+
+  async fn send(value: dynamic): dynamic {
+    const ch = this._ch
+    return await js("ch.send(value)")
+  }
+
+  async fn receive(): dynamic {
+    const ch = this._ch
+    return await js("ch.receive()")
+  }
+
+  fn tryReceive(): dynamic {
+    const ch = this._ch
+    return js("ch.tryReceive()")
+  }
+
+  fn close(): void {
+    const ch = this._ch
+    js("ch.close()")
+  }
+
+  fn isClosed(): bool {
+    const ch = this._ch
+    return js("Boolean(ch.closed)")
+  }
+}
+
+export fn createChannel<T>(capacity: int = 0): Channel {
+  const ch = js("(() => { const cap = Math.max(0, capacity|0); return { cap, closed: false, buffer: [], receivers: [], senders: [] }; })()")
+  js("ch.send = function(value) { if (ch.closed) return Promise.reject(new Error('Cannot send to closed channel')); if (ch.receivers.length > 0) { const r = ch.receivers.shift(); r({ value: value, ok: true }); return Promise.resolve(undefined); } if (ch.buffer.length < ch.cap) { ch.buffer.push(value); return Promise.resolve(undefined); } return new Promise((resolve, reject) => { ch.senders.push({ value: value, resolve: resolve, reject: reject }); }); }")
+  js("ch.receive = function() { if (ch.buffer.length > 0) { const value = ch.buffer.shift(); if (ch.senders.length > 0 && ch.buffer.length < ch.cap) { const s = ch.senders.shift(); ch.buffer.push(s.value); s.resolve(undefined); } else if (ch.senders.length > 0 && ch.cap === 0) { const s = ch.senders.shift(); s.resolve(undefined); return Promise.resolve({ value: s.value, ok: true }); } return Promise.resolve({ value: value, ok: true }); } if (ch.senders.length > 0) { const s = ch.senders.shift(); s.resolve(undefined); return Promise.resolve({ value: s.value, ok: true }); } if (ch.closed) return Promise.resolve({ value: null, ok: false }); return new Promise((resolve) => { ch.receivers.push(resolve); }); }")
+  js("ch.tryReceive = function() { if (ch.buffer.length > 0) { const value = ch.buffer.shift(); if (ch.senders.length > 0) { const s = ch.senders.shift(); if (ch.cap === 0) { s.resolve(undefined); return { value: s.value, ok: true }; } ch.buffer.push(s.value); s.resolve(undefined); } return { value: value, ok: true }; } if (ch.senders.length > 0) { const s = ch.senders.shift(); s.resolve(undefined); return { value: s.value, ok: true }; } return { value: null, ok: false }; }")
+  js("ch.close = function() { if (ch.closed) return; ch.closed = true; while (ch.receivers.length > 0) { const r = ch.receivers.shift(); r({ value: null, ok: false }); } while (ch.senders.length > 0) { const s = ch.senders.shift(); s.reject(new Error('Channel closed')); } }")
+  return new Channel(ch)
+}
+
+export async fn parallel(tasks: dynamic): dynamic {
+  return await js("Promise.all((Array.isArray(tasks) ? tasks : []).map((t) => typeof t === 'function' ? t() : t))")
+}
+
+export async fn race(tasks: dynamic): dynamic {
+  return await js("Promise.race((Array.isArray(tasks) ? tasks : []).map((t) => typeof t === 'function' ? t() : t))")
+}

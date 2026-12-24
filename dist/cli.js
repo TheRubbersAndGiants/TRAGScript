@@ -8136,7 +8136,7 @@ var require_sass_dart = __commonJS(function() {
         Promise: function Promise2() {},
         Date: function Date2() {},
         JsError: function JsError() {},
-        Atomics: function Atomics() {},
+        Atomics: function Atomics2() {},
         Modules: function Modules() {},
         Module: function Module() {},
         Net: function Net() {},
@@ -168062,6 +168062,17 @@ function functionType(params, returnType, minArgs = params.length, rest = false)
 function instanceType(name, base, id = name) {
   return base ? { kind: "instance", name, id, base } : { kind: "instance", name, id };
 }
+function nullableType(inner) {
+  if (inner.kind === "nullable" || inner.kind === "dynamic" || inner.kind === "error" || inner.kind === "void") {
+    return inner;
+  }
+  if (inner.kind === "null")
+    return DYNAMIC;
+  return { kind: "nullable", inner };
+}
+function nonNullableType(type) {
+  return type.kind === "nullable" ? type.inner : type;
+}
 function isReferenceType(type) {
   return type.kind === "string" || type.kind === "array" || type.kind === "object" || type.kind === "function" || type.kind === "instance";
 }
@@ -168099,6 +168110,10 @@ function typeToString(type) {
     }
     case "instance":
       return type.name;
+    case "nullable": {
+      const inner = typeToString(type.inner);
+      return type.inner.kind === "function" ? `(${inner})?` : `${inner}?`;
+    }
   }
 }
 function typesEqual(a, b) {
@@ -168134,6 +168149,8 @@ function typesEqual(a, b) {
     }
     case "instance":
       return b.kind === "instance" && a.id === b.id;
+    case "nullable":
+      return b.kind === "nullable" && typesEqual(a.inner, b.inner);
     default:
       return true;
   }
@@ -168190,9 +168207,19 @@ function joinTypes(a, b) {
   if (a.kind === "dynamic" || b.kind === "dynamic")
     return DYNAMIC;
   if (a.kind === "null")
-    return isReferenceType(b) ? b : null;
+    return b.kind === "nullable" || isReferenceType(b) ? b : null;
   if (b.kind === "null")
-    return isReferenceType(a) ? a : null;
+    return a.kind === "nullable" || isReferenceType(a) ? a : null;
+  if (a.kind === "nullable" || b.kind === "nullable") {
+    const innerA = a.kind === "nullable" ? a.inner : a;
+    const innerB = b.kind === "nullable" ? b.inner : b;
+    const joinedInner = joinTypes(innerA, innerB);
+    if (!joinedInner)
+      return null;
+    if (joinedInner.kind === "dynamic")
+      return DYNAMIC;
+    return nullableType(joinedInner);
+  }
   if (a.kind === "primitive" && b.kind === "primitive") {
     return numericLUB(a, b);
   }
@@ -168238,6 +168265,16 @@ function isAssignable(source, target, literal) {
     return true;
   if (source.kind === "dynamic")
     return true;
+  if (target.kind === "nullable") {
+    if (source.kind === "null")
+      return true;
+    if (source.kind === "nullable")
+      return isAssignable(source.inner, target.inner);
+    return isAssignable(source, target.inner);
+  }
+  if (source.kind === "nullable") {
+    return false;
+  }
   if (source.kind === "null")
     return isReferenceType(target);
   if (source.kind === "array" && target.kind === "array") {
@@ -168839,6 +168876,8 @@ class TypeChecker {
   classInfoByDeclaration = new Map;
   structInfoByDeclaration = new Map;
   handledTopLevelAmbients = new Set;
+  enums = new Map;
+  pendingUnreachable = [];
   programBody = [];
   constructor(file = "<input>") {
     this.file = file;
@@ -168848,6 +168887,7 @@ class TypeChecker {
     this.globalScope = new Scope(createBuiltinScope());
     this.prepareTopLevelAmbients(ambientPrelude, this.globalScope);
     this.prepareImports(program.body, imports, this.globalScope);
+    this.prepareEnums(program.body, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
     for (const statement of program.body) {
@@ -168863,6 +168903,9 @@ class TypeChecker {
     }
     this.finalizeAsyncAnalysis();
     this.collectStaticWarnings(program.body);
+    for (const unreachable of this.pendingUnreachable) {
+      this.addError(unreachable.location, unreachable.message);
+    }
     if (this.diagnostics.length > 0) {
       throw new CompileError(this.diagnostics);
     }
@@ -168918,6 +168961,29 @@ class TypeChecker {
       }
     }
     return exports;
+  }
+  prepareEnums(body, scope) {
+    for (const statement of body) {
+      if (statement.kind !== "EnumDeclaration")
+        continue;
+      const name = statement.name;
+      this.enums.set(name, {
+        name,
+        variants: statement.variants.map((variant) => ({
+          name: variant.name,
+          fields: variant.fields
+        }))
+      });
+      if (!scope.hasCurrent(name)) {
+        scope.define({
+          kind: "variable",
+          name,
+          type: DYNAMIC,
+          mutable: false,
+          immutableReason: "const"
+        });
+      }
+    }
   }
   prepareImports(body, imports, scope) {
     for (const statement of body) {
@@ -169790,6 +169856,8 @@ class TypeChecker {
         }
         return objectType(fields);
       }
+      case "NullableType":
+        return nullableType(this.resolveTypeNode(node.innerType, "value"));
       case "NamedType": {
         const typeNameAliases = {
           str: "String",
@@ -169822,6 +169890,9 @@ class TypeChecker {
         const classInfo = this.classByBindingName.get(normalizedName);
         if (classInfo)
           return classInfo.instanceType;
+        const enumInfo = this.enums.get(normalizedName);
+        if (enumInfo)
+          return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
         const browserType = browserTypeForName(normalizedName);
         if (browserType)
           return browserType;
@@ -170380,9 +170451,59 @@ class TypeChecker {
     return;
   }
   checkBlockContents(block, scope) {
+    let terminatedBy;
+    let unreachableRecorded = false;
     for (const statement of block.statements) {
+      if (terminatedBy && !unreachableRecorded && statement.kind !== "Return") {
+        this.pendingUnreachable.push({
+          location: statement.span.start,
+          message: `Unreachable code detected after '${terminatedBy}'`
+        });
+        unreachableRecorded = true;
+      } else if (terminatedBy && statement.kind === "Return") {
+        unreachableRecorded = true;
+      }
       this.checkStatement(statement, scope);
+      if (!terminatedBy) {
+        if (statement.kind === "Return")
+          terminatedBy = "return";
+        else if (statement.kind === "Throw")
+          terminatedBy = "throw";
+        else if (statement.kind === "Break")
+          terminatedBy = "break";
+        else if (statement.kind === "Continue")
+          terminatedBy = "continue";
+      }
     }
+  }
+  nullComparisonNarrowing(test) {
+    if (test.kind !== "BinaryExpression")
+      return;
+    const operator = test.operator;
+    if (operator !== "==" && operator !== "!=" && operator !== "===" && operator !== "!==") {
+      return;
+    }
+    let name;
+    if (test.left.kind === "Identifier" && test.right.kind === "NullLiteral") {
+      name = test.left.name;
+    } else if (test.right.kind === "Identifier" && test.left.kind === "NullLiteral") {
+      name = test.right.name;
+    }
+    if (!name)
+      return;
+    return { name, nonNullWhenTrue: operator === "!=" || operator === "!==" };
+  }
+  scopeWithNonNull(scope, name) {
+    const symbol = scope.lookup(name);
+    if (!symbol || symbol.kind !== "variable" || symbol.type.kind !== "nullable") {
+      return scope;
+    }
+    const narrowed = new Scope(scope);
+    narrowed.define({
+      ...symbol,
+      type: nonNullableType(symbol.type)
+    });
+    return narrowed;
   }
   checkCondition(expr, scope) {
     const type = this.checkValueExpression(expr, scope);
@@ -170392,9 +170513,13 @@ class TypeChecker {
   }
   checkIfStatement(statement, scope) {
     this.checkCondition(statement.test, scope);
-    this.checkStatement(statement.consequent, scope);
-    if (statement.alternate)
-      this.checkStatement(statement.alternate, scope);
+    const narrow = this.nullComparisonNarrowing(statement.test);
+    const consequentScope = narrow && narrow.nonNullWhenTrue ? this.scopeWithNonNull(scope, narrow.name) : scope;
+    this.checkStatement(statement.consequent, consequentScope);
+    if (statement.alternate) {
+      const alternateScope = narrow && !narrow.nonNullWhenTrue ? this.scopeWithNonNull(scope, narrow.name) : scope;
+      this.checkStatement(statement.alternate, alternateScope);
+    }
   }
   checkWhileStatement(statement, scope) {
     this.checkCondition(statement.test, scope);
@@ -170408,7 +170533,11 @@ class TypeChecker {
     if (statement.variableTypeAnnotation) {
       variableType = this.resolveTypeNode(statement.variableTypeAnnotation, "value");
       if (variableType.kind !== "error" && !isIntegerPrimitiveName(variableType, ["int", "uint"])) {
-        this.addError(statement.variableTypeAnnotation.span.start, `for..in variable must have type 'int' or 'uint', but got '${typeToString(variableType)}'`);
+        let message = `for..in variable must have type 'int' or 'uint', but got '${typeToString(variableType)}'`;
+        if (iterableType.kind === "array" && isAssignable(iterableType.element, variableType)) {
+          message += ". for..in iterates indices; use 'for (x of array)' to iterate elements";
+        }
+        this.addError(statement.variableTypeAnnotation.span.start, message);
         variableType = INT;
       }
     }
@@ -170444,7 +170573,11 @@ class TypeChecker {
     if (statement.variableTypeAnnotation) {
       variableType = this.resolveTypeNode(statement.variableTypeAnnotation, "value");
       if (variableType.kind !== "error" && elementType.kind !== "error" && !isAssignable(elementType, variableType)) {
-        this.addError(statement.variableTypeAnnotation.span.start, `for..of variable type '${typeToString(variableType)}' is not compatible with element type '${typeToString(elementType)}'`);
+        let message = `for..of variable type '${typeToString(variableType)}' is not compatible with element type '${typeToString(elementType)}'`;
+        if (isIntegerPrimitiveName(variableType, ["int", "uint"])) {
+          message += ". for..of iterates elements; use 'for (i in array)' to iterate indices";
+        }
+        this.addError(statement.variableTypeAnnotation.span.start, message);
       }
     }
     const bodyScope = new Scope(scope);
@@ -170902,7 +171035,55 @@ class TypeChecker {
   checkUntypedArguments(args, scope) {
     return args.map((arg) => this.checkValueExpression(arg, scope));
   }
-  checkCallArguments(signature, args, scope, display, argumentTarget, span) {
+  matchEnumName(value, valueType) {
+    const type = valueType ?? this.info.expressionTypes.get(value);
+    if (type && type.kind === "instance" && type.id.startsWith("enum:")) {
+      return type.id.slice("enum:".length);
+    }
+    const fromExpr = (expr) => {
+      if (!expr)
+        return;
+      if (expr.kind === "MemberExpression" && expr.object.kind === "Identifier") {
+        if (this.enums.has(expr.object.name))
+          return expr.object.name;
+      }
+      if (expr.kind === "CallExpression") {
+        return fromExpr(expr.callee);
+      }
+      if (expr.kind === "Identifier") {}
+      return;
+    };
+    return fromExpr(value);
+  }
+  matchPatternVariantName(pattern, enumInfo) {
+    if (!enumInfo)
+      return;
+    if (pattern.kind === "Identifier") {
+      if (enumInfo.variants.some((v) => v.name === pattern.name))
+        return pattern.name;
+      return;
+    }
+    if (pattern.kind === "MemberExpression") {
+      if (pattern.object.kind === "Identifier" && pattern.object.name === enumInfo.name && enumInfo.variants.some((v) => v.name === pattern.property)) {
+        return pattern.property;
+      }
+      return;
+    }
+    if (pattern.kind === "CallExpression") {
+      const callee = pattern.callee;
+      if (callee.kind === "Identifier") {
+        if (enumInfo.variants.some((v) => v.name === callee.name))
+          return callee.name;
+      }
+      if (callee.kind === "MemberExpression") {
+        if (callee.object.kind === "Identifier" && callee.object.name === enumInfo.name && enumInfo.variants.some((v) => v.name === callee.property)) {
+          return callee.property;
+        }
+      }
+    }
+    return;
+  }
+  checkCallArguments(signature, args, scope, display, argumentTarget, span, extraHint) {
     const restIndex = signature.rest ? signature.params.length - 1 : -1;
     const argTypes = [];
     for (let i = 0;i < args.length; i++) {
@@ -170923,10 +171104,11 @@ class TypeChecker {
         const optional = i >= minArgs ? "?" : "";
         return `${label}${typeToString(paramType)}${optional}`;
       }).join(", ")})`;
+      const hintSuffix = extraHint ? `. ${extraHint}` : "";
       if (minArgs === maxArgs) {
-        this.addError(span.start, `${display} expects ${maxArgs} argument(s), but got ${args.length}${detail}`);
+        this.addError(span.start, `${display} expects ${maxArgs} argument(s), but got ${args.length}${detail}${hintSuffix}`);
       } else {
-        this.addError(span.start, `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}${detail}`);
+        this.addError(span.start, `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}${detail}${hintSuffix}`);
       }
     }
     const compared = restIndex >= 0 ? argTypes.length : Math.min(argTypes.length, signature.params.length);
@@ -170937,7 +171119,8 @@ class TypeChecker {
         continue;
       const argExpr = args[i];
       if (!isAssignable(argType, paramType, numericLiteralOf(argExpr))) {
-        this.addError(argExpr.span.start, `Argument ${i + 1} to ${argumentTarget} must be of type '${typeToString(paramType)}', but got '${typeToString(argType)}'`);
+        const hintSuffix = extraHint ? `. ${extraHint}` : "";
+        this.addError(argExpr.span.start, `Argument ${i + 1} to ${argumentTarget} must be of type '${typeToString(paramType)}', but got '${typeToString(argType)}'${hintSuffix}`);
       }
     }
     return signature.returnType;
@@ -170970,7 +171153,10 @@ class TypeChecker {
         name: info.name
       });
     }
-    this.checkCallArguments(this.constructorSignature(info), args, scope, `Constructor of class '${info.name}'`, `constructor of '${info.name}'`, span);
+    const initMethod = info.methods.get("init");
+    const hasInitHint = !!initMethod && !info.constructorInfo;
+    const extraHint = hasInitHint ? `Class '${info.name}' defines an init(...) method, not a constructor; construct with matching constructor arguments or call init explicitly` : undefined;
+    this.checkCallArguments(this.constructorSignature(info), args, scope, `Constructor of class '${info.name}'`, `constructor of '${info.name}'`, span, extraHint);
     return info.instanceType;
   }
   checkSuperConstructorCall(expr, scope) {
@@ -171069,11 +171255,40 @@ class TypeChecker {
       if (objectSymbol?.kind === "class") {
         return this.checkStaticClassMemberCall(objectSymbol.info, callee, expr, scope);
       }
+      const enumInfo = this.enums.get(callee.object.name);
+      if (enumInfo) {
+        const variant = enumInfo.variants.find((v) => v.name === callee.property);
+        if (!variant) {
+          this.checkUntypedArguments(expr.args, scope);
+          this.addError(callee.propertySpan.start, `Enum '${enumInfo.name}' has no variant '${callee.property}'${suggestionSuffix(callee.property, enumInfo.variants.map((v) => v.name))}`);
+          return ERROR_TYPE;
+        }
+        if (variant.fields.length === 0) {
+          this.checkUntypedArguments(expr.args, scope);
+          this.addError(callee.propertySpan.start, `Enum variant '${enumInfo.name}.${callee.property}' is not callable; use '${enumInfo.name}.${callee.property}' without arguments`);
+          return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+        }
+        const params = variant.fields.map((field) => field.typeAnnotation ? this.resolveTypeNode(field.typeAnnotation, "value") : DYNAMIC);
+        const paramNames = variant.fields.map((field) => field.name);
+        const minArgs = variant.fields.filter((field) => !field.defaultValue && !field.rest).length;
+        this.checkCallArguments({ params, minArgs, returnType: instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`), paramNames }, expr.args, scope, `Enum variant '${enumInfo.name}.${callee.property}'`, `'${enumInfo.name}.${callee.property}'`, expr.span);
+        return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+      }
     }
-    const receiverType = this.checkValueExpression(callee.object, scope);
-    if (receiverType.kind === "error") {
+    const receiverTypeRaw = this.checkValueExpression(callee.object, scope);
+    if (receiverTypeRaw.kind === "error") {
       this.checkUntypedArguments(expr.args, scope);
       return ERROR_TYPE;
+    }
+    let receiverType = receiverTypeRaw;
+    if (receiverTypeRaw.kind === "nullable") {
+      if (!callee.optional) {
+        this.addError(callee.propertySpan.start, `Cannot access '${callee.property}' on nullable type '${typeToString(receiverTypeRaw)}'; check for null first or use '?.'`);
+        receiverType = receiverTypeRaw.inner;
+      } else {
+        this.checkUntypedArguments(expr.args, scope);
+        return DYNAMIC;
+      }
     }
     if (receiverType.kind === "string") {
       if (isStringAliasName(callee.property)) {
@@ -171756,27 +171971,66 @@ class TypeChecker {
         return this.recordExpression(expr, BOOL);
       }
       case "MatchExpression": {
-        this.checkValueExpression(expr.value, scope);
+        const matchValueType = this.checkValueExpression(expr.value, scope);
+        const enumName = this.matchEnumName(expr.value, matchValueType);
+        const enumInfo = enumName ? this.enums.get(enumName) : undefined;
+        const covered = new Set;
+        let hasWildcard = false;
         let out = DYNAMIC;
         for (const c of expr.cases ?? []) {
+          const guarded = !!c.guard;
+          let caseScope = scope;
           if (c.pattern) {
             const isWildcard = c.pattern.kind === "Identifier" && (c.pattern.name === "_" || c.pattern.name === "else");
-            if (!isWildcard) {
+            if (isWildcard) {
+              if (!guarded)
+                hasWildcard = true;
+            } else {
+              const variantName = this.matchPatternVariantName(c.pattern, enumInfo);
+              if (variantName && !guarded)
+                covered.add(variantName);
               if (c.pattern.kind === "CallExpression") {
-                for (const a of c.pattern.args ?? []) {
-                  if (a.kind === "Identifier" && a.name === "_")
-                    continue;
-                  this.checkExpression(a, scope);
+                const calleeIsVariant = c.pattern.callee?.kind === "Identifier" && !!enumInfo && enumInfo.variants.some((v) => v.name === c.pattern.callee.name) || c.pattern.callee?.kind === "MemberExpression" && !!enumInfo && c.pattern.callee.object?.kind === "Identifier" && c.pattern.callee.object.name === enumInfo.name;
+                if (!calleeIsVariant) {
+                  this.checkExpression(c.pattern, scope);
+                } else {
+                  const cs = new Scope(scope);
+                  for (const a of c.pattern.args ?? []) {
+                    if (a.kind === "Identifier") {
+                      if (a.name !== "_") {
+                        cs.define({
+                          kind: "variable",
+                          name: a.name,
+                          type: DYNAMIC,
+                          mutable: false,
+                          immutableReason: "const"
+                        });
+                      }
+                    } else {
+                      this.checkExpression(a, scope);
+                    }
+                  }
+                  caseScope = cs;
                 }
               } else {
-                this.checkExpression(c.pattern, scope);
+                const isQualifiedVariant = c.pattern.kind === "MemberExpression" && c.pattern.object?.kind === "Identifier" && !!enumInfo && c.pattern.object.name === enumInfo.name;
+                const isBareVariant = c.pattern.kind === "Identifier" && !!enumInfo && enumInfo.variants.some((v) => v.name === c.pattern.name);
+                if (!isQualifiedVariant && !isBareVariant) {
+                  this.checkExpression(c.pattern, scope);
+                }
               }
             }
           }
           if (c.guard)
-            this.checkValueExpression(c.guard, scope);
-          const t = c.body?.kind === "Block" ? (this.checkBlockContents(c.body, scope), DYNAMIC) : this.checkValueExpression(c.body, scope);
+            this.checkValueExpression(c.guard, caseScope);
+          const t = c.body?.kind === "Block" ? (this.checkBlockContents(c.body, caseScope), DYNAMIC) : this.checkValueExpression(c.body, caseScope);
           out = out.kind === "dynamic" ? t : t.kind === "dynamic" ? out : joinTypes(out, t) ?? DYNAMIC;
+        }
+        if (enumInfo && !hasWildcard) {
+          const missing = enumInfo.variants.map((v) => v.name).filter((name) => !covered.has(name));
+          if (missing.length > 0) {
+            this.addError(expr.span.start, `Non-exhaustive switch on enum '${enumInfo.name}'; missing case(s): ${missing.join(", ")}`);
+          }
         }
         return this.recordExpression(expr, out);
       }
@@ -171900,6 +172154,18 @@ class TypeChecker {
       this.checkExpression(expr.object, scope);
       return ERROR_TYPE;
     }
+    if (expr.object.kind === "Identifier" && !scope.lookup(expr.object.name)) {}
+    if (expr.object.kind === "Identifier") {
+      const enumInfo = this.enums.get(expr.object.name);
+      if (enumInfo) {
+        const variant = enumInfo.variants.find((v) => v.name === expr.property);
+        if (!variant) {
+          this.addError(expr.propertySpan.start, `Enum '${enumInfo.name}' has no variant '${expr.property}'${suggestionSuffix(expr.property, enumInfo.variants.map((v) => v.name))}`);
+          return ERROR_TYPE;
+        }
+        return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+      }
+    }
     if (expr.object.kind === "Identifier") {
       const objectSymbol = scope.lookup(expr.object.name);
       if (objectSymbol?.kind === "namespace") {
@@ -171932,6 +172198,16 @@ class TypeChecker {
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error")
       return ERROR_TYPE;
+    if (objectTypeValue.kind === "nullable") {
+      if (!expr.optional) {
+        this.addError(expr.propertySpan.start, `Cannot access '${expr.property}' on nullable type '${typeToString(objectTypeValue)}'; check for null first or use '?.'`);
+        return ERROR_TYPE;
+      }
+      const innerType = this.nullablePropertyType(objectTypeValue.inner, expr.property, expr.propertySpan);
+      if (innerType.kind === "error" || innerType.kind === "void")
+        return innerType;
+      return nullableType(innerType);
+    }
     if (objectTypeValue.kind === "dynamic") {
       const ambiguousArrayNames = new Set(["sum", "min", "max", "average", "sample", "tally", "flatten"]);
       if (ARRAY_ZERO_ARG_NAMES.has(expr.property) && !(expr.object.kind === "Identifier" && expr.object.name === "Math") && !ambiguousArrayNames.has(expr.property)) {
@@ -171968,6 +172244,11 @@ class TypeChecker {
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "instance") {
+      if (objectTypeValue.id.startsWith("enum:")) {
+        if (expr.property === "tag")
+          return STRING;
+        return DYNAMIC;
+      }
       const info = this.classes.get(objectTypeValue.id);
       if (!info)
         return ERROR_TYPE;
@@ -172082,6 +172363,91 @@ class TypeChecker {
     this.addError(expr.propertySpan.start, `Type '${typeToString(objectTypeValue)}' has no property '${expr.property}'`);
     return ERROR_TYPE;
   }
+  nullablePropertyType(inner, property, propertySpan) {
+    if (inner.kind === "error")
+      return ERROR_TYPE;
+    if (inner.kind === "dynamic")
+      return DYNAMIC;
+    if (inner.kind === "string") {
+      if (STRING_ZERO_ARG_NAMES.has(property)) {
+        if (property === "empty?" || property === "isEmpty")
+          return BOOL;
+        if (property === "size" || property === "count" || property === "len")
+          return INT;
+        return STRING;
+      }
+      if (property === "length")
+        return INT;
+      if (property === "lines" || property === "words" || property === "chars")
+        return arrayType(STRING);
+      if (property === "toInt")
+        return INT;
+      if (property === "toFloat")
+        return DOUBLE;
+      this.addError(propertySpan.start, `Type 'String' has no property '${property}'${suggestionSuffix(property, STRING_METHOD_NAMES)}`);
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "array") {
+      if (property === "length" || property === "len" || property === "size" || property === "count")
+        return INT;
+      if (property === "first" || property === "last")
+        return inner.element;
+      if (property === "join")
+        return STRING;
+      if (["lines", "words", "chars"].includes(property))
+        return arrayType(STRING);
+      if (["sum", "min", "max", "average"].includes(property))
+        return DOUBLE;
+      if (property === "empty?" || property === "isEmpty")
+        return BOOL;
+      if (ARRAY_ZERO_ARG_NAMES.has(property)) {
+        if (isSortName(property))
+          this.validateSortReceiver(inner, property, propertySpan);
+        if (property === "empty?" || property === "isEmpty")
+          return BOOL;
+        if (property === "size" || property === "count" || property === "len")
+          return INT;
+        if (property === "first" || property === "last")
+          return inner.element;
+        return inner;
+      }
+      if (["sum", "min", "max", "average", "flatten", "sample", "tally"].includes(property))
+        return DYNAMIC;
+      this.addError(propertySpan.start, `Property '${property}' does not exist on type '${typeToString(inner)}'`);
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "object") {
+      const fieldType = inner.fields.get(property);
+      if (fieldType)
+        return fieldType;
+      this.addError(propertySpan.start, `Property '${property}' does not exist on type '${typeToString(inner)}'${suggestionSuffix(property, inner.fields.keys())}`);
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "instance") {
+      if (inner.id.startsWith("enum:")) {
+        if (property === "tag")
+          return STRING;
+        return DYNAMIC;
+      }
+      const info = this.classes.get(inner.id);
+      if (!info)
+        return ERROR_TYPE;
+      const field = this.findField(info, property);
+      if (field)
+        return field.type;
+      const method = this.findMethod(info, property);
+      if (method) {
+        return functionType(method.signature.params, method.signature.returnType, method.signature.minArgs, method.signature.rest);
+      }
+      this.addError(propertySpan.start, `Class '${inner.name}' has no member '${property}'${suggestionSuffix(property, this.instanceMemberNames(info))}`);
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "nullable") {
+      return this.nullablePropertyType(inner.inner, property, propertySpan);
+    }
+    this.addError(propertySpan.start, `Type '${typeToString(inner)}' has no property '${property}'`);
+    return ERROR_TYPE;
+  }
   validateArrayIndex(indexType, span) {
     if (indexType.kind === "error" || indexType.kind === "dynamic" || indexType.kind === "primitive" && (indexType.name === "int" || indexType.name === "uint")) {
       return;
@@ -172089,10 +172455,24 @@ class TypeChecker {
     this.addError(span.start, `Array index must have type 'int' or 'uint', but got '${typeToString(indexType)}'`);
   }
   checkIndexExpression(expr, scope) {
-    const objectTypeValue = this.checkValueExpression(expr.object, scope);
+    let objectTypeValue = this.checkValueExpression(expr.object, scope);
     const indexType = this.checkValueExpression(expr.index, scope);
     if (objectTypeValue.kind === "error")
       return ERROR_TYPE;
+    if (objectTypeValue.kind === "nullable") {
+      if (!expr.optional) {
+        this.addError(expr.span.start, `Cannot index nullable type '${typeToString(objectTypeValue)}'; check for null first or use '?.'`);
+        return ERROR_TYPE;
+      }
+      objectTypeValue = objectTypeValue.inner;
+      if (objectTypeValue.kind === "array") {
+        this.validateArrayIndex(indexType, expr.index.span);
+        return nullableType(objectTypeValue.element);
+      }
+      if (objectTypeValue.kind === "dynamic")
+        return DYNAMIC;
+      return DYNAMIC;
+    }
     if (objectTypeValue.kind === "dynamic")
       return DYNAMIC;
     if (objectTypeValue.kind === "array") {
@@ -172627,10 +173007,19 @@ class TypeChecker {
   areComparableReferences(left, right, strict) {
     if (left.kind === "null" && right.kind === "null")
       return true;
-    if (left.kind === "null")
-      return isReferenceType(right);
-    if (right.kind === "null")
-      return isReferenceType(left);
+    if (left.kind === "null") {
+      return right.kind === "nullable" || isReferenceType(right);
+    }
+    if (right.kind === "null") {
+      return left.kind === "nullable" || isReferenceType(left);
+    }
+    if (left.kind === "nullable" || right.kind === "nullable") {
+      const innerLeft = nonNullableType(left);
+      const innerRight = nonNullableType(right);
+      if (innerLeft.kind === "dynamic" || innerRight.kind === "dynamic")
+        return true;
+      return this.areComparableReferences(innerLeft, innerRight, strict);
+    }
     if (left.kind === "string" && right.kind === "string")
       return true;
     if (left.kind === "string" || right.kind === "string")
@@ -176867,6 +177256,9 @@ class Lexer {
       } else {
         const punctuator = this.matchPunctuator();
         if (!punctuator) {
+          if (ch === "`") {
+            this.fail(start, `Unexpected character '\`'; use triple-quoted strings """...""" for multi-line strings`);
+          }
           this.fail(start, `Unexpected character '${ch}'`);
         }
         for (let i = 0;i < punctuator.length; i++) {
@@ -178061,15 +178453,30 @@ class Parser {
       this.pos++;
     return token;
   }
+  reservedKeywordHint(token) {
+    if (token.kind === "identifier" || token.kind === "eof" || token.kind === "number" || token.kind === "string") {
+      return;
+    }
+    if (KEYWORD_SET.has(token.lexeme)) {
+      return `'${token.lexeme}' is a reserved keyword in TRAGScript and cannot be used as an identifier`;
+    }
+    return;
+  }
   expect(kind, message) {
     if (this.check(kind))
       return this.advance();
+    if (kind === "identifier") {
+      const hint = this.reservedKeywordHint(this.current());
+      if (hint)
+        this.fail(this.current(), hint);
+    }
     this.fail(this.current(), message ?? `Expected ${kind === "identifier" ? "an identifier" : `'${kind}'`}, but found ${describeToken(this.current())}`);
   }
   expectAliasableName(message) {
     const token = this.current();
     if (token.kind !== "identifier" && !ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme)) {
-      this.fail(token, message);
+      const hint = this.reservedKeywordHint(token);
+      this.fail(token, hint ?? message);
     }
     return this.advance();
   }
@@ -178909,6 +179316,15 @@ class Parser {
       prefixArrays++;
     }
     let type = this.parseTypeBase();
+    while (this.check("|") && this.peek().kind === "null") {
+      this.advance();
+      const nullToken = this.advance();
+      type = {
+        kind: "NullableType",
+        innerType: type,
+        span: { start: type.span.start, end: nullToken.span.end }
+      };
+    }
     while (this.check("[") && this.peek().kind === "]") {
       const open = this.advance();
       const close = this.advance();
@@ -178917,6 +179333,23 @@ class Parser {
         elementType: type,
         span: { start: type.span.start, end: close.span.end }
       };
+    }
+    while (this.check("?") && !this.current().leadingNewline) {
+      const question = this.advance();
+      type = {
+        kind: "NullableType",
+        innerType: type,
+        span: { start: type.span.start, end: question.span.end }
+      };
+      while (this.check("[") && this.peek().kind === "]") {
+        this.advance();
+        const close = this.advance();
+        type = {
+          kind: "ArrayType",
+          elementType: type,
+          span: { start: type.span.start, end: close.span.end }
+        };
+      }
     }
     for (let i = 0;i < prefixArrays; i++) {
       type = {
@@ -179643,6 +180076,9 @@ class Parser {
           pattern = { kind: "CallExpression", callee: { kind: "Identifier", name: id.lexeme, span: id.span }, args, span: { start: id.span.start, end: close.span.end } };
         } else if (this.current().kind === "identifier" && this.peek().kind === ".") {
           pattern = this.parseExpression();
+        } else if (this.current().kind === "identifier" && (this.peek().kind === "=>" || this.peek().kind === "if")) {
+          const id = this.advance();
+          pattern = { kind: "Identifier", name: id.lexeme, span: id.span };
         } else {
           pattern = this.parseExpression();
         }
@@ -181058,6 +181494,10 @@ export function exec(command: String): String {
 export function exit(code: int): void {
   nodeProcess().exit(code)
 }
+
+export fn openUrl(url: String): void {
+  js("(() => { const p = process.platform; const cmd = p === 'darwin' ? 'open' : (p === 'win32' ? 'cmd' : 'xdg-open'); const args = p === 'win32' ? ['/c', 'start', '', String(url)] : [String(url)]; const child = process.getBuiltinModule('node:' + 'child_process'); const proc = child.spawn(cmd, args, { stdio: 'ignore', detached: true }); if (proc && typeof proc.unref === 'function') proc.unref(); })()")
+}
 `;
 
 // Lib/path.trag
@@ -181133,6 +181573,29 @@ export function serve(port: int, handler: dynamic): dynamic {
   const server = http.createServer(handler)
   server.listen(port)
   return server
+}
+
+export fn sendText(res: dynamic, text: String, status: int = 200, contentType: String = "text/plain; charset=utf-8"): void {
+  js("res.statusCode = status")
+  js("res.setHeader('Content-Type', contentType)")
+  js("res.end(String(text))")
+}
+
+export fn sendJson(res: dynamic, data: dynamic, status: int = 200): void {
+  js("res.statusCode = status")
+  js("res.setHeader('Content-Type', 'application/json; charset=utf-8')")
+  js("res.end(JSON.stringify(data))")
+}
+
+export fn sendHtml(res: dynamic, html: String, status: int = 200): void {
+  js("res.statusCode = status")
+  js("res.setHeader('Content-Type', 'text/html; charset=utf-8')")
+  js("res.end(String(html))")
+}
+
+export async function readBody(req: dynamic): String {
+  const body = await js("new Promise((resolve, reject) => { let data = ''; req.on('data', (chunk) => { data += String(chunk); }); req.on('end', () => resolve(data)); req.on('error', reject); })")
+  return js("String(body)")
 }
 `;
 
@@ -182174,6 +182637,113 @@ if (typeof process !== "undefined" && process.env && process.env.TRAGC_TEST is "
 }
 `;
 
+// Lib/db.trag
+var db_default = `// SQLite helpers for TRAGScript (Bun/Node runtime).
+// Import with: import { openDb, Database } from "trag/db"
+
+export class Database {
+  var _db: dynamic = null
+
+  constructor(db: dynamic) {
+    this._db = db
+  }
+
+  exec(sql: String): void {
+    const db = this._db
+    js("db.exec(String(sql))")
+  }
+
+  run(sql: String, params: dynamic = []): dynamic {
+    const db = this._db
+    return js("(() => { const p = Array.isArray(params) ? params : []; if (typeof db.prepare === 'function') { const stmt = db.prepare(String(sql)); if (stmt && typeof stmt.run === 'function') return stmt.run(...p); } if (typeof db.query === 'function') { const q = db.query(String(sql)); if (q && typeof q.run === 'function') return q.run(...p); } throw new Error('Database.run is not supported by this runtime'); })()")
+  }
+
+  query(sql: String, params: dynamic = []): dynamic {
+    const db = this._db
+    return js("(() => { const p = Array.isArray(params) ? params : []; if (typeof db.prepare === 'function') { const stmt = db.prepare(String(sql)); if (stmt && typeof stmt.all === 'function') return stmt.all(...p); } if (typeof db.query === 'function') { const q = db.query(String(sql)); if (q && typeof q.all === 'function') return q.all(...p); if (q && typeof q.values === 'function') return q.values(...p); } return []; })()")
+  }
+
+  get(sql: String, params: dynamic = []): dynamic {
+    const db = this._db
+    return js("(() => { const p = Array.isArray(params) ? params : []; if (typeof db.prepare === 'function') { const stmt = db.prepare(String(sql)); if (stmt && typeof stmt.get === 'function') return stmt.get(...p) ?? null; } if (typeof db.query === 'function') { const q = db.query(String(sql)); if (q && typeof q.get === 'function') return q.get(...p) ?? null; } const rows = (typeof db.prepare === 'function') ? db.prepare(String(sql)).all(...p) : (db.query(String(sql)).all(...p)); return (rows && rows.length) ? rows[0] : null; })()")
+  }
+
+  close(): void {
+    const db = this._db
+    js("db && typeof db.close === 'function' ? db.close() : undefined")
+  }
+}
+
+export fn openDb(path: String = ":memory:"): Database {
+  const db = js("(() => { if (typeof Bun !== 'undefined') { const mod = process.getBuiltinModule('bun:' + 'sqlite'); return new mod.Database(String(path)); } const mod = process.getBuiltinModule('node:' + 'sqlite'); const C = mod.DatabaseSync || mod.Database; return new C(String(path)); })()")
+  return new Database(db)
+}
+`;
+
+// Lib/channel.trag
+var channel_default = `// Async channel and concurrency helpers for TRAGScript.
+// Import with: import { createChannel, parallel, race } from "trag/channel"
+
+export class Channel {
+  var _ch: dynamic = null
+
+  constructor(ch: dynamic) {
+    this._ch = ch
+  }
+
+  async fn send(value: dynamic): dynamic {
+    const ch = this._ch
+    return await js("ch.send(value)")
+  }
+
+  async fn receive(): dynamic {
+    const ch = this._ch
+    return await js("ch.receive()")
+  }
+
+  fn tryReceive(): dynamic {
+    const ch = this._ch
+    return js("ch.tryReceive()")
+  }
+
+  fn close(): void {
+    const ch = this._ch
+    js("ch.close()")
+  }
+
+  fn isClosed(): bool {
+    const ch = this._ch
+    return js("Boolean(ch.closed)")
+  }
+}
+
+export fn createChannel<T>(capacity: int = 0): Channel {
+  const ch = js("(() => { const cap = Math.max(0, capacity|0); return { cap, closed: false, buffer: [], receivers: [], senders: [] }; })()")
+  js("ch.send = function(value) { if (ch.closed) return Promise.reject(new Error('Cannot send to closed channel')); if (ch.receivers.length > 0) { const r = ch.receivers.shift(); r({ value: value, ok: true }); return Promise.resolve(undefined); } if (ch.buffer.length < ch.cap) { ch.buffer.push(value); return Promise.resolve(undefined); } return new Promise((resolve, reject) => { ch.senders.push({ value: value, resolve: resolve, reject: reject }); }); }")
+  js("ch.receive = function() { if (ch.buffer.length > 0) { const value = ch.buffer.shift(); if (ch.senders.length > 0 && ch.buffer.length < ch.cap) { const s = ch.senders.shift(); ch.buffer.push(s.value); s.resolve(undefined); } else if (ch.senders.length > 0 && ch.cap === 0) { const s = ch.senders.shift(); s.resolve(undefined); return Promise.resolve({ value: s.value, ok: true }); } return Promise.resolve({ value: value, ok: true }); } if (ch.senders.length > 0) { const s = ch.senders.shift(); s.resolve(undefined); return Promise.resolve({ value: s.value, ok: true }); } if (ch.closed) return Promise.resolve({ value: null, ok: false }); return new Promise((resolve) => { ch.receivers.push(resolve); }); }")
+  js("ch.tryReceive = function() { if (ch.buffer.length > 0) { const value = ch.buffer.shift(); if (ch.senders.length > 0) { const s = ch.senders.shift(); if (ch.cap === 0) { s.resolve(undefined); return { value: s.value, ok: true }; } ch.buffer.push(s.value); s.resolve(undefined); } return { value: value, ok: true }; } if (ch.senders.length > 0) { const s = ch.senders.shift(); s.resolve(undefined); return { value: s.value, ok: true }; } return { value: null, ok: false }; }")
+  js("ch.close = function() { if (ch.closed) return; ch.closed = true; while (ch.receivers.length > 0) { const r = ch.receivers.shift(); r({ value: null, ok: false }); } while (ch.senders.length > 0) { const s = ch.senders.shift(); s.reject(new Error('Channel closed')); } }")
+  return new Channel(ch)
+}
+
+export async fn parallel(tasks: dynamic): dynamic {
+  return await js("Promise.all((Array.isArray(tasks) ? tasks : []).map((t) => typeof t === 'function' ? t() : t))")
+}
+
+export async fn race(tasks: dynamic): dynamic {
+  return await js("Promise.race((Array.isArray(tasks) ? tasks : []).map((t) => typeof t === 'function' ? t() : t))")
+}
+`;
+
+// Lib/env.trag
+var env_default = `// Environment helpers for TRAGScript (Node/Bun runtime).
+// Import with: import { loadEnv } from "trag/env"
+
+export fn loadEnv(path: String = ".env", overwrite: boolean = false): int {
+  return js("(() => { try { const fs = process.getBuiltinModule('node:' + 'fs'); if (!fs.existsSync(path)) return 0; const raw = String(fs.readFileSync(path, 'utf8')); let count = 0; const lines = raw.split(String.fromCharCode(10)).map((s) => s.endsWith(String.fromCharCode(13)) ? s.slice(0, -1) : s); for (const line of lines) { let trimmed = line.trim(); if (!trimmed || trimmed.startsWith('#')) continue; if (trimmed.startsWith('export ')) trimmed = trimmed.slice(7).trim(); const eq = trimmed.indexOf('='); if (eq <= 0) continue; const key = trimmed.slice(0, eq).trim(); if (!key) continue; let value = trimmed.slice(eq + 1).trim(); if ((value.startsWith(String.fromCharCode(34)) && value.endsWith(String.fromCharCode(34))) || (value.startsWith(String.fromCharCode(39)) && value.endsWith(String.fromCharCode(39)))) { if (value.length >= 2) value = value.slice(1, -1); } else { const hash = value.indexOf(' #'); if (hash >= 0) value = value.slice(0, hash).trim(); } if (!overwrite && Object.prototype.hasOwnProperty.call(process.env, key)) continue; process.env[key] = value; count++; } return count; } catch (_e) { return 0; } })()")
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -182193,7 +182763,10 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["color", color_default],
   ["collections", collections_default],
   ["gui", gui_default],
-  ["test", test_default]
+  ["test", test_default],
+  ["db", db_default],
+  ["channel", channel_default],
+  ["env", env_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -185349,7 +185922,7 @@ function createEmptyProject(name, mode) {
     width: 960,
     height: 600,
     toolbarPosition: "top",
-    version: "1.6.1",
+    version: "1.7.0",
     nodes: [],
     scripts: {
       "scripts/main.trag": defaultMainScript()
@@ -185369,7 +185942,7 @@ function normalizeProject(input) {
     width: Number(input.width ?? base.width),
     height: Number(input.height ?? base.height),
     toolbarPosition: input.toolbarPosition === "left" ? "left" : "top",
-    version: "1.6.1",
+    version: "1.7.0",
     nodes,
     scripts
   };
@@ -185382,7 +185955,7 @@ function projectToZipEntries(project) {
     width: normalized.width,
     height: normalized.height,
     toolbarPosition: normalized.toolbarPosition,
-    version: "1.6.1"
+    version: "1.7.0"
   };
   const world = { nodes: normalized.nodes };
   const entries = {
@@ -185445,17 +186018,18 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.6.1";
+var VERSION = "1.7.0";
 var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
-       tragc run <file.trag|file.tragscript|project.tgsproj>
-       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
-       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
+       tragc run <file.trag|file.tragscript|project.tgsproj> [--watch]
+       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
+       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
        tragc repl
+       tragc -e <code> | tragc eval <code>
        tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
        tragc switch <file|dir> [--out <dir>] [--overwrite]
-       tragc test [path]
+       tragc test [path] [--watch]
        tragc lsp
 
 Options:
@@ -185481,17 +186055,28 @@ Serve options:
 Run options:
   <file>               Compile and run a .trag/.tragscript file, or a .tgsproj
                        (runs scripts/main.trag from the unpacked project)
+  -w, --watch          Re-run on .trag file changes
 
 App options:
   <file>               Compile into a standalone native executable via Bun
   -o, --output <file>  Output executable path (default: input without extension)
+      --embed <file>   Embed an asset file into the executable (repeatable)
                        Accepts .trag/.tragscript or .tgsproj (bundles scripts/main.trag)
                        'tragc exe' is a backwards-compatible alias for 'tragc app'.
 
+Eval options:
+  -e <code>            Evaluate TRAGScript source code
+  eval <code>          Evaluate TRAGScript source code (alias)
+
 REPL options:
+  .exit                Exit the REPL
+  .clear               Clear REPL state
   :type <expr>         Show inferred type
   :js <code...>        Show compiled JS
-  :quit                Exit the REPL
+
+Test options:
+  [path]               Test file or directory (default: .)
+  -w, --watch          Re-run tests on .trag file changes
 
 Fmt options:
   <file|dir>           Format a .trag file or every .trag file in a directory
@@ -185906,14 +186491,52 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
     }))
   };
 }
+function collectWatchFiles(root) {
+  if (!existsSync3(root))
+    return [];
+  const st = statSync3(root);
+  if (st.isFile())
+    return [root];
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync3(dir, { withFileTypes: true })) {
+      if (CLI_IGNORED_DIRS.has(entry.name))
+        continue;
+      const full = join4(dir, entry.name);
+      if (entry.isDirectory())
+        walk(full);
+      else if (entry.isFile() && (full.endsWith(".trag") || full.endsWith(".tragscript")))
+        out.push(full);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+function watchFingerprint(files) {
+  let fp = "";
+  for (const file of files) {
+    try {
+      const st = statSync3(file);
+      fp += file + ":" + String(st.mtimeMs) + ":" + String(st.size) + "|";
+    } catch {
+      fp += file + ":missing|";
+    }
+  }
+  return fp;
+}
 function runScriptCommand(argv, stdout, stderr, cwd, hasCustomIo = false) {
   let input;
+  let watch = false;
   for (const arg of argv) {
     switch (arg) {
       case "-h":
       case "--help":
         stdout(USAGE);
         return 0;
+      case "-w":
+      case "--watch":
+        watch = true;
+        break;
       default:
         if (arg.startsWith("-")) {
           stderr(`tragc: unknown option '${arg}'
@@ -185933,6 +186556,35 @@ ${USAGE}`);
     stderr(`tragc: missing input file
 ${USAGE}`);
     return 1;
+  }
+  if (watch) {
+    const self2 = process.argv[1] ?? fileURLToPath(import.meta.url);
+    const childArgs = [self2, "run", input];
+    const watchRoot = dirname4(resolve4(cwd, input));
+    const runOnce = () => {
+      const r = spawnSync(process.execPath, childArgs, { cwd, stdio: "inherit" });
+      if (r.error)
+        stderr(`tragc: watch run failed: ${r.error.message}
+`);
+      return r.status ?? 1;
+    };
+    runOnce();
+    stderr(`Watching for .trag changes (Ctrl+C to stop)...
+`);
+    let fp = watchFingerprint(collectWatchFiles(watchRoot));
+    for (;; ) {
+      if (typeof globalThis.Bun?.sleepSync === "function")
+        globalThis.Bun.sleepSync(300);
+      else
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      const next = watchFingerprint(collectWatchFiles(watchRoot));
+      if (next !== fp) {
+        fp = next;
+        stderr(`Change detected, restarting...
+`);
+        runOnce();
+      }
+    }
   }
   let projectTempDir = "";
   let effectiveInput = input;
@@ -186086,6 +186738,7 @@ function readLineFromStdin() {
 function runExeCommand(argv, stdout, stderr, cwd) {
   let input;
   let output;
+  const embeds = [];
   for (let i = 0;i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
@@ -186104,9 +186757,23 @@ function runExeCommand(argv, stdout, stderr, cwd) {
         output = next;
         break;
       }
+      case "--embed": {
+        const next = argv[++i];
+        if (!next) {
+          stderr(`tragc: option '--embed' requires a file path
+`);
+          return 1;
+        }
+        embeds.push(next);
+        break;
+      }
       default:
         if (arg.startsWith("--output=")) {
           output = arg.slice("--output=".length);
+          break;
+        }
+        if (arg.startsWith("--embed=")) {
+          embeds.push(arg.slice("--embed=".length));
           break;
         }
         if (arg.startsWith("-")) {
@@ -186223,7 +186890,17 @@ ${USAGE}`);
       writeFileSync4(thisPath, code, "utf8");
     }
     mkdirSync4(pathDirname(outputPath), { recursive: true });
-    const build = spawnSync("bun", ["build", entryVirtual, "--compile", "--outfile", outputPath], { cwd: tempDir, encoding: "utf8" });
+    const bunArgs = ["build", entryVirtual, "--compile", "--outfile", outputPath];
+    for (const embed of embeds) {
+      const embedPath = resolve4(cwd, embed);
+      if (!existsSync3(embedPath)) {
+        stderr(`tragc: embedded file not found '${embed}'
+`);
+        return 1;
+      }
+      bunArgs.push(`--asset=${embedPath}`);
+    }
+    const build = spawnSync("bun", bunArgs, { cwd: tempDir, encoding: "utf8" });
     if (build.error || build.status !== 0) {
       const details = [build.stderr, build.stdout].filter(Boolean).join(`
 `).trim();
@@ -186351,10 +187028,15 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
 }
 function runTestCommand(argv, stdout, stderr, cwd) {
   let target;
+  let watch = false;
   for (const arg of argv) {
     if (arg === "-h" || arg === "--help") {
       stdout(USAGE);
       return 0;
+    }
+    if (arg === "-w" || arg === "--watch") {
+      watch = true;
+      continue;
     }
     if (arg.startsWith("-")) {
       stderr(`tragc test: unknown option '${arg}'
@@ -186369,6 +187051,34 @@ function runTestCommand(argv, stdout, stderr, cwd) {
     target = arg;
   }
   const root = resolve4(cwd, target ?? ".");
+  if (watch) {
+    const self2 = process.argv[1] ?? fileURLToPath(import.meta.url);
+    const childArgs = [self2, "test", ...target ? [target] : []];
+    const runOnce = () => {
+      const r = spawnSync(process.execPath, childArgs, { cwd, stdio: "inherit" });
+      if (r.error)
+        stderr(`tragc test: watch run failed: ${r.error.message}
+`);
+      return r.status ?? 1;
+    };
+    runOnce();
+    stderr(`Watching for .trag changes (Ctrl+C to stop)...
+`);
+    let fp = watchFingerprint(collectWatchFiles(root));
+    for (;; ) {
+      if (typeof globalThis.Bun?.sleepSync === "function")
+        globalThis.Bun.sleepSync(300);
+      else
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      const next = watchFingerprint(collectWatchFiles(root));
+      if (next !== fp) {
+        fp = next;
+        stderr(`Change detected, rerunning tests...
+`);
+        runOnce();
+      }
+    }
+  }
   if (!existsSync3(root)) {
     stderr(`tragc test: cannot read '${target ?? root}': no such file or directory
 `);
@@ -186460,26 +187170,133 @@ function runTestCommand(argv, stdout, stderr, cwd) {
 `);
   return failedFiles > 0 ? 1 : 0;
 }
+function runEvalCommand(argv, stdout, stderr, cwd, hasCustomIo = false) {
+  let code;
+  for (let i = 0;i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      stdout(`Usage: tragc -e <code> | tragc eval <code>
+`);
+      return 0;
+    }
+    if (arg === "--") {
+      code = argv.slice(i + 1).join(" ");
+      break;
+    }
+    if (code === undefined)
+      code = arg;
+    else
+      code += " " + arg;
+  }
+  if (!code) {
+    stderr(`tragc eval: missing code
+`);
+    return 1;
+  }
+  const dir = mkdtempSync(join4(tmpdir(), "tragc-eval-"));
+  const file = join4(dir, "eval.trag");
+  try {
+    writeFileSync4(file, code, "utf8");
+    return runScriptCommand([file], stdout, stderr, cwd, hasCustomIo);
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+}
 function runReplCommand(stdout, stderr, cwd) {
   const nodeReadline = __require("node:readline");
+  const vm = __require("node:vm");
   const rl = nodeReadline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
   stdout(`TRAGScript v${VERSION} REPL
-Type :help for commands.
+Type .exit to quit, .clear to reset state.
 `);
+  const ctx = { console, process, require: __require, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, fetch };
+  ctx.globalThis = ctx;
+  ctx.global = ctx;
+  let context = vm.createContext(ctx);
   let buffer = "";
-  const prompt = () => rl.setPrompt(buffer ? "... " : "trag> ");
-  const run = (src) => {
+  let preamble = "";
+  const prompt = () => {
+    rl.setPrompt(buffer ? "... " : "trag> ");
+    rl.prompt();
+  };
+  const compileForRepl = (source) => compile3(source, { fileName: "<repl>" });
+  const jsDelta = (fullCode, baseCode) => {
+    if (baseCode && fullCode.startsWith(baseCode))
+      return fullCode.slice(baseCode.length);
+    return fullCode;
+  };
+  const evalSource = (src) => {
+    const combined = preamble ? preamble + `
+` + src : src;
     try {
-      if (src.startsWith(":type ")) {
-        const expr = src.slice(6);
-        const result = compile3(`const __repl = ${expr};`, { fileName: "<repl>" });
+      const exprSrc = preamble ? preamble + `
+const __repl_expr__ = (` + src + `
+);` : "const __repl_expr__ = (" + src + `
+);`;
+      const asExpr = compileForRepl(exprSrc);
+      const base = preamble ? compileForRepl(preamble).code : "";
+      let js = jsDelta(asExpr.code, base).replace(/^export /gm, "");
+      js = js.replace(/^(const|let)\s+([A-Za-z_$][\w$]*)\s*=/gm, "var $2 =");
+      vm.runInContext(js + `
+;globalThis.__repl_expr__ = __repl_expr__;`, context);
+      preamble = combined;
+      return { ok: true, value: context.__repl_expr__ };
+    } catch {}
+    const full = compileForRepl(combined);
+    const base = preamble ? compileForRepl(preamble).code : "";
+    let js = jsDelta(full.code, base).replace(/^export /gm, "");
+    js = js.replace(/^(const|let)\s+([A-Za-z_$][\w$]*)\s*=/gm, "var $2 =");
+    vm.runInContext(js, context);
+    preamble = combined;
+    return { ok: true, value: undefined };
+  };
+  const run = (src) => {
+    const trimmed = src.trim();
+    if (!trimmed)
+      return;
+    if (trimmed === ".exit") {
+      rl.close();
+      return;
+    }
+    if (trimmed === ".clear") {
+      for (const k of Object.keys(ctx)) {
+        if (["console", "process", "require", "Buffer", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "URL", "URLSearchParams", "fetch", "globalThis", "global"].includes(k))
+          continue;
+        delete ctx[k];
+      }
+      context = vm.createContext(ctx);
+      preamble = "";
+      stdout(`State cleared.
+`);
+      return;
+    }
+    if (trimmed === ":help") {
+      stdout(`.exit  exit
+.clear reset state
+:type <expr>  show type
+:js <code>    show compiled JS
+`);
+      return;
+    }
+    if (trimmed === ":quit" || trimmed === ":exit") {
+      rl.close();
+      return;
+    }
+    try {
+      if (trimmed.startsWith(":type ")) {
+        const expr = trimmed.slice(6);
+        compileForRepl((preamble ? preamble + `
+` : "") + `const __repl = ${expr};`);
         stdout(`dynamic
 `);
         return;
       }
-      if (src.startsWith(":js ")) {
-        const code = src.slice(4);
-        const result = compile3(code, { fileName: "<repl>" });
+      if (trimmed.startsWith(":js ")) {
+        const code = trimmed.slice(4);
+        const result = compileForRepl((preamble ? preamble + `
+` : "") + code);
         stdout(result.code);
         if (!result.code.endsWith(`
 `))
@@ -186487,47 +187304,71 @@ Type :help for commands.
 `);
         return;
       }
-      if (src === ":help") {
-        stdout(`:type <expr>  show type
-:js <code>    show compiled JS
-:quit         exit
-`);
-        return;
-      }
-      if (src === ":quit" || src === ":exit") {
-        rl.close();
-        return;
-      }
-      const result = compile3(src, { fileName: "<repl>" });
-      const fn = new Function(result.code.replace(/^export /gm, ""));
-      const out = fn();
-      if (out !== undefined)
-        stdout(String(out) + `
+      const r = evalSource(src);
+      if (r.value !== undefined)
+        stdout(String(r.value) + `
 `);
     } catch (e) {
-      stderr(String(e?.message ?? e) + `
+      if (e instanceof CompileError) {
+        for (const d of e.diagnostics)
+          stderr(formatDiagnostic(d) + `
 `);
+      } else {
+        stderr(String(e?.stack ?? e?.message ?? e) + `
+`);
+      }
     }
   };
   prompt();
-  rl.prompt();
   rl.on("line", (line) => {
     const trimmed = line.trim();
-    if (!buffer && trimmed.startsWith(":")) {
+    if (!buffer && (trimmed === ".exit" || trimmed === ".clear" || trimmed === ":help" || trimmed === ":quit" || trimmed === ":exit" || trimmed.startsWith(":type ") || trimmed.startsWith(":js "))) {
       run(trimmed);
+      if (trimmed === ".exit" || trimmed === ":quit" || trimmed === ":exit")
+        return;
       prompt();
-      rl.prompt();
       return;
     }
     buffer += (buffer ? `
 ` : "") + line;
-    if (trimmed === "" || trimmed.endsWith(";") || trimmed.endsWith("}") || trimmed.startsWith(":")) {
-      const src = buffer;
-      buffer = "";
-      run(src);
+    const combined = buffer.trim();
+    if (combined) {
+      const fullExpr = preamble ? preamble + `
+const __repl_expr__ = (` + combined + `
+);` : `const __repl_expr__ = (${combined}
+);`;
+      const fullStmt = preamble ? preamble + `
+` + combined : combined;
+      try {
+        compile3(fullExpr, { fileName: "<repl>" });
+        const src = buffer;
+        buffer = "";
+        run(src);
+        prompt();
+        return;
+      } catch {}
+      try {
+        compile3(fullStmt, { fileName: "<repl>" });
+        const src = buffer;
+        buffer = "";
+        run(src);
+        prompt();
+        return;
+      } catch (e) {
+        const msg = String(e?.message ?? "");
+        if (trimmed === "" || msg.includes("Expected '}'") || msg.includes("Expected ')'") || msg.includes("Expected ']'")) {
+          prompt();
+          return;
+        }
+        const src = buffer;
+        buffer = "";
+        run(src);
+        prompt();
+        return;
+      }
+    } else {
+      prompt();
     }
-    prompt();
-    rl.prompt();
   });
   rl.on("close", () => {
     stdout(`
@@ -186551,6 +187392,10 @@ function main(argv, io = {}) {
   }
   if (argv[0] === "app" || argv[0] === "exe") {
     return runExeCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "eval" || (argv[0] === "-e" || argv[0] === "--eval") && argv.length > 1) {
+    const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
+    return runEvalCommand(argv[0] === "eval" ? argv.slice(1) : argv.slice(1), stdout, stderr, cwd, hasCustomIo);
   }
   if (argv[0] === "repl") {
     return runReplCommand(stdout, stderr, cwd);

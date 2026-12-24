@@ -48,3 +48,7 @@ export function exec(command: String): String {
 export function exit(code: int): void {
   nodeProcess().exit(code)
 }
+
+export fn openUrl(url: String): void {
+  js("(() => { const p = process.platform; const cmd = p === 'darwin' ? 'open' : (p === 'win32' ? 'cmd' : 'xdg-open'); const args = p === 'win32' ? ['/c', 'start', '', String(url)] : [String(url)]; const child = process.getBuiltinModule('node:' + 'child_process'); const proc = child.spawn(cmd, args, { stdio: 'ignore', detached: true }); if (proc && typeof proc.unref === 'function') proc.unref(); })()")
+}

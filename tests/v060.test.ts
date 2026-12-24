@@ -279,7 +279,7 @@ describe("v0.6.0 Rust/OOP features", () => {
 });
 
 describe("v0.6.0 CLI and sourcemap", () => {
-  it("reports version 1.6.1 and emits sourcemap", () => {
+  it("reports version 1.7.0 and emits sourcemap", () => {
     const dir = makeTempDir();
     const input = join(dir, "hello.trag");
     const out = join(dir, "hello.js");
@@ -288,7 +288,7 @@ describe("v0.6.0 CLI and sourcemap", () => {
     const stderr: string[] = [];
     const code = main(["--version"], { stdout: (t) => stdout.push(t), stderr: (t) => stderr.push(t), cwd: dir });
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain("1.6.1");
+    expect(stdout.join("")).toContain("1.7.0");
 
     const code2 = main([input, "-o", out, "--sourcemap"], { stdout: (t) => stdout.push(t), stderr: (t) => stderr.push(t), cwd: dir });
     expect(code2).toBe(0);

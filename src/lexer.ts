@@ -261,6 +261,12 @@ export class Lexer {
       } else {
         const punctuator = this.matchPunctuator();
         if (!punctuator) {
+          if (ch === "`") {
+            this.fail(
+              start,
+              "Unexpected character '`'; use triple-quoted strings \"\"\"...\"\"\" for multi-line strings",
+            );
+          }
           this.fail(start, `Unexpected character '${ch}'`);
         }
         for (let i = 0; i < punctuator.length; i++) {

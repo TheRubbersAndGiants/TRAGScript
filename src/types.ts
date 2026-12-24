@@ -62,6 +62,11 @@ export interface InstanceType {
   base?: InstanceType;
 }
 
+export interface NullableType {
+  kind: "nullable";
+  inner: Type;
+}
+
 export type Type =
   | PrimitiveType
   | StringType
@@ -72,7 +77,8 @@ export type Type =
   | ArrayType
   | ObjectType
   | FunctionType
-  | InstanceType;
+  | InstanceType
+  | NullableType;
 
 function primitive(name: PrimitiveName): PrimitiveType {
   return { kind: "primitive", name };
@@ -132,6 +138,28 @@ export function instanceType(
   return base ? { kind: "instance", name, id, base } : { kind: "instance", name, id };
 }
 
+export function nullableType(inner: Type): Type {
+  if (
+    inner.kind === "nullable" ||
+    inner.kind === "dynamic" ||
+    inner.kind === "error" ||
+    inner.kind === "void"
+  ) {
+    return inner;
+  }
+  if (inner.kind === "null") return DYNAMIC;
+  return { kind: "nullable", inner };
+}
+
+export function isNullableType(type: Type): type is NullableType {
+  return type.kind === "nullable";
+}
+
+/** Strips a nullable wrapper when present. */
+export function nonNullableType(type: Type): Type {
+  return type.kind === "nullable" ? type.inner : type;
+}
+
 export function isReferenceType(type: Type): boolean {
   return (
     type.kind === "string" ||
@@ -179,6 +207,10 @@ export function typeToString(type: Type): string {
     }
     case "instance":
       return type.name;
+    case "nullable": {
+      const inner = typeToString(type.inner);
+      return type.inner.kind === "function" ? `(${inner})?` : `${inner}?`;
+    }
   }
 }
 
@@ -208,6 +240,8 @@ export function typesEqual(a: Type, b: Type): boolean {
     }
     case "instance":
       return b.kind === "instance" && a.id === b.id;
+    case "nullable":
+      return b.kind === "nullable" && typesEqual(a.inner, b.inner);
     default:
       return true;
   }
@@ -299,8 +333,17 @@ export function joinTypes(a: Type, b: Type): Type | null {
   if (typesEqual(a, b)) return a;
   if (a.kind === "dynamic" || b.kind === "dynamic") return DYNAMIC;
 
-  if (a.kind === "null") return isReferenceType(b) ? b : null;
-  if (b.kind === "null") return isReferenceType(a) ? a : null;
+  if (a.kind === "null") return b.kind === "nullable" || isReferenceType(b) ? b : null;
+  if (b.kind === "null") return a.kind === "nullable" || isReferenceType(a) ? a : null;
+
+  if (a.kind === "nullable" || b.kind === "nullable") {
+    const innerA = a.kind === "nullable" ? a.inner : a;
+    const innerB = b.kind === "nullable" ? b.inner : b;
+    const joinedInner = joinTypes(innerA, innerB);
+    if (!joinedInner) return null;
+    if (joinedInner.kind === "dynamic") return DYNAMIC;
+    return nullableType(joinedInner);
+  }
 
   if (a.kind === "primitive" && b.kind === "primitive") {
     return numericLUB(a, b);
@@ -367,6 +410,16 @@ export function isAssignable(
   if (typesEqual(source, target)) return true;
   if (target.kind === "dynamic") return true;
   if (source.kind === "dynamic") return true;
+
+  if (target.kind === "nullable") {
+    if (source.kind === "null") return true;
+    if (source.kind === "nullable") return isAssignable(source.inner, target.inner);
+    return isAssignable(source, target.inner);
+  }
+  if (source.kind === "nullable") {
+    // A nullable value cannot be assigned to a non-nullable target without a check.
+    return false;
+  }
 
   if (source.kind === "null") return isReferenceType(target);
 

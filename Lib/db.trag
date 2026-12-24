@@ -1,0 +1,40 @@
+// SQLite helpers for TRAGScript (Bun/Node runtime).
+// Import with: import { openDb, Database } from "trag/db"
+
+export class Database {
+  var _db: dynamic = null
+
+  constructor(db: dynamic) {
+    this._db = db
+  }
+
+  exec(sql: String): void {
+    const db = this._db
+    js("db.exec(String(sql))")
+  }
+
+  run(sql: String, params: dynamic = []): dynamic {
+    const db = this._db
+    return js("(() => { const p = Array.isArray(params) ? params : []; if (typeof db.prepare === 'function') { const stmt = db.prepare(String(sql)); if (stmt && typeof stmt.run === 'function') return stmt.run(...p); } if (typeof db.query === 'function') { const q = db.query(String(sql)); if (q && typeof q.run === 'function') return q.run(...p); } throw new Error('Database.run is not supported by this runtime'); })()")
+  }
+
+  query(sql: String, params: dynamic = []): dynamic {
+    const db = this._db
+    return js("(() => { const p = Array.isArray(params) ? params : []; if (typeof db.prepare === 'function') { const stmt = db.prepare(String(sql)); if (stmt && typeof stmt.all === 'function') return stmt.all(...p); } if (typeof db.query === 'function') { const q = db.query(String(sql)); if (q && typeof q.all === 'function') return q.all(...p); if (q && typeof q.values === 'function') return q.values(...p); } return []; })()")
+  }
+
+  get(sql: String, params: dynamic = []): dynamic {
+    const db = this._db
+    return js("(() => { const p = Array.isArray(params) ? params : []; if (typeof db.prepare === 'function') { const stmt = db.prepare(String(sql)); if (stmt && typeof stmt.get === 'function') return stmt.get(...p) ?? null; } if (typeof db.query === 'function') { const q = db.query(String(sql)); if (q && typeof q.get === 'function') return q.get(...p) ?? null; } const rows = (typeof db.prepare === 'function') ? db.prepare(String(sql)).all(...p) : (db.query(String(sql)).all(...p)); return (rows && rows.length) ? rows[0] : null; })()")
+  }
+
+  close(): void {
+    const db = this._db
+    js("db && typeof db.close === 'function' ? db.close() : undefined")
+  }
+}
+
+export fn openDb(path: String = ":memory:"): Database {
+  const db = js("(() => { if (typeof Bun !== 'undefined') { const mod = process.getBuiltinModule('bun:' + 'sqlite'); return new mod.Database(String(path)); } const mod = process.getBuiltinModule('node:' + 'sqlite'); const C = mod.DatabaseSync || mod.Database; return new C(String(path)); })()")
+  return new Database(db)
+}

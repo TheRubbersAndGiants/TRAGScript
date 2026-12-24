@@ -294,9 +294,9 @@ Each file runs in its own process with `trag/test` automatically executing regis
 The VS Code extension in [`editors/vscode/`](editors/vscode/) launches `tragc lsp` automatically for `.trag` and `.tragscript` files with zero external npm dependencies.
 
 
-## v1.6.0
+## v1.7.0
 
-v1.6.0 renames `tragc exe` to `tragc app` and adds the `.tgsproj` project format.
+v1.7.0 renames `tragc exe` to `tragc app` and adds the `.tgsproj` project format.
 
 - **`tragc app` (primary)**: `tragc app <entry.trag|project.tgsproj> [-o <outfile>]` compiles a standalone native executable via Bun. `tragc exe` remains as a silent backwards-compatible alias.
 - **`.tgsproj` projects**: A real ZIP archive (store + CRC32, no dependencies) containing:

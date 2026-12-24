@@ -53,11 +53,14 @@ import {
   isNumeric,
   isReferenceType,
   joinTypes,
+  nullableType,
+  nonNullableType,
   numericLUB,
   objectType,
   typesEqual,
   type FunctionType,
   type InstanceType,
+  type NullableType,
   type NumericLiteralValue,
   type ObjectType,
   type PrimitiveType,
@@ -953,6 +956,8 @@ export class TypeChecker {
   private readonly classInfoByDeclaration = new Map<ClassDeclaration, ClassInfo>();
   private readonly structInfoByDeclaration = new Map<StructDeclaration, ClassInfo>();
   private readonly handledTopLevelAmbients = new Set<Statement>();
+  private readonly enums = new Map<string, { name: string; variants: Array<{ name: string; fields: Parameter[] }> }>();
+  private readonly pendingUnreachable: Array<{ location: SourceLocation; message: string }> = [];
   private programBody: Statement[] = [];
 
   constructor(file = "<input>") {
@@ -970,6 +975,7 @@ export class TypeChecker {
     this.prepareTopLevelAmbients(ambientPrelude, this.globalScope);
     // Also register ambient classes/functions from prelude as classes? handled by prepareTopLevelAmbients.
     this.prepareImports(program.body, imports, this.globalScope);
+    this.prepareEnums(program.body, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
 
@@ -992,6 +998,10 @@ export class TypeChecker {
 
     this.finalizeAsyncAnalysis();
     this.collectStaticWarnings(program.body);
+
+    for (const unreachable of this.pendingUnreachable) {
+      this.addError(unreachable.location, unreachable.message);
+    }
 
     if (this.diagnostics.length > 0) {
       throw new CompileError(this.diagnostics);
@@ -1056,6 +1066,29 @@ export class TypeChecker {
       }
     }
     return exports;
+  }
+
+  private prepareEnums(body: Statement[], scope: Scope): void {
+    for (const statement of body) {
+      if (statement.kind !== "EnumDeclaration") continue;
+      const name = statement.name;
+      this.enums.set(name, {
+        name,
+        variants: statement.variants.map((variant) => ({
+          name: variant.name,
+          fields: variant.fields,
+        })),
+      });
+      if (!scope.hasCurrent(name)) {
+        scope.define({
+          kind: "variable",
+          name,
+          type: DYNAMIC,
+          mutable: false,
+          immutableReason: "const",
+        });
+      }
+    }
   }
 
   private prepareImports(
@@ -2117,6 +2150,9 @@ export class TypeChecker {
         return objectType(fields);
       }
 
+      case "NullableType":
+        return nullableType(this.resolveTypeNode(node.innerType, "value"));
+
       case "NamedType": {
         const typeNameAliases: Record<string, string> = {
           str: "String",
@@ -2150,6 +2186,9 @@ export class TypeChecker {
 
         const classInfo = this.classByBindingName.get(normalizedName);
         if (classInfo) return classInfo.instanceType;
+
+        const enumInfo = this.enums.get(normalizedName);
+        if (enumInfo) return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
 
         const browserType = browserTypeForName(normalizedName);
         if (browserType) return browserType;
@@ -2771,9 +2810,62 @@ export class TypeChecker {
   }
 
   private checkBlockContents(block: BlockStatement, scope: Scope): void {
+    let terminatedBy: string | undefined;
+    let unreachableRecorded = false;
     for (const statement of block.statements) {
+      if (terminatedBy && !unreachableRecorded && statement.kind !== "Return") {
+        this.pendingUnreachable.push({
+          location: statement.span.start,
+          message: `Unreachable code detected after '${terminatedBy}'`,
+        });
+        unreachableRecorded = true;
+      } else if (terminatedBy && statement.kind === "Return") {
+        unreachableRecorded = true;
+      }
       this.checkStatement(statement, scope);
+      if (!terminatedBy) {
+        if (statement.kind === "Return") terminatedBy = "return";
+        else if (statement.kind === "Throw") terminatedBy = "throw";
+        else if (statement.kind === "Break") terminatedBy = "break";
+        else if (statement.kind === "Continue") terminatedBy = "continue";
+      }
     }
+  }
+
+  private nullComparisonNarrowing(
+    test: Expression,
+  ): { name: string; nonNullWhenTrue: boolean } | undefined {
+    if (test.kind !== "BinaryExpression") return undefined;
+    const operator = test.operator;
+    if (
+      operator !== "==" &&
+      operator !== "!=" &&
+      operator !== "===" &&
+      operator !== "!=="
+    ) {
+      return undefined;
+    }
+    let name: string | undefined;
+    if (test.left.kind === "Identifier" && test.right.kind === "NullLiteral") {
+      name = test.left.name;
+    } else if (test.right.kind === "Identifier" && test.left.kind === "NullLiteral") {
+      name = test.right.name;
+    }
+    if (!name) return undefined;
+    return { name, nonNullWhenTrue: operator === "!=" || operator === "!==" };
+  }
+
+  private scopeWithNonNull(scope: Scope, name: string): Scope {
+    const symbol = scope.lookup(name);
+    if (!symbol || symbol.kind !== "variable" || symbol.type.kind !== "nullable") {
+      return scope;
+    }
+    const narrowed = new Scope(scope);
+    narrowed.define({
+      ...symbol,
+      type: nonNullableType(symbol.type),
+    });
+    return narrowed;
   }
 
   private checkCondition(expr: Expression, scope: Scope): void {
@@ -2792,8 +2884,15 @@ export class TypeChecker {
 
   private checkIfStatement(statement: Extract<Statement, { kind: "If" }>, scope: Scope): void {
     this.checkCondition(statement.test, scope);
-    this.checkStatement(statement.consequent, scope);
-    if (statement.alternate) this.checkStatement(statement.alternate, scope);
+    const narrow = this.nullComparisonNarrowing(statement.test);
+    const consequentScope =
+      narrow && narrow.nonNullWhenTrue ? this.scopeWithNonNull(scope, narrow.name) : scope;
+    this.checkStatement(statement.consequent, consequentScope);
+    if (statement.alternate) {
+      const alternateScope =
+        narrow && !narrow.nonNullWhenTrue ? this.scopeWithNonNull(scope, narrow.name) : scope;
+      this.checkStatement(statement.alternate, alternateScope);
+    }
   }
 
   private checkWhileStatement(statement: Extract<Statement, { kind: "While" }>, scope: Scope): void {
@@ -2813,10 +2912,15 @@ export class TypeChecker {
         variableType.kind !== "error" &&
         !isIntegerPrimitiveName(variableType, ["int", "uint"])
       ) {
-        this.addError(
-          statement.variableTypeAnnotation.span.start,
-          `for..in variable must have type 'int' or 'uint', but got '${typeToString(variableType)}'`,
-        );
+        let message = `for..in variable must have type 'int' or 'uint', but got '${typeToString(variableType)}'`;
+        if (
+          iterableType.kind === "array" &&
+          isAssignable(iterableType.element, variableType)
+        ) {
+          message +=
+            ". for..in iterates indices; use 'for (x of array)' to iterate elements";
+        }
+        this.addError(statement.variableTypeAnnotation.span.start, message);
         variableType = INT;
       }
     }
@@ -2872,10 +2976,12 @@ export class TypeChecker {
         elementType.kind !== "error" &&
         !isAssignable(elementType, variableType)
       ) {
-        this.addError(
-          statement.variableTypeAnnotation.span.start,
-          `for..of variable type '${typeToString(variableType)}' is not compatible with element type '${typeToString(elementType)}'`,
-        );
+        let message = `for..of variable type '${typeToString(variableType)}' is not compatible with element type '${typeToString(elementType)}'`;
+        if (isIntegerPrimitiveName(variableType, ["int", "uint"])) {
+          message +=
+            ". for..of iterates elements; use 'for (i in array)' to iterate indices";
+        }
+        this.addError(statement.variableTypeAnnotation.span.start, message);
       }
     }
 
@@ -3585,6 +3691,64 @@ export class TypeChecker {
     return args.map((arg) => this.checkValueExpression(arg, scope));
   }
 
+  private matchEnumName(value: Expression, valueType?: Type): string | undefined {
+    const type = valueType ?? this.info.expressionTypes.get(value);
+    if (type && type.kind === "instance" && type.id.startsWith("enum:")) {
+      return type.id.slice("enum:".length);
+    }
+    const fromExpr = (expr: Expression | undefined): string | undefined => {
+      if (!expr) return undefined;
+      if (expr.kind === "MemberExpression" && expr.object.kind === "Identifier") {
+        if (this.enums.has(expr.object.name)) return expr.object.name;
+      }
+      if (expr.kind === "CallExpression") {
+        return fromExpr(expr.callee as Expression);
+      }
+      if (expr.kind === "Identifier") {
+        // A bare identifier that is itself an enum name is not a value.
+      }
+      return undefined;
+    };
+    return fromExpr(value);
+  }
+
+  private matchPatternVariantName(
+    pattern: Expression,
+    enumInfo: { name: string; variants: Array<{ name: string; fields: Parameter[] }> } | undefined,
+  ): string | undefined {
+    if (!enumInfo) return undefined;
+    if (pattern.kind === "Identifier") {
+      if (enumInfo.variants.some((v) => v.name === pattern.name)) return pattern.name;
+      return undefined;
+    }
+    if (pattern.kind === "MemberExpression") {
+      if (
+        pattern.object.kind === "Identifier" &&
+        pattern.object.name === enumInfo.name &&
+        enumInfo.variants.some((v) => v.name === pattern.property)
+      ) {
+        return pattern.property;
+      }
+      return undefined;
+    }
+    if (pattern.kind === "CallExpression") {
+      const callee = pattern.callee as Expression;
+      if (callee.kind === "Identifier") {
+        if (enumInfo.variants.some((v) => v.name === callee.name)) return callee.name;
+      }
+      if (callee.kind === "MemberExpression") {
+        if (
+          callee.object.kind === "Identifier" &&
+          callee.object.name === enumInfo.name &&
+          enumInfo.variants.some((v) => v.name === callee.property)
+        ) {
+          return callee.property;
+        }
+      }
+    }
+    return undefined;
+  }
+
   private checkCallArguments(
     signature: CallableSignature,
     args: Expression[],
@@ -3592,6 +3756,7 @@ export class TypeChecker {
     display: string,
     argumentTarget: string,
     span: SourceSpan,
+    extraHint?: string,
   ): Type {
     const restIndex = signature.rest ? signature.params.length - 1 : -1;
     const argTypes: Type[] = [];
@@ -3619,15 +3784,16 @@ export class TypeChecker {
                 return `${label}${typeToString(paramType)}${optional}`;
               })
               .join(", ")})`;
+      const hintSuffix = extraHint ? `. ${extraHint}` : "";
       if (minArgs === maxArgs) {
         this.addError(
           span.start,
-          `${display} expects ${maxArgs} argument(s), but got ${args.length}${detail}`,
+          `${display} expects ${maxArgs} argument(s), but got ${args.length}${detail}${hintSuffix}`,
         );
       } else {
         this.addError(
           span.start,
-          `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}${detail}`,
+          `${display} expects ${minArgs} to ${maxArgs} argument(s), but got ${args.length}${detail}${hintSuffix}`,
         );
       }
     }
@@ -3642,9 +3808,10 @@ export class TypeChecker {
       if (argType.kind === "error" || paramType.kind === "error") continue;
       const argExpr = args[i]!;
       if (!isAssignable(argType, paramType, numericLiteralOf(argExpr))) {
+        const hintSuffix = extraHint ? `. ${extraHint}` : "";
         this.addError(
           argExpr.span.start,
-          `Argument ${i + 1} to ${argumentTarget} must be of type '${typeToString(paramType)}', but got '${typeToString(argType)}'`,
+          `Argument ${i + 1} to ${argumentTarget} must be of type '${typeToString(paramType)}', but got '${typeToString(argType)}'${hintSuffix}`,
         );
       }
     }
@@ -3699,6 +3866,11 @@ export class TypeChecker {
         name: info.name,
       });
     }
+    const initMethod = info.methods.get("init");
+    const hasInitHint = !!initMethod && !info.constructorInfo;
+    const extraHint = hasInitHint
+      ? `Class '${info.name}' defines an init(...) method, not a constructor; construct with matching constructor arguments or call init explicitly`
+      : undefined;
     this.checkCallArguments(
       this.constructorSignature(info),
       args,
@@ -3706,6 +3878,7 @@ export class TypeChecker {
       `Constructor of class '${info.name}'`,
       `constructor of '${info.name}'`,
       span,
+      extraHint,
     );
     return info.instanceType;
   }
@@ -3896,12 +4069,61 @@ export class TypeChecker {
       if (objectSymbol?.kind === "class") {
         return this.checkStaticClassMemberCall(objectSymbol.info, callee, expr, scope);
       }
+      const enumInfo = this.enums.get(callee.object.name);
+      if (enumInfo) {
+        const variant = enumInfo.variants.find((v) => v.name === callee.property);
+        if (!variant) {
+          this.checkUntypedArguments(expr.args, scope);
+          this.addError(
+            callee.propertySpan.start,
+            `Enum '${enumInfo.name}' has no variant '${callee.property}'${suggestionSuffix(callee.property, enumInfo.variants.map((v) => v.name))}`,
+          );
+          return ERROR_TYPE;
+        }
+        if (variant.fields.length === 0) {
+          this.checkUntypedArguments(expr.args, scope);
+          this.addError(
+            callee.propertySpan.start,
+            `Enum variant '${enumInfo.name}.${callee.property}' is not callable; use '${enumInfo.name}.${callee.property}' without arguments`,
+          );
+          return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+        }
+        const params = variant.fields.map((field) =>
+          field.typeAnnotation ? this.resolveTypeNode(field.typeAnnotation, "value") : DYNAMIC,
+        );
+        const paramNames = variant.fields.map((field) => field.name);
+        const minArgs = variant.fields.filter((field) => !field.defaultValue && !field.rest).length;
+        this.checkCallArguments(
+          { params, minArgs, returnType: instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`), paramNames },
+          expr.args,
+          scope,
+          `Enum variant '${enumInfo.name}.${callee.property}'`,
+          `'${enumInfo.name}.${callee.property}'`,
+          expr.span,
+        );
+        return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+      }
     }
 
-    const receiverType = this.checkValueExpression(callee.object, scope);
-    if (receiverType.kind === "error") {
+    const receiverTypeRaw = this.checkValueExpression(callee.object, scope);
+    if (receiverTypeRaw.kind === "error") {
       this.checkUntypedArguments(expr.args, scope);
       return ERROR_TYPE;
+    }
+    let receiverType: Type = receiverTypeRaw;
+    if (receiverTypeRaw.kind === "nullable") {
+      if (!callee.optional) {
+        this.addError(
+          callee.propertySpan.start,
+          `Cannot access '${callee.property}' on nullable type '${typeToString(receiverTypeRaw)}'; check for null first or use '?.'`,
+        );
+        // Continue against inner to avoid cascading "no method" noise.
+        receiverType = receiverTypeRaw.inner;
+      } else {
+        // Optional member call on nullable receiver: allow and type best-effort.
+        this.checkUntypedArguments(expr.args, scope);
+        return DYNAMIC;
+      }
     }
 
     if (receiverType.kind === "string") {
@@ -4978,28 +5200,95 @@ export class TypeChecker {
       }
 
       case "MatchExpression": {
-        this.checkValueExpression((expr as any).value, scope);
+        const matchValueType = this.checkValueExpression((expr as any).value, scope);
+        const enumName = this.matchEnumName((expr as any).value, matchValueType);
+        const enumInfo = enumName ? this.enums.get(enumName) : undefined;
+        const covered = new Set<string>();
+        let hasWildcard = false;
         let out: Type = DYNAMIC;
         for (const c of ((expr as any).cases ?? [])) {
+          const guarded = !!c.guard;
+          let caseScope = scope;
           // pattern/guard best-effort
           if (c.pattern) {
             const isWildcard =
               c.pattern.kind === "Identifier" &&
               (c.pattern.name === "_" || c.pattern.name === "else");
-            if (!isWildcard) {
+            if (isWildcard) {
+              if (!guarded) hasWildcard = true;
+            } else {
+              const variantName = this.matchPatternVariantName(c.pattern, enumInfo);
+              if (variantName && !guarded) covered.add(variantName);
               if (c.pattern.kind === "CallExpression") {
-                for (const a of c.pattern.args ?? []) {
-                  if (a.kind === "Identifier" && a.name === "_") continue;
-                  this.checkExpression(a, scope);
+                // For variant destructures like Moving(x, y), don't treat binders as value refs.
+                const calleeIsVariant =
+                  (c.pattern.callee?.kind === "Identifier" &&
+                    !!enumInfo &&
+                    enumInfo.variants.some((v) => v.name === c.pattern.callee.name)) ||
+                  (c.pattern.callee?.kind === "MemberExpression" &&
+                    !!enumInfo &&
+                    c.pattern.callee.object?.kind === "Identifier" &&
+                    c.pattern.callee.object.name === enumInfo.name);
+                if (!calleeIsVariant) {
+                  this.checkExpression(c.pattern, scope);
+                } else {
+                  const cs = new Scope(scope);
+                  for (const a of c.pattern.args ?? []) {
+                    if (a.kind === "Identifier") {
+                      if (a.name !== "_") {
+                        cs.define({
+                          kind: "variable",
+                          name: a.name,
+                          type: DYNAMIC,
+                          mutable: false,
+                          immutableReason: "const",
+                        });
+                      }
+                    } else {
+                      this.checkExpression(a, scope);
+                    }
+                  }
+                  caseScope = cs;
                 }
               } else {
-                this.checkExpression(c.pattern, scope);
+                // Qualified variant like State.Idle is a member expression on the enum; skip normal checking.
+                const isQualifiedVariant =
+                  c.pattern.kind === "MemberExpression" &&
+                  c.pattern.object?.kind === "Identifier" &&
+                  !!enumInfo &&
+                  c.pattern.object.name === enumInfo.name;
+                const isBareVariant =
+                  c.pattern.kind === "Identifier" &&
+                  !!enumInfo &&
+                  enumInfo.variants.some((v) => v.name === c.pattern.name);
+                if (!isQualifiedVariant && !isBareVariant) {
+                  this.checkExpression(c.pattern, scope);
+                }
               }
             }
           }
-          if (c.guard) this.checkValueExpression(c.guard, scope);
-          const t = c.body?.kind === "Block" ? (this.checkBlockContents(c.body, scope), DYNAMIC) : this.checkValueExpression(c.body, scope);
-          out = out.kind === "dynamic" ? t : (t.kind === "dynamic" ? out : (joinTypes(out, t) ?? DYNAMIC));
+          if (c.guard) this.checkValueExpression(c.guard, caseScope);
+          const t =
+            c.body?.kind === "Block"
+              ? (this.checkBlockContents(c.body, caseScope), DYNAMIC)
+              : this.checkValueExpression(c.body, caseScope);
+          out =
+            out.kind === "dynamic"
+              ? t
+              : t.kind === "dynamic"
+                ? out
+                : joinTypes(out, t) ?? DYNAMIC;
+        }
+        if (enumInfo && !hasWildcard) {
+          const missing = enumInfo.variants
+            .map((v) => v.name)
+            .filter((name) => !covered.has(name));
+          if (missing.length > 0) {
+            this.addError(
+              (expr as any).span.start,
+              `Non-exhaustive switch on enum '${enumInfo.name}'; missing case(s): ${missing.join(", ")}`,
+            );
+          }
         }
         return this.recordExpression(expr, out);
       }
@@ -5168,6 +5457,24 @@ export class TypeChecker {
       return ERROR_TYPE;
     }
 
+    if (expr.object.kind === "Identifier" && !scope.lookup(expr.object.name)) {
+      // Unreachable in practice; enum value symbols are pre-registered.
+    }
+    if (expr.object.kind === "Identifier") {
+      const enumInfo = this.enums.get(expr.object.name);
+      if (enumInfo) {
+        const variant = enumInfo.variants.find((v) => v.name === expr.property);
+        if (!variant) {
+          this.addError(
+            expr.propertySpan.start,
+            `Enum '${enumInfo.name}' has no variant '${expr.property}'${suggestionSuffix(expr.property, enumInfo.variants.map((v) => v.name))}`,
+          );
+          return ERROR_TYPE;
+        }
+        return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+      }
+    }
+
     if (expr.object.kind === "Identifier") {
       const objectSymbol = scope.lookup(expr.object.name);
       if (objectSymbol?.kind === "namespace") {
@@ -5209,6 +5516,22 @@ export class TypeChecker {
 
     const objectTypeValue = this.checkValueExpression(expr.object, scope);
     if (objectTypeValue.kind === "error") return ERROR_TYPE;
+    if (objectTypeValue.kind === "nullable") {
+      if (!expr.optional) {
+        this.addError(
+          expr.propertySpan.start,
+          `Cannot access '${expr.property}' on nullable type '${typeToString(objectTypeValue)}'; check for null first or use '?.'`,
+        );
+        return ERROR_TYPE;
+      }
+      const innerType = this.nullablePropertyType(
+        objectTypeValue.inner,
+        expr.property,
+        expr.propertySpan,
+      );
+      if (innerType.kind === "error" || innerType.kind === "void") return innerType;
+      return nullableType(innerType);
+    }
     if (objectTypeValue.kind === "dynamic") {
       const ambiguousArrayNames = new Set(["sum","min","max","average","sample","tally","flatten"]);
       if (ARRAY_ZERO_ARG_NAMES.has(expr.property) && !(expr.object.kind === "Identifier" && expr.object.name === "Math") && !ambiguousArrayNames.has(expr.property)) {
@@ -5250,6 +5573,10 @@ export class TypeChecker {
     }
 
     if (objectTypeValue.kind === "instance") {
+      if (objectTypeValue.id.startsWith("enum:")) {
+        if (expr.property === "tag") return STRING;
+        return DYNAMIC;
+      }
       const info = this.classes.get(objectTypeValue.id);
       if (!info) return ERROR_TYPE;
       const field = this.findField(info, expr.property);
@@ -5382,6 +5709,93 @@ export class TypeChecker {
     return ERROR_TYPE;
   }
 
+  private nullablePropertyType(
+    inner: Type,
+    property: string,
+    propertySpan: SourceSpan,
+  ): Type {
+    if (inner.kind === "error") return ERROR_TYPE;
+    if (inner.kind === "dynamic") return DYNAMIC;
+    if (inner.kind === "string") {
+      if (STRING_ZERO_ARG_NAMES.has(property)) {
+        if (property === "empty?" || property === "isEmpty") return BOOL;
+        if (property === "size" || property === "count" || property === "len") return INT;
+        return STRING;
+      }
+      if (property === "length") return INT;
+      if (property === "lines" || property === "words" || property === "chars") return arrayType(STRING);
+      if (property === "toInt") return INT;
+      if (property === "toFloat") return DOUBLE;
+      this.addError(
+        propertySpan.start,
+        `Type 'String' has no property '${property}'${suggestionSuffix(property, STRING_METHOD_NAMES)}`,
+      );
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "array") {
+      if (property === "length" || property === "len" || property === "size" || property === "count") return INT;
+      if (property === "first" || property === "last") return inner.element;
+      if (property === "join") return STRING;
+      if (["lines", "words", "chars"].includes(property)) return arrayType(STRING);
+      if (["sum", "min", "max", "average"].includes(property)) return DOUBLE;
+      if (property === "empty?" || property === "isEmpty") return BOOL;
+      if (ARRAY_ZERO_ARG_NAMES.has(property)) {
+        if (isSortName(property)) this.validateSortReceiver(inner, property, propertySpan);
+        if (property === "empty?" || property === "isEmpty") return BOOL;
+        if (property === "size" || property === "count" || property === "len") return INT;
+        if (property === "first" || property === "last") return inner.element;
+        return inner;
+      }
+      if (["sum","min","max","average","flatten","sample","tally"].includes(property)) return DYNAMIC;
+      this.addError(
+        propertySpan.start,
+        `Property '${property}' does not exist on type '${typeToString(inner)}'`,
+      );
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "object") {
+      const fieldType = inner.fields.get(property);
+      if (fieldType) return fieldType;
+      this.addError(
+        propertySpan.start,
+        `Property '${property}' does not exist on type '${typeToString(inner)}'${suggestionSuffix(property, inner.fields.keys())}`,
+      );
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "instance") {
+      if (inner.id.startsWith("enum:")) {
+        if (property === "tag") return STRING;
+        return DYNAMIC;
+      }
+      const info = this.classes.get(inner.id);
+      if (!info) return ERROR_TYPE;
+      const field = this.findField(info, property);
+      if (field) return field.type;
+      const method = this.findMethod(info, property);
+      if (method) {
+        return functionType(
+          method.signature.params,
+          method.signature.returnType,
+          method.signature.minArgs,
+          method.signature.rest,
+        );
+      }
+      this.addError(
+        propertySpan.start,
+        `Class '${inner.name}' has no member '${property}'${suggestionSuffix(property, this.instanceMemberNames(info))}`,
+      );
+      return ERROR_TYPE;
+    }
+    if (inner.kind === "nullable") {
+      return this.nullablePropertyType(inner.inner, property, propertySpan);
+    }
+    this.addError(
+      propertySpan.start,
+      `Type '${typeToString(inner)}' has no property '${property}'`,
+    );
+    return ERROR_TYPE;
+  }
+
   private validateArrayIndex(indexType: Type, span: SourceSpan): void {
     if (
       indexType.kind === "error" ||
@@ -5398,10 +5812,27 @@ export class TypeChecker {
   }
 
   private checkIndexExpression(expr: IndexExpression, scope: Scope): Type {
-    const objectTypeValue = this.checkValueExpression(expr.object, scope);
+    let objectTypeValue = this.checkValueExpression(expr.object, scope);
     const indexType = this.checkValueExpression(expr.index, scope);
 
     if (objectTypeValue.kind === "error") return ERROR_TYPE;
+    if (objectTypeValue.kind === "nullable") {
+      if (!expr.optional) {
+        this.addError(
+          expr.span.start,
+          `Cannot index nullable type '${typeToString(objectTypeValue)}'; check for null first or use '?.'`,
+        );
+        return ERROR_TYPE;
+      }
+      objectTypeValue = objectTypeValue.inner;
+      // Optional nullable indexing: best-effort dynamic result.
+      if (objectTypeValue.kind === "array") {
+        this.validateArrayIndex(indexType, expr.index.span);
+        return nullableType(objectTypeValue.element);
+      }
+      if (objectTypeValue.kind === "dynamic") return DYNAMIC;
+      return DYNAMIC;
+    }
     if (objectTypeValue.kind === "dynamic") return DYNAMIC;
 
     if (objectTypeValue.kind === "array") {
@@ -6106,8 +6537,18 @@ export class TypeChecker {
 
   private areComparableReferences(left: Type, right: Type, strict: boolean): boolean {
     if (left.kind === "null" && right.kind === "null") return true;
-    if (left.kind === "null") return isReferenceType(right);
-    if (right.kind === "null") return isReferenceType(left);
+    if (left.kind === "null") {
+      return right.kind === "nullable" || isReferenceType(right);
+    }
+    if (right.kind === "null") {
+      return left.kind === "nullable" || isReferenceType(left);
+    }
+    if (left.kind === "nullable" || right.kind === "nullable") {
+      const innerLeft = nonNullableType(left);
+      const innerRight = nonNullableType(right);
+      if (innerLeft.kind === "dynamic" || innerRight.kind === "dynamic") return true;
+      return this.areComparableReferences(innerLeft, innerRight, strict);
+    }
 
     if (left.kind === "string" && right.kind === "string") return true;
     if (left.kind === "string" || right.kind === "string") return false;

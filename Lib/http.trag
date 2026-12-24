@@ -36,3 +36,26 @@ export function serve(port: int, handler: dynamic): dynamic {
   server.listen(port)
   return server
 }
+
+export fn sendText(res: dynamic, text: String, status: int = 200, contentType: String = "text/plain; charset=utf-8"): void {
+  js("res.statusCode = status")
+  js("res.setHeader('Content-Type', contentType)")
+  js("res.end(String(text))")
+}
+
+export fn sendJson(res: dynamic, data: dynamic, status: int = 200): void {
+  js("res.statusCode = status")
+  js("res.setHeader('Content-Type', 'application/json; charset=utf-8')")
+  js("res.end(JSON.stringify(data))")
+}
+
+export fn sendHtml(res: dynamic, html: String, status: int = 200): void {
+  js("res.statusCode = status")
+  js("res.setHeader('Content-Type', 'text/html; charset=utf-8')")
+  js("res.end(String(html))")
+}
+
+export async function readBody(req: dynamic): String {
+  const body = await js("new Promise((resolve, reject) => { let data = ''; req.on('data', (chunk) => { data += String(chunk); }); req.on('end', () => resolve(data)); req.on('error', reject); })")
+  return js("String(body)")
+}

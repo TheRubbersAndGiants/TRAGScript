@@ -42,7 +42,7 @@ afterAll(() => {
   for (const dir of TEMP_DIRS) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("v1.6.1 tragc app / exe alias", () => {
+describe("v1.7.0 tragc app / exe alias", () => {
   it("shows app in help and keeps exe alias accepted", () => {
     const help = runCli(["--help"]);
     expect(help.exitCode).toBe(0);
@@ -86,7 +86,7 @@ describe("v1.6.1 tragc app / exe alias", () => {
   });
 });
 
-describe("v1.6.1 .tgsproj format and run", () => {
+describe("v1.7.0 .tgsproj format and run", () => {
   it("packs and unpacks a .tgsproj zip project", () => {
     const project: StudioProject = {
       name: "Demo",
@@ -94,7 +94,7 @@ describe("v1.6.1 .tgsproj format and run", () => {
       width: 960,
       height: 600,
       toolbarPosition: "top",
-      version: "1.6.1",
+      version: "1.7.0",
       nodes: [
         { id: "n1", name: "Player", kind: "Box", x: 10, y: 20, z: 0, w: 100, h: 50, d: 0, rotY: 0, color: "#ff0000", text: "P", script: "scripts/player.trag", extendsScript: "scripts/base.trag" },
       ],
@@ -115,7 +115,7 @@ describe("v1.6.1 .tgsproj format and run", () => {
     const round = unpackProject(bytes);
     expect(round.name).toBe("Demo");
     expect(round.mode).toBe("2d");
-    expect(round.version).toBe("1.6.1");
+    expect(round.version).toBe("1.7.0");
     expect(round.nodes.length).toBe(1);
     expect(round.nodes[0]!.name).toBe("Player");
     expect(round.nodes[0]!.extendsScript).toBe("scripts/base.trag");
@@ -152,7 +152,7 @@ describe("v1.6.1 .tgsproj format and run", () => {
   });
 });
 
-describe("v1.6.1 .trag_modules package resolution", () => {
+describe("v1.7.0 .trag_modules package resolution", () => {
   it("runs a script importing a local package installed via lav add", () => {
     const dir = tempDir();
     const pkgDir = join(dir, "my-easing");

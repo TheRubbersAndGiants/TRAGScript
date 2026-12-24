@@ -257,7 +257,7 @@ export function createEmptyProject(name: string, mode: StudioMode): StudioProjec
     width: 960,
     height: 600,
     toolbarPosition: "top",
-    version: "1.6.1",
+    version: "1.7.0",
     nodes: [],
     scripts: {
       "scripts/main.trag": defaultMainScript(),
@@ -277,7 +277,7 @@ export function normalizeProject(input: Partial<StudioProject> & { name?: string
     width: Number(input.width ?? base.width),
     height: Number(input.height ?? base.height),
     toolbarPosition: input.toolbarPosition === "left" ? "left" : "top",
-    version: "1.6.1",
+    version: "1.7.0",
     nodes,
     scripts,
   };
@@ -291,7 +291,7 @@ export function projectToZipEntries(project: StudioProject): ZipEntries {
     width: normalized.width,
     height: normalized.height,
     toolbarPosition: normalized.toolbarPosition,
-    version: "1.6.1",
+    version: "1.7.0",
   };
   const world: WorldFile = { nodes: normalized.nodes };
   const entries: ZipEntries = {

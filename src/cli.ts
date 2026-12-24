@@ -12,7 +12,7 @@ import {
   watch as fsWatch,
   writeFileSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -38,18 +38,19 @@ import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.6.1";
+const VERSION = "1.7.0";
 
 const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
        tragc build [dir]
        tragc serve [dir] [--port <number>]
-       tragc run <file.trag|file.tragscript|project.tgsproj>
-       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
-       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
+       tragc run <file.trag|file.tragscript|project.tgsproj> [--watch]
+       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
+       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
        tragc repl
+       tragc -e <code> | tragc eval <code>
        tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
        tragc switch <file|dir> [--out <dir>] [--overwrite]
-       tragc test [path]
+       tragc test [path] [--watch]
        tragc lsp
 
 Options:
@@ -75,17 +76,28 @@ Serve options:
 Run options:
   <file>               Compile and run a .trag/.tragscript file, or a .tgsproj
                        (runs scripts/main.trag from the unpacked project)
+  -w, --watch          Re-run on .trag file changes
 
 App options:
   <file>               Compile into a standalone native executable via Bun
   -o, --output <file>  Output executable path (default: input without extension)
+      --embed <file>   Embed an asset file into the executable (repeatable)
                        Accepts .trag/.tragscript or .tgsproj (bundles scripts/main.trag)
                        'tragc exe' is a backwards-compatible alias for 'tragc app'.
 
+Eval options:
+  -e <code>            Evaluate TRAGScript source code
+  eval <code>          Evaluate TRAGScript source code (alias)
+
 REPL options:
+  .exit                Exit the REPL
+  .clear               Clear REPL state
   :type <expr>         Show inferred type
   :js <code...>        Show compiled JS
-  :quit                Exit the REPL
+
+Test options:
+  [path]               Test file or directory (default: .)
+  -w, --watch          Re-run tests on .trag file changes
 
 Fmt options:
   <file|dir>           Format a .trag file or every .trag file in a directory
@@ -576,6 +588,36 @@ function materializeModuleGraph(
   };
 }
 
+function collectWatchFiles(root: string): string[] {
+  if (!existsSync(root)) return [];
+  const st = statSync(root);
+  if (st.isFile()) return [root];
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (CLI_IGNORED_DIRS.has(entry.name)) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && (full.endsWith(".trag") || full.endsWith(".tragscript"))) out.push(full);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+function watchFingerprint(files: string[]): string {
+  let fp = "";
+  for (const file of files) {
+    try {
+      const st = statSync(file);
+      fp += file + ":" + String(st.mtimeMs) + ":" + String(st.size) + "|";
+    } catch {
+      fp += file + ":missing|";
+    }
+  }
+  return fp;
+}
+
 function runScriptCommand(
   argv: string[],
   stdout: (text: string) => void,
@@ -584,12 +626,17 @@ function runScriptCommand(
   hasCustomIo = false,
 ): number {
   let input: string | undefined;
+  let watch = false;
   for (const arg of argv) {
     switch (arg) {
       case "-h":
       case "--help":
         stdout(USAGE);
         return 0;
+      case "-w":
+      case "--watch":
+        watch = true;
+        break;
       default:
         if (arg.startsWith("-")) {
           stderr(`tragc: unknown option '${arg}'\n${USAGE}`);
@@ -607,6 +654,30 @@ function runScriptCommand(
   if (!input) {
     stderr(`tragc: missing input file\n${USAGE}`);
     return 1;
+  }
+
+  if (watch) {
+    const self = process.argv[1] ?? fileURLToPath(import.meta.url);
+    const childArgs = [self, "run", input];
+    const watchRoot = dirname(resolve(cwd, input));
+    const runOnce = () => {
+      const r = spawnSync(process.execPath, childArgs, { cwd, stdio: "inherit" });
+      if (r.error) stderr(`tragc: watch run failed: ${r.error.message}\n`);
+      return r.status ?? 1;
+    };
+    runOnce();
+    stderr("Watching for .trag changes (Ctrl+C to stop)...\n");
+    let fp = watchFingerprint(collectWatchFiles(watchRoot));
+    for (;;) {
+      if (typeof (globalThis as any).Bun?.sleepSync === "function") (globalThis as any).Bun.sleepSync(300);
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      const next = watchFingerprint(collectWatchFiles(watchRoot));
+      if (next !== fp) {
+        fp = next;
+        stderr("Change detected, restarting...\n");
+        runOnce();
+      }
+    }
   }
 
   let projectTempDir = "";
@@ -772,6 +843,7 @@ function runExeCommand(
 ): number {
   let input: string | undefined;
   let output: string | undefined;
+  const embeds: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     switch (arg) {
@@ -789,9 +861,22 @@ function runExeCommand(
         output = next;
         break;
       }
+      case "--embed": {
+        const next = argv[++i];
+        if (!next) {
+          stderr(`tragc: option '--embed' requires a file path\n`);
+          return 1;
+        }
+        embeds.push(next);
+        break;
+      }
       default:
         if (arg.startsWith("--output=")) {
           output = arg.slice("--output=".length);
+          break;
+        }
+        if (arg.startsWith("--embed=")) {
+          embeds.push(arg.slice("--embed=".length));
           break;
         }
         if (arg.startsWith("-")) {
@@ -902,9 +987,18 @@ function runExeCommand(
     }
 
     mkdirSync(pathDirname(outputPath), { recursive: true });
+    const bunArgs = ["build", entryVirtual, "--compile", "--outfile", outputPath];
+    for (const embed of embeds) {
+      const embedPath = resolve(cwd, embed);
+      if (!existsSync(embedPath)) {
+        stderr(`tragc: embedded file not found '${embed}'\n`);
+        return 1;
+      }
+      bunArgs.push(`--asset=${embedPath}`);
+    }
     const build = spawnSync(
       "bun",
-      ["build", entryVirtual, "--compile", "--outfile", outputPath],
+      bunArgs,
       { cwd: tempDir, encoding: "utf8" },
     );
     if (build.error || build.status !== 0) {
@@ -1023,10 +1117,15 @@ function runTestCommand(
   cwd: string,
 ): number {
   let target: string | undefined;
+  let watch = false;
   for (const arg of argv) {
     if (arg === "-h" || arg === "--help") {
       stdout(USAGE);
       return 0;
+    }
+    if (arg === "-w" || arg === "--watch") {
+      watch = true;
+      continue;
     }
     if (arg.startsWith("-")) {
       stderr(`tragc test: unknown option '${arg}'\n`);
@@ -1040,6 +1139,28 @@ function runTestCommand(
   }
 
   const root = resolve(cwd, target ?? ".");
+  if (watch) {
+    const self = process.argv[1] ?? fileURLToPath(import.meta.url);
+    const childArgs = [self, "test", ...(target ? [target] : [])];
+    const runOnce = () => {
+      const r = spawnSync(process.execPath, childArgs, { cwd, stdio: "inherit" });
+      if (r.error) stderr(`tragc test: watch run failed: ${r.error.message}\n`);
+      return r.status ?? 1;
+    };
+    runOnce();
+    stderr("Watching for .trag changes (Ctrl+C to stop)...\n");
+    let fp = watchFingerprint(collectWatchFiles(root));
+    for (;;) {
+      if (typeof (globalThis as any).Bun?.sleepSync === "function") (globalThis as any).Bun.sleepSync(300);
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      const next = watchFingerprint(collectWatchFiles(root));
+      if (next !== fp) {
+        fp = next;
+        stderr("Change detected, rerunning tests...\n");
+        runOnce();
+      }
+    }
+  }
   if (!existsSync(root)) {
     stderr(`tragc test: cannot read '${target ?? root}': no such file or directory\n`);
     return 1;
@@ -1143,47 +1264,163 @@ function runTestCommand(
   return failedFiles > 0 ? 1 : 0;
 }
 
+function runEvalCommand(
+  argv: string[],
+  stdout: (t: string) => void,
+  stderr: (t: string) => void,
+  cwd: string,
+  hasCustomIo = false,
+): number {
+  let code: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "-h" || arg === "--help") {
+      stdout("Usage: tragc -e <code> | tragc eval <code>\n");
+      return 0;
+    }
+    if (arg === "--") {
+      code = argv.slice(i + 1).join(" ");
+      break;
+    }
+    if (code === undefined) code = arg;
+    else code += " " + arg;
+  }
+  if (!code) {
+    stderr("tragc eval: missing code\n");
+    return 1;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "tragc-eval-"));
+  const file = join(dir, "eval.trag");
+  try {
+    writeFileSync(file, code, "utf8");
+    return runScriptCommand([file], stdout, stderr, cwd, hasCustomIo);
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+}
+
 function runReplCommand(stdout:(t:string)=>void, stderr:(t:string)=>void, cwd:string): number {
   const nodeReadline = require("node:readline") as typeof import("node:readline");
+  const vm = require("node:vm") as typeof import("node:vm");
   const rl = nodeReadline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
-  stdout(`TRAGScript v${VERSION} REPL\nType :help for commands.\n`);
+  stdout(`TRAGScript v${VERSION} REPL\nType .exit to quit, .clear to reset state.\n`);
+  const ctx: Record<string, any> = { console, process, require, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, fetch };
+  ctx.globalThis = ctx;
+  ctx.global = ctx;
+  let context = vm.createContext(ctx);
   let buffer = "";
-  const prompt = () => rl.setPrompt(buffer ? "... " : "trag> ");
-  const run = (src: string) => {
+  let preamble = "";
+  const prompt = () => { rl.setPrompt(buffer ? "... " : "trag> "); rl.prompt(); };
+
+  const compileForRepl = (source: string) => compile(source, { fileName: "<repl>" });
+  const jsDelta = (fullCode: string, baseCode: string): string => {
+    if (baseCode && fullCode.startsWith(baseCode)) return fullCode.slice(baseCode.length);
+    return fullCode;
+  };
+  const evalSource = (src: string): { ok: boolean; value?: unknown } => {
+    const combined = preamble ? (preamble + "\n" + src) : src;
     try {
-      if (src.startsWith(":type ")) {
-        const expr = src.slice(6);
-        const result = compile(`const __repl = ${expr};`, { fileName: "<repl>" });
+      const exprSrc = preamble
+        ? (preamble + "\nconst __repl_expr__ = (" + src + "\n);")
+        : ("const __repl_expr__ = (" + src + "\n);");
+      const asExpr = compileForRepl(exprSrc);
+      const base = preamble ? compileForRepl(preamble).code : "";
+      let js = jsDelta(asExpr.code, base).replace(/^export /gm, "");
+      js = js.replace(/^(const|let)\s+([A-Za-z_$][\w$]*)\s*=/gm, "var $2 =");
+      vm.runInContext(js + "\n;globalThis.__repl_expr__ = __repl_expr__;", context);
+      preamble = combined;
+      return { ok: true, value: (context as any).__repl_expr__ };
+    } catch {
+      // fall through to statement eval
+    }
+    const full = compileForRepl(combined);
+    const base = preamble ? compileForRepl(preamble).code : "";
+    let js = jsDelta(full.code, base).replace(/^export /gm, "");
+    js = js.replace(/^(const|let)\s+([A-Za-z_$][\w$]*)\s*=/gm, "var $2 =");
+    vm.runInContext(js, context);
+    preamble = combined;
+    return { ok: true, value: undefined };
+  };
+
+  const run = (src: string) => {
+    const trimmed = src.trim();
+    if (!trimmed) return;
+    if (trimmed === ".exit") { rl.close(); return; }
+    if (trimmed === ".clear") {
+      for (const k of Object.keys(ctx)) {
+        if (["console","process","require","Buffer","setTimeout","clearTimeout","setInterval","clearInterval","URL","URLSearchParams","fetch","globalThis","global"].includes(k)) continue;
+        delete ctx[k];
+      }
+      context = vm.createContext(ctx);
+      preamble = "";
+      stdout("State cleared.\n");
+      return;
+    }
+    if (trimmed === ":help") { stdout(".exit  exit\n.clear reset state\n:type <expr>  show type\n:js <code>    show compiled JS\n"); return; }
+    if (trimmed === ":quit" || trimmed === ":exit") { rl.close(); return; }
+    try {
+      if (trimmed.startsWith(":type ")) {
+        const expr = trimmed.slice(6);
+        compileForRepl((preamble ? preamble + "\n" : "") + `const __repl = ${expr};`);
         stdout("dynamic\n");
         return;
       }
-      if (src.startsWith(":js ")) {
-        const code = src.slice(4);
-        const result = compile(code, { fileName: "<repl>" });
+      if (trimmed.startsWith(":js ")) {
+        const code = trimmed.slice(4);
+        const result = compileForRepl((preamble ? preamble + "\n" : "") + code);
         stdout(result.code);
         if (!result.code.endsWith("\n")) stdout("\n");
         return;
       }
-      if (src === ":help") { stdout(":type <expr>  show type\n:js <code>    show compiled JS\n:quit         exit\n"); return; }
-      if (src === ":quit" || src === ":exit") { rl.close(); return; }
-      const result = compile(src, { fileName: "<repl>" });
-      // run it
-      const fn = new Function(result.code.replace(/^export /gm, ""));
-      const out = fn();
-      if (out !== undefined) stdout(String(out) + "\n");
+      const r = evalSource(src);
+      if (r.value !== undefined) stdout(String(r.value) + "\n");
     } catch (e: any) {
-      stderr(String(e?.message ?? e) + "\n");
+      if (e instanceof CompileError) {
+        for (const d of e.diagnostics) stderr(formatDiagnostic(d) + "\n");
+      } else {
+        stderr(String(e?.stack ?? e?.message ?? e) + "\n");
+      }
     }
   };
-  prompt(); rl.prompt();
+
+  prompt();
   rl.on("line", (line: string) => {
     const trimmed = line.trim();
-    if (!buffer && (trimmed.startsWith(":") )) { run(trimmed); prompt(); rl.prompt(); return; }
-    buffer += (buffer ? "\n" : "") + line;
-    if (trimmed === "" || trimmed.endsWith(";") || trimmed.endsWith("}") || trimmed.startsWith(":")) {
-      const src = buffer; buffer = ""; run(src); 
+    if (!buffer && (trimmed === ".exit" || trimmed === ".clear" || trimmed === ":help" || trimmed === ":quit" || trimmed === ":exit" || trimmed.startsWith(":type ") || trimmed.startsWith(":js "))) {
+      run(trimmed);
+      if (trimmed === ".exit" || trimmed === ":quit" || trimmed === ":exit") return;
+      prompt();
+      return;
     }
-    prompt(); rl.prompt();
+    buffer += (buffer ? "\n" : "") + line;
+    const combined = buffer.trim();
+    if (combined) {
+      const fullExpr = preamble ? (preamble + "\nconst __repl_expr__ = (" + combined + "\n);") : (`const __repl_expr__ = (${combined}\n);`);
+      const fullStmt = preamble ? (preamble + "\n" + combined) : combined;
+      try {
+        compile(fullExpr, { fileName: "<repl>" });
+        const src = buffer; buffer = ""; run(src); prompt(); return;
+      } catch {
+        // maybe a statement
+      }
+      try {
+        compile(fullStmt, { fileName: "<repl>" });
+        const src = buffer; buffer = ""; run(src); prompt(); return;
+      } catch (e: any) {
+        const msg = String(e?.message ?? "");
+        if (trimmed === "" || msg.includes("Expected '}'") || msg.includes("Expected ')'") || msg.includes("Expected ']'")) {
+          prompt();
+          return;
+        }
+        const src = buffer; buffer = ""; run(src); prompt(); return;
+      }
+    } else {
+      prompt();
+    }
   });
   rl.on("close", () => { stdout("\n"); });
   return 0;
@@ -1206,6 +1443,10 @@ export function main(argv: string[], io: CliIo = {}): number {
   }
   if (argv[0] === "app" || argv[0] === "exe") {
     return runExeCommand(argv.slice(1), stdout, stderr, cwd);
+  }
+  if (argv[0] === "eval" || ((argv[0] === "-e" || argv[0] === "--eval") && argv.length > 1)) {
+    const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
+    return runEvalCommand(argv[0] === "eval" ? argv.slice(1) : argv.slice(1), stdout, stderr, cwd, hasCustomIo);
   }
   if (argv[0] === "repl") {
     return runReplCommand(stdout, stderr, cwd);

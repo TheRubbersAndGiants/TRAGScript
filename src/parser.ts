@@ -1,6 +1,7 @@
 import type {
   AmbientBinding,
   AccessorDeclaration,
+  NullableTypeNode,
   MatchCase,
   MatchExpression,
   IfExpression,
@@ -88,7 +89,7 @@ import type {
 } from "./ast.ts";
 import { CompileError } from "./diagnostics.ts";
 import { tokenize } from "./lexer.ts";
-import type { SourceLocation, SourceSpan, Token, TokenKind } from "./token.ts";
+import { KEYWORD_SET, type SourceLocation, type SourceSpan, type Token, type TokenKind } from "./token.ts";
 
 type BinaryPrecedenceFunction = () => Expression;
 
@@ -267,8 +268,27 @@ export class Parser {
     return token;
   }
 
+  private reservedKeywordHint(token: Token): string | undefined {
+    if (
+      token.kind === "identifier" ||
+      token.kind === "eof" ||
+      token.kind === "number" ||
+      token.kind === "string"
+    ) {
+      return undefined;
+    }
+    if (KEYWORD_SET.has(token.lexeme)) {
+      return `'${token.lexeme}' is a reserved keyword in TRAGScript and cannot be used as an identifier`;
+    }
+    return undefined;
+  }
+
   private expect(kind: TokenKind, message?: string): Token {
     if (this.check(kind)) return this.advance();
+    if (kind === "identifier") {
+      const hint = this.reservedKeywordHint(this.current());
+      if (hint) this.fail(this.current(), hint);
+    }
     this.fail(
       this.current(),
       message ?? `Expected ${kind === "identifier" ? "an identifier" : `'${kind}'`}, but found ${describeToken(this.current())}`,
@@ -278,7 +298,8 @@ export class Parser {
   private expectAliasableName(message: string): Token {
     const token = this.current();
     if (token.kind !== "identifier" && !ALIAS_IDENTIFIER_LEXEMES.has(token.lexeme)) {
-      this.fail(token, message);
+      const hint = this.reservedKeywordHint(token);
+      this.fail(token, hint ?? message);
     }
     return this.advance();
   }
@@ -1215,6 +1236,17 @@ export class Parser {
 
     let type = this.parseTypeBase();
 
+    // Union-style nullable suffix: `String | null`.
+    while (this.check("|") && this.peek().kind === "null") {
+      this.advance();
+      const nullToken = this.advance();
+      type = {
+        kind: "NullableType",
+        innerType: type,
+        span: { start: type.span.start, end: nullToken.span.end },
+      } satisfies NullableTypeNode;
+    }
+
     while (this.check("[") && this.peek().kind === "]") {
       const open = this.advance();
       const close = this.advance();
@@ -1224,6 +1256,28 @@ export class Parser {
         span: { start: type.span.start, end: close.span.end },
       } satisfies ArrayTypeNode;
       void open;
+    }
+
+    // Postfix nullable suffix: `String?`. Allow repetition like `String?[]`?
+    // The `?` must be attached to the preceding type (not a separate token on
+    // a new line) to avoid stealing a ternary question mark.
+    while (this.check("?") && !this.current().leadingNewline) {
+      const question = this.advance();
+      type = {
+        kind: "NullableType",
+        innerType: type,
+        span: { start: type.span.start, end: question.span.end },
+      } satisfies NullableTypeNode;
+      // Allow array suffix after a nullable element: `String?[]`.
+      while (this.check("[") && this.peek().kind === "]") {
+        this.advance();
+        const close = this.advance();
+        type = {
+          kind: "ArrayType",
+          elementType: type,
+          span: { start: type.span.start, end: close.span.end },
+        };
+      }
     }
 
     for (let i = 0; i < prefixArrays; i++) {
@@ -2022,6 +2076,9 @@ export class Parser {
         } else if (this.current().kind === "identifier" && this.peek().kind === ".") {
           // State.Moving or State.Moving(...)
           pattern = this.parseExpression();
+        } else if (this.current().kind === "identifier" && (this.peek().kind === "=>" || this.peek().kind === "if")) {
+          const id = this.advance();
+          pattern = { kind: "Identifier", name: id.lexeme, span: id.span } as Identifier;
         } else {
           pattern = this.parseExpression();
         }
