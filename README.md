@@ -126,20 +126,25 @@ tragc <file.trag|file.tragscript>
 tragc <file.trag|file.tragscript> -o <out.js>
 tragc <file.trag|file.tragscript> --stdout
 tragc <file.trag|file.tragscript> --check
-tragc run <file.trag|file.tragscript|project.tgsproj>
-tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]
-tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>]  # alias for app
+tragc -e <code>
+tragc eval <code>
+tragc repl
+tragc run <file.trag|file.tragscript> [--watch]
+tragc app <file.trag|file.tragscript> [-o <outfile>] [--embed <file>...]
+tragc exe <file.trag|file.tragscript> [-o <outfile>] [--embed <file>...]  # alias for app
 tragc fmt <file|dir> [--check]
 tragc switch <file|dir> [--out <dir>] [--overwrite]
-tragc test [path]
+tragc test [path] [--watch]
 tragc lsp
 ```
 
-`tragc run` compiles the script and its module graph to temporary `.mjs` modules and executes the entry. It also accepts a `.tgsproj` project file and runs `scripts/main.trag` from the unpacked project. Compilation emits an inline V3 source map by default, and runtime stack frames are mapped back to the original `.trag`/`.tragscript` file, line, column, and source snippet. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
+`tragc run` compiles the script and its module graph to temporary `.mjs` modules and executes the entry. Pass `--watch` (`-w`) to re-run when `.trag` files change. Compilation emits an inline V3 source map by default, and runtime stack frames are mapped back to the original `.trag`/`.tragscript` file, line, column, and source snippet. If the compiler emits a `POTENTIALLY_MALICIOUS` or `INFINITE_LOOP` warning while running interactively, it asks `Are you sure you want to run this script? [y/N] ` before executing.
 
-`tragc app` bundles the entry script plus relative, `.trag_modules`, and `trag/*` library imports into a standalone native executable using `bun build --compile` (Bun must be installed and on `PATH`). It also accepts a `.tgsproj` project (bundling `scripts/main.trag`). `tragc exe` is a backwards-compatible alias for `tragc app`.
+`tragc app` bundles the entry script plus relative, `.trag_modules`, and `trag/*` library imports into a standalone native executable using `bun build --compile` (Bun must be installed and on `PATH`). Pass `--embed <file>` (repeatable) to bundle asset files into the executable. `tragc exe` is a backwards-compatible alias for `tragc app`.
 
-`.tgsproj` is a real ZIP archive (store + CRC32, no dependencies) containing `project.json`, `world.json` (`nodes: []` by default), and `scripts/main.trag` plus any `scripts/*.trag`.
+`tragc eval` (`tragc -e <code>`) compiles and runs a TRAGScript snippet inline. `tragc repl` starts an interactive session with persistent state, expression printing, `.clear`, and `.exit`.
+
+`tragc test` discovers and runs `*.test.trag` / `*_test.trag` files (or a specific file). Pass `--watch` (`-w`) to rerun on changes.
 
 ### Building a web project
 
@@ -296,14 +301,16 @@ The VS Code extension in [`editors/vscode/`](editors/vscode/) launches `tragc ls
 
 ## v1.7.0
 
-v1.7.0 renames `tragc exe` to `tragc app` and adds the `.tgsproj` project format.
+- **Compile-time safety:** Nullable types (`T?` / `T | null`) with null-access checks and `!= null` narrowing, exhaustive `switch` checks on `enum` values, and unreachable-code diagnostics after `return`/`throw`/`break`/`continue`.
+- **Interactive REPL & inline eval:** `tragc repl` (persistent session state, expression printing, `.clear`, `.exit`) and `tragc -e <code>` / `tragc eval <code>`.
+- **Watch mode & embedded assets:** `--watch` (`-w`) on `tragc run` and `tragc test`, plus repeatable `--embed <file>` on `tragc app`.
+- **New stdlib modules & helpers:** `trag/db` (`openDb`, `Database` SQLite wrapper), `trag/channel` (`createChannel`, `Channel`, `parallel`, `race`), `trag/env` (`loadEnv`), `trag/http` (`sendJson`, `sendHtml`, `sendText`, `readBody`), and `trag/os` (`openUrl`).
+- **Smarter compiler diagnostics:** Actionable hints for backticks (`` ` `` -> `"""..."""`), `init` vs `constructor` on classes, `for x in array` index vs `for x of array` element mismatches, and reserved-keyword identifiers.
 
-- **`tragc app` (primary)**: `tragc app <entry.trag|project.tgsproj> [-o <outfile>]` compiles a standalone native executable via Bun. `tragc exe` remains as a silent backwards-compatible alias.
-- **`.tgsproj` projects**: A real ZIP archive (store + CRC32, no dependencies) containing:
-  - `project.json` — `{ name, mode: "2d"|"3d", width, height, toolbarPosition, version }`
-  - `world.json` — `{ nodes: [] }` (empty by default; each node has `id,name,kind,x,y,z,w,h,d,rotY,color,text,script,extendsScript`)
-  - `scripts/main.trag` plus any user scripts in `scripts/*.trag`
-- **Run/app projects**: `tragc run mygame.tgsproj` and `tragc app mygame.tgsproj` unpack the project to a temp directory and use `scripts/main.trag` as the entry.
+## v1.6.0
+
+- **Native app bundling:** `tragc app <file.trag|file.tragscript> [-o <outfile>]` bundles an entry script and its imports into a standalone native executable via `bun build --compile` (`tragc exe` remains as a backwards-compatible alias).
+
 ## v1.5.0
 
 v1.5.0 makes TRAGScript easier to adopt, test, format, and edit:
@@ -421,7 +428,7 @@ v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1
 - **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`. The compiler itself bundles for browsers without Node built-ins, so the browser playground can run without a server.
 - **Diagnostics:** Errors report `file:line:column: error: message` with the offending source line and a `^` caret, plus actionable Levenshtein suggestions (`(Did you mean '<closest>'?)` within distance 3) and tailored hints for common mistakes. Compilation emits inline source maps by default, and `tragc run` prints source-mapped runtime frames with the original `.trag` snippet. Ambient `declare` is idempotent for already-registered globals.
 
-Not yet implemented: interfaces in TRAGScript source, getters/setters, generics beyond arrays, `defer`, and fixed-width integer runtime semantics.
+Not yet implemented: interfaces in TRAGScript source, getters/setters, `defer`, and fixed-width integer runtime semantics.
 
 ## Syntax highlighting
 
@@ -444,11 +451,11 @@ Lexer -> Parser (AST) -> Module Graph -> Type Checker -> ES2022 Generator
 - `src/codegen.ts` — ES2022 code generation, module output, auto-async/await emission, tree-shaken `__trag_sleep`, and Ruby helper lowering.
 - `src/compiler.ts` — `compile` and `transpile` API returning code, AST, semantic info, and warnings.
 - `src/build.ts` — recursive project builds, package/config loading, exclusions, Jekyll front-matter stripping, and Sass compilation.
-- `src/cli.ts` — `tragc` command-line interface including `build`, `serve`, `run`, `fmt`, `switch`, `test`, and `lsp`.
+- `src/cli.ts` — `tragc` command-line interface including `build`, `serve`, `run`, `app`/`exe`, `eval`/`-e`, `repl`, `fmt`, `switch`, `test`, `lsp`, plus `--watch` and `--embed`.
 - `src/switch.ts` — converts TypeScript/JavaScript, Python, Ruby, and Lua sources to `.trag`.
 - `src/fmt.ts` — TRAGScript source formatter (2-space indentation, operator spacing, trailing newline).
 - `src/lsp.ts` — JSON-RPC language server with diagnostics, hover, and completions.
-- `Lib/test.trag` — built-in `trag/test` assertion and test registration library.
+- `Lib/` — built-in `trag/*` libraries (including `math`, `fs`, `http`, `path`, `json`, `time`, `os`, `test`, `Lib/db.trag`, `Lib/channel.trag`, and `Lib/env.trag`).
 - `syntaxes/` and `editors/vscode/` — TextMate grammar and VS Code language + LSP client.
 
 ## Development
