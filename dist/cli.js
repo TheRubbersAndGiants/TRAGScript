@@ -167712,7 +167712,7 @@ import {
   watch as fsWatch,
   writeFileSync as writeFileSync4
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname as dirname4, extname as extname2, join as join4, resolve as resolve4, sep as sep3 } from "node:path";
@@ -187026,6 +187026,145 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
   }
   return check && needsFormatting > 0 ? 1 : 0;
 }
+function runScriptWatchCommand(argv, stdout, stderr, cwd) {
+  let input;
+  for (const arg of argv) {
+    if (arg === "-h" || arg === "--help") {
+      stdout(USAGE);
+      return 0;
+    }
+    if (arg.startsWith("-")) {
+      stderr(`tragc: unknown option '${arg}'
+${USAGE}`);
+      return 1;
+    }
+    if (input) {
+      stderr(`tragc: multiple input files are not supported
+${USAGE}`);
+      return 1;
+    }
+    input = arg;
+  }
+  if (!input) {
+    stderr(`tragc: missing input file
+${USAGE}`);
+    return 1;
+  }
+  const inputPath = resolve4(cwd, input);
+  let child = null;
+  let tempDir = "";
+  let projectTempDir = "";
+  const cleanup = () => {
+    if (child && !child.killed) {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    }
+    if (tempDir)
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
+  };
+  const start = () => {
+    if (child && !child.killed) {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    }
+    if (tempDir)
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {}
+    if (projectTempDir)
+      try {
+        rmSync(projectTempDir, { recursive: true, force: true });
+      } catch {}
+    tempDir = "";
+    projectTempDir = "";
+    let effectiveInput = input;
+    if (input.toLowerCase().endsWith(".tgsproj")) {
+      try {
+        projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
+        unpackProjectToDir(resolve4(cwd, input), projectTempDir);
+        effectiveInput = join4(projectTempDir, "scripts", "main.trag");
+      } catch (e) {
+        stderr(`tragc: cannot open project '${input}': ${e?.message ?? String(e)}
+`);
+        return;
+      }
+    }
+    const resolvedInput = resolve4(cwd, effectiveInput);
+    let source;
+    try {
+      source = readFileSync4(resolvedInput, "utf8");
+    } catch (e) {
+      stderr(`tragc: cannot read '${effectiveInput}': ${e?.message ?? String(e)}
+`);
+      return;
+    }
+    const compiled = compileFileSource(resolvedInput, source, stderr, {
+      allowSha1Prompt: false,
+      sourceMap: true,
+      inlineSourceMap: true
+    });
+    if (!compiled.ok || !compiled.result)
+      return;
+    const result = compiled.result;
+    const cleanedSource = compiled.source ?? source;
+    const graphModules = result.modules && result.modules.length > 0 ? result.modules : [{
+      id: result.entryId ?? resolvedInput,
+      fileName: resolvedInput,
+      source: cleanedSource,
+      code: result.code,
+      imports: [],
+      ...result.sourceMap ? { sourceMap: result.sourceMap } : {}
+    }];
+    tempDir = mkdtempSync(join4(tmpdir(), "tragc-run-"));
+    const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "script.mjs");
+    const tempFile = materialized.entryFile;
+    child = spawn(process.execPath, [tempFile], { cwd, stdio: ["ignore", "inherit", "inherit"] });
+    child.on("exit", (code) => {
+      if (code !== null && code !== 0)
+        stderr(`[tragc] process exited with code ${code}
+`);
+    });
+  };
+  start();
+  const watchTarget = dirname4(inputPath);
+  let timer = null;
+  try {
+    fsWatch(watchTarget, { recursive: true }, (_event, filename) => {
+      const name = String(filename ?? "");
+      if (name && !name.endsWith(".trag") && !name.endsWith(".tragscript") && !name.endsWith(".tgsproj"))
+        return;
+      if (timer)
+        clearTimeout(timer);
+      timer = setTimeout(() => {
+        stdout(`[tragc] change detected, restarting...
+`);
+        start();
+      }, 50);
+    });
+  } catch (e) {
+    stderr(`tragc: watch failed: ${e?.message ?? String(e)}
+`);
+    cleanup();
+    return 1;
+  }
+  process.on("SIGINT", () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.on("SIGTERM", () => {
+    cleanup();
+    process.exit(0);
+  });
+  return 0;
+}
 function runTestCommand(argv, stdout, stderr, cwd) {
   let target;
   let watch = false;
@@ -187388,7 +187527,12 @@ function main(argv, io = {}) {
   }
   if (argv[0] === "run") {
     const hasCustomIo = io.stdout !== undefined || io.stderr !== undefined;
-    return runScriptCommand(argv.slice(1), stdout, stderr, cwd, hasCustomIo);
+    const runArgs = argv.slice(1);
+    const watch = runArgs.includes("--watch") || runArgs.includes("-w");
+    if (watch) {
+      return runScriptWatchCommand(runArgs.filter((a) => a !== "--watch" && a !== "-w"), stdout, stderr, cwd);
+    }
+    return runScriptCommand(runArgs, stdout, stderr, cwd, hasCustomIo);
   }
   if (argv[0] === "app" || argv[0] === "exe") {
     return runExeCommand(argv.slice(1), stdout, stderr, cwd);
