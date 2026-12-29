@@ -167727,6 +167727,7 @@ import {
   statSync,
   writeFileSync
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -184744,6 +184745,36 @@ function parseConfigObject(parsed, configPath, fieldName) {
     }
     config.dependencies = record.dependencies;
   }
+  if (record.integrity !== undefined) {
+    const valid = new Set(["sha256", "sha384", "sha512"]);
+    const v = record.integrity;
+    if (v === false) {
+      config.integrity = false;
+    } else if (typeof v === "string") {
+      if (!valid.has(v)) {
+        throw new BuildError(`${prefix}: 'integrity' must be false, "sha256", "sha384", "sha512", or an array of those`);
+      }
+      config.integrity = v;
+    } else if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && valid.has(x))) {
+      const seen = new Set;
+      const arr = [];
+      for (const x of v) {
+        if (!seen.has(x)) {
+          seen.add(x);
+          arr.push(x);
+        }
+      }
+      config.integrity = arr;
+    } else {
+      throw new BuildError(`${prefix}: 'integrity' must be false, "sha256", "sha384", "sha512", or an array of those`);
+    }
+  }
+  if (record.sourceMap !== undefined) {
+    if (typeof record.sourceMap !== "boolean") {
+      throw new BuildError(`${prefix}: 'sourceMap' must be a boolean`);
+    }
+    config.sourceMap = record.sourceMap;
+  }
   return config;
 }
 function stripConfigComments(source) {
@@ -184961,7 +184992,9 @@ function resolveBuildSettings(cwd, inputArg) {
     target: config.target ?? "es2022",
     style: config.style ?? "expanded",
     ...config.main !== undefined ? { main: config.main } : {},
-    dependencies: config.dependencies ?? {}
+    dependencies: config.dependencies ?? {},
+    integrity: config.integrity ?? false,
+    sourceMap: config.sourceMap ?? true
   };
 }
 function escapeRegExp(text) {
@@ -185109,8 +185142,38 @@ function moduleOutputPath(moduleFileName, entryFilePath, entryOutputPath, settin
   }
   return `${stripModuleExtension(resolvedMod) ?? resolvedMod}${ext}`;
 }
+function normalizeIntegrityAlgorithms(integrity) {
+  if (!integrity)
+    return [];
+  const arr = Array.isArray(integrity) ? integrity : [integrity];
+  const seen = new Set;
+  const out = [];
+  for (const a of arr) {
+    if ((a === "sha256" || a === "sha384" || a === "sha512") && !seen.has(a)) {
+      seen.add(a);
+      out.push(a);
+    }
+  }
+  return out;
+}
+function computeIntegrityRecord(content, algorithms) {
+  const hex = {};
+  const sriParts = [];
+  for (const algo of algorithms) {
+    const h = createHash(algo).update(content);
+    hex[algo] = h.digest("hex");
+    const b64 = createHash(algo).update(content).digest("base64");
+    sriParts.push(`${algo}-${b64}`);
+  }
+  return { bytes: content.byteLength, hex, sri: sriParts.join(" ") };
+}
 function buildProject(options) {
   const settings = resolveBuildSettings(options.cwd, options.inputArg);
+  if (options.sourceMap !== undefined)
+    settings.sourceMap = options.sourceMap;
+  if (options.integrity !== undefined)
+    settings.integrity = options.integrity;
+  const integrityAlgorithms = normalizeIntegrityAlgorithms(settings.integrity);
   if (!existsSync(settings.inputDir)) {
     throw new BuildError(`cannot read directory '${settings.inputDir}': no such file or directory`);
   }
@@ -185140,6 +185203,13 @@ function buildProject(options) {
     diagnostics.push(message);
   };
   const emittedOutputs = new Set;
+  const manifest = {};
+  const recordEmitted = (outPath, content) => {
+    const key = settings.outputDir ? relative(settings.outputDir, outPath).split(sep).join("/") : relative(settings.inputDir, outPath).split(sep).join("/");
+    if (integrityAlgorithms.length > 0) {
+      manifest[key] = computeIntegrityRecord(Buffer.from(content, "utf8"), integrityAlgorithms);
+    }
+  };
   for (const filePath of files) {
     let sourceForFile = "";
     try {
@@ -185152,12 +185222,14 @@ function buildProject(options) {
         if (!emittedOutputs.has(outputPath)) {
           emittedOutputs.add(outputPath);
           compiled.push(outputPath);
+          recordEmitted(outputPath, code);
         }
         continue;
       }
       const result = compile3(stripFrontMatter(sourceForFile), {
         fileName: filePath,
-        sourceMap: false,
+        sourceMap: settings.sourceMap,
+        inlineSourceMap: false,
         target: settings.target,
         style: settings.style
       });
@@ -185179,12 +185251,24 @@ function buildProject(options) {
         const outPath = outputById.get(mod.id);
         if (!outPath)
           continue;
-        const rewritten = rewriteGraphImports(mod.code, mod.imports, outPath, (id) => outputById.get(id), { rewriteLibraryImports: false, target: settings.target });
+        let rewritten = rewriteGraphImports(mod.code, mod.imports, outPath, (id) => outputById.get(id), { rewriteLibraryImports: false, target: settings.target });
+        if (settings.sourceMap && mod.sourceMap) {
+          const mapPath = outPath + ".map";
+          const mapName = mapPath.split("/").pop().split("\\").pop();
+          if (!/\/\/# sourceMappingURL=/.test(rewritten)) {
+            rewritten = rewritten.replace(/\s*$/, "") + `
+//# sourceMappingURL=` + mapName + `
+`;
+          }
+          mkdirSync(dirname(mapPath), { recursive: true });
+          writeFileSync(mapPath, mod.sourceMap, "utf8");
+        }
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, rewritten, "utf8");
         if (!emittedOutputs.has(outPath)) {
           emittedOutputs.add(outPath);
           compiled.push(outPath);
+          recordEmitted(outPath, rewritten);
         }
       }
     } catch (error) {
@@ -185198,6 +185282,16 @@ function buildProject(options) {
       }
       continue;
     }
+  }
+  if (integrityAlgorithms.length > 0) {
+    const outDir = settings.outputDir ?? settings.inputDir;
+    const manifestPath = join(outDir, "trag.manifest.json");
+    mkdirSync(dirname(manifestPath), { recursive: true });
+    const sorted = {};
+    for (const k of Object.keys(manifest).sort())
+      sorted[k] = manifest[k];
+    writeFileSync(manifestPath, JSON.stringify(sorted, null, 2) + `
+`, "utf8");
   }
   return { settings, compiled, failed, diagnostics };
 }
@@ -187541,7 +187635,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.8.0";
+var VERSION = "1.8.1";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 
@@ -187570,6 +187664,8 @@ Options:
   --stdout             Write generated output to stdout
   --check              Type-check only; do not emit output
   --sourcemap          Emit a source map alongside generated output
+  --no-sourcemap       Disable source map output
+  --integrity <algo>   Emit trag.manifest.json with SRI digests (sha256,sha384,sha512)
   -h, --help           Show this help
   -V, --version        Show version
 
@@ -187648,15 +187744,66 @@ function compileFileSource(input, source, stderr, options = {}) {
     throw error;
   }
 }
+function parseIntegrityArg(raw) {
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  const valid = new Set(["sha256", "sha384", "sha512"]);
+  if (parts.length === 0 || parts.some((p) => !valid.has(p))) {
+    throw new BuildError(`invalid integrity '${raw}': expected sha256, sha384, sha512, or a comma-separated list`);
+  }
+  const seen = new Set;
+  const out = [];
+  for (const p of parts) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      out.push(p);
+    }
+  }
+  return out.length === 1 ? out[0] : out;
+}
 function runBuildCommand(argv, stdout, stderr, cwd) {
   let inputArg;
-  for (const arg of argv) {
+  let sourceMap;
+  let integrity;
+  for (let i = 0;i < argv.length; i++) {
+    const arg = argv[i];
     switch (arg) {
       case "-h":
       case "--help":
         stdout(USAGE);
         return 0;
+      case "--no-sourcemap":
+        sourceMap = false;
+        break;
+      case "--sourcemap":
+        sourceMap = true;
+        break;
+      case "--integrity": {
+        const next = argv[++i];
+        if (!next) {
+          stderr(`tragc: option '--integrity' requires a value
+`);
+          return 1;
+        }
+        try {
+          integrity = parseIntegrityArg(next);
+        } catch (e) {
+          stderr(`tragc: ${e.message}
+`);
+          return 1;
+        }
+        break;
+      }
       default:
+        if (arg.startsWith("--integrity=")) {
+          try {
+            integrity = parseIntegrityArg(arg.slice("--integrity=".length));
+          } catch (e) {
+            stderr(`tragc: ${e.message}
+`);
+            return 1;
+          }
+          break;
+        }
         if (arg.startsWith("-")) {
           stderr(`tragc: unknown option '${arg}'
 ${USAGE}`);
@@ -187673,7 +187820,12 @@ ${USAGE}`);
   }
   let result;
   try {
-    result = buildProject({ cwd, inputArg });
+    result = buildProject({
+      cwd,
+      ...inputArg !== undefined ? { inputArg } : {},
+      ...sourceMap !== undefined ? { sourceMap } : {},
+      ...integrity !== undefined ? { integrity } : {}
+    });
   } catch (error) {
     if (error instanceof BuildError) {
       stderr(`tragc: ${error.message}
@@ -189177,7 +189329,7 @@ function main(argv, io = {}) {
   let output;
   let toStdout = false;
   let checkOnly = false;
-  let sourceMap = false;
+  let sourceMap;
   for (let i = 0;i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
@@ -189209,6 +189361,9 @@ function main(argv, io = {}) {
         break;
       case "--sourcemap":
         sourceMap = true;
+        break;
+      case "--no-sourcemap":
+        sourceMap = false;
         break;
       default:
         if (arg.startsWith("-")) {
@@ -189251,14 +189406,18 @@ ${USAGE}`);
   }
   let configTarget = "es2022";
   let configStyle = "expanded";
+  let configSourceMap;
   try {
     const cfg = loadBuildConfig(cwd);
     if (cfg.target)
       configTarget = cfg.target;
     if (cfg.style)
       configStyle = cfg.style;
+    if (typeof cfg.sourceMap === "boolean")
+      configSourceMap = cfg.sourceMap;
   } catch {}
-  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap, target: configTarget, style: configStyle });
+  const effectiveSourceMap = sourceMap ?? configSourceMap ?? false;
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap: effectiveSourceMap, inlineSourceMap: false, target: configTarget, style: configStyle });
   if (!compiled.ok || !compiled.result)
     return 1;
   const result = compiled.result;
@@ -189266,7 +189425,7 @@ ${USAGE}`);
     return 0;
   if (toStdout) {
     stdout(result.code);
-    if (sourceMap && result.sourceMap)
+    if (effectiveSourceMap && result.sourceMap)
       stdout(`
 //# sourceMappingURL=data:application/json;base64,` + Buffer.from(result.sourceMap).toString("base64") + `
 `);
@@ -189275,11 +189434,11 @@ ${USAGE}`);
   const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
     mkdirSync4(dirname4(outputPath), { recursive: true });
-    const code = sourceMap && result.sourceMap ? result.code + `
+    const code = effectiveSourceMap && result.sourceMap ? result.code + `
 //# sourceMappingURL=` + outputPath.split("/").pop() + `.map
 ` : result.code;
     writeFileSync4(outputPath, code, "utf8");
-    if (sourceMap && result.sourceMap)
+    if (effectiveSourceMap && result.sourceMap)
       writeFileSync4(outputPath + ".map", result.sourceMap, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

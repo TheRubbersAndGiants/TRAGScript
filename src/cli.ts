@@ -40,7 +40,7 @@ import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.8.0";
+const VERSION = "1.8.1";
 
 const USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
@@ -70,6 +70,8 @@ Options:
   --stdout             Write generated output to stdout
   --check              Type-check only; do not emit output
   --sourcemap          Emit a source map alongside generated output
+  --no-sourcemap       Disable source map output
+  --integrity <algo>   Emit trag.manifest.json with SRI digests (sha256,sha384,sha512)
   -h, --help           Show this help
   -V, --version        Show version
 
@@ -170,6 +172,18 @@ function compileFileSource(
   }
 }
 
+function parseIntegrityArg(raw: string): false | "sha256" | "sha384" | "sha512" | ("sha256" | "sha384" | "sha512")[] {
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  const valid = new Set(["sha256", "sha384", "sha512"]);
+  if (parts.length === 0 || parts.some((p) => !valid.has(p))) {
+    throw new BuildError(`invalid integrity '${raw}': expected sha256, sha384, sha512, or a comma-separated list`);
+  }
+  const seen = new Set<string>();
+  const out: ("sha256"|"sha384"|"sha512")[] = [];
+  for (const p of parts) { if (!seen.has(p)) { seen.add(p); out.push(p as any); } }
+  return out.length === 1 ? out[0]! : out;
+}
+
 function runBuildCommand(
   argv: string[],
   stdout: (text: string) => void,
@@ -177,14 +191,36 @@ function runBuildCommand(
   cwd: string,
 ): number {
   let inputArg: string | undefined;
+  let sourceMap: boolean | undefined;
+  let integrity: false | "sha256" | "sha384" | "sha512" | ("sha256" | "sha384" | "sha512")[] | undefined;
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     switch (arg) {
       case "-h":
       case "--help":
         stdout(USAGE);
         return 0;
+      case "--no-sourcemap":
+        sourceMap = false;
+        break;
+      case "--sourcemap":
+        sourceMap = true;
+        break;
+      case "--integrity": {
+        const next = argv[++i];
+        if (!next) {
+          stderr(`tragc: option '--integrity' requires a value\n`);
+          return 1;
+        }
+        try { integrity = parseIntegrityArg(next); } catch (e) { stderr(`tragc: ${(e as Error).message}\n`); return 1; }
+        break;
+      }
       default:
+        if (arg.startsWith("--integrity=")) {
+          try { integrity = parseIntegrityArg(arg.slice("--integrity=".length)); } catch (e) { stderr(`tragc: ${(e as Error).message}\n`); return 1; }
+          break;
+        }
         if (arg.startsWith("-")) {
           stderr(`tragc: unknown option '${arg}'\n${USAGE}`);
           return 1;
@@ -200,7 +236,12 @@ function runBuildCommand(
 
   let result;
   try {
-    result = buildProject({ cwd, inputArg });
+    result = buildProject({
+      cwd,
+      ...(inputArg !== undefined ? { inputArg } : {}),
+      ...(sourceMap !== undefined ? { sourceMap } : {}),
+      ...(integrity !== undefined ? { integrity } : {}),
+    });
   } catch (error) {
     if (error instanceof BuildError) {
       stderr(`tragc: ${error.message}\n`);
@@ -1649,7 +1690,7 @@ export function main(argv: string[], io: CliIo = {}): number {
   let output: string | undefined;
   let toStdout = false;
   let checkOnly = false;
-  let sourceMap = false;
+  let sourceMap: boolean | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -1681,6 +1722,9 @@ export function main(argv: string[], io: CliIo = {}): number {
         break;
       case "--sourcemap":
         sourceMap = true;
+        break;
+      case "--no-sourcemap":
+        sourceMap = false;
         break;
       default:
         if (arg.startsWith("-")) {
@@ -1722,13 +1766,17 @@ export function main(argv: string[], io: CliIo = {}): number {
 
   let configTarget: "es2022"|"es2023"|"es2024"|"es2025"|"es2026"|"ts"|"ts7.1.2"|"as"|"as3"|"as2" = "es2022";
   let configStyle: "expanded"|"compressed"|"baremin" = "expanded";
+  let configSourceMap: boolean | undefined;
   try {
     const cfg = loadBuildConfig(cwd);
     if (cfg.target) configTarget = cfg.target;
     if (cfg.style) configStyle = cfg.style;
+    if (typeof cfg.sourceMap === "boolean") configSourceMap = cfg.sourceMap;
   } catch { /* ignore config errors for single-file compile */ }
+  // Default false for single-file CLI to preserve legacy behavior; config or --sourcemap enables it.
+  const effectiveSourceMap = sourceMap ?? configSourceMap ?? false;
 
-  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap, target: configTarget, style: configStyle });
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap: effectiveSourceMap, inlineSourceMap: false, target: configTarget, style: configStyle });
   if (!compiled.ok || !compiled.result) return 1;
   const result = compiled.result;
 
@@ -1736,16 +1784,16 @@ export function main(argv: string[], io: CliIo = {}): number {
 
   if (toStdout) {
     stdout(result.code);
-    if (sourceMap && result.sourceMap) stdout("\n//# sourceMappingURL=data:application/json;base64," + Buffer.from(result.sourceMap).toString("base64") + "\n");
+    if (effectiveSourceMap && result.sourceMap) stdout("\n//# sourceMappingURL=data:application/json;base64," + Buffer.from(result.sourceMap).toString("base64") + "\n");
     return 0;
   }
 
   const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
     mkdirSync(dirname(outputPath), { recursive: true });
-    const code = (sourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + outputPath.split("/").pop() + ".map\n") : result.code;
+    const code = (effectiveSourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + outputPath.split("/").pop() + ".map\n") : result.code;
     writeFileSync(outputPath, code, "utf8");
-    if (sourceMap && result.sourceMap) writeFileSync(outputPath + ".map", result.sourceMap, "utf8");
+    if (effectiveSourceMap && result.sourceMap) writeFileSync(outputPath + ".map", result.sourceMap, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}\n`);

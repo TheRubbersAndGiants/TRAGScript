@@ -9,7 +9,7 @@ import {
   removeDependency,
 } from "./pkg.ts";
 
-const VERSION = "1.8.0";
+const VERSION = "1.8.1";
 
 const USAGE = `Usage: lav <command> [options]
        lavender <command> [options]

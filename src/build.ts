@@ -6,6 +6,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as sass from "sass";
@@ -26,6 +27,8 @@ export type TragTarget =
   | "as3"
   | "as2";
 export type TragStyle = "expanded" | "compressed" | "baremin";
+export type TragIntegrityAlgorithm = "sha256" | "sha384" | "sha512";
+export type TragIntegrity = false | TragIntegrityAlgorithm | TragIntegrityAlgorithm[];
 
 export interface TragConfig {
   inputDir?: string;
@@ -35,6 +38,8 @@ export interface TragConfig {
   style?: TragStyle;
   main?: string;
   dependencies?: Record<string, string>;
+  integrity?: TragIntegrity;
+  sourceMap?: boolean;
 }
 
 export interface ResolvedBuildSettings {
@@ -46,6 +51,8 @@ export interface ResolvedBuildSettings {
   style: TragStyle;
   main?: string;
   dependencies: Record<string, string>;
+  integrity: TragIntegrity;
+  sourceMap: boolean;
 }
 
 export interface BuildResult {
@@ -144,6 +151,36 @@ function parseConfigObject(
       throw new BuildError(`${prefix}: 'dependencies' must be an object of string values`);
     }
     config.dependencies = record.dependencies as Record<string, string>;
+  }
+
+  if (record.integrity !== undefined) {
+    const valid = new Set(["sha256", "sha384", "sha512"]);
+    const v = record.integrity;
+    if (v === false) {
+      config.integrity = false;
+    } else if (typeof v === "string") {
+      if (!valid.has(v)) {
+        throw new BuildError(`${prefix}: 'integrity' must be false, "sha256", "sha384", "sha512", or an array of those`);
+      }
+      config.integrity = v as "sha256" | "sha384" | "sha512";
+    } else if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && valid.has(x))) {
+      // dedupe while preserving order
+      const seen = new Set<string>();
+      const arr: ("sha256"|"sha384"|"sha512")[] = [];
+      for (const x of v as string[]) {
+        if (!seen.has(x)) { seen.add(x); arr.push(x as any); }
+      }
+      config.integrity = arr;
+    } else {
+      throw new BuildError(`${prefix}: 'integrity' must be false, "sha256", "sha384", "sha512", or an array of those`);
+    }
+  }
+
+  if (record.sourceMap !== undefined) {
+    if (typeof record.sourceMap !== "boolean") {
+      throw new BuildError(`${prefix}: 'sourceMap' must be a boolean`);
+    }
+    config.sourceMap = record.sourceMap;
   }
 
   return config;
@@ -369,6 +406,8 @@ export function resolveBuildSettings(
     style: config.style ?? "expanded",
     ...(config.main !== undefined ? { main: config.main } : {}),
     dependencies: config.dependencies ?? {},
+    integrity: config.integrity ?? false,
+    sourceMap: config.sourceMap ?? true,
   };
 }
 
@@ -547,11 +586,47 @@ function moduleOutputPath(
   return `${stripModuleExtension(resolvedMod) ?? resolvedMod}${ext}`;
 }
 
-export function buildProject(options: {
+function normalizeIntegrityAlgorithms(integrity: TragIntegrity | undefined): TragIntegrityAlgorithm[] {
+  if (!integrity) return [];
+  const arr = Array.isArray(integrity) ? integrity : [integrity];
+  const seen = new Set<string>();
+  const out: TragIntegrityAlgorithm[] = [];
+  for (const a of arr) {
+    if ((a === "sha256" || a === "sha384" || a === "sha512") && !seen.has(a)) {
+      seen.add(a);
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+function computeIntegrityRecord(
+  content: Uint8Array,
+  algorithms: TragIntegrityAlgorithm[],
+): { bytes: number; hex: Partial<Record<TragIntegrityAlgorithm, string>>; sri: string } {
+  const hex: Partial<Record<TragIntegrityAlgorithm, string>> = {};
+  const sriParts: string[] = [];
+  for (const algo of algorithms) {
+    const h = createHash(algo).update(content);
+    hex[algo] = h.digest("hex");
+    const b64 = createHash(algo).update(content).digest("base64");
+    sriParts.push(`${algo}-${b64}`);
+  }
+  return { bytes: content.byteLength, hex, sri: sriParts.join(" ") };
+}
+
+export interface BuildProjectOptions {
   cwd: string;
   inputArg?: string;
-}): BuildResult {
+  sourceMap?: boolean;
+  integrity?: TragIntegrity;
+}
+
+export function buildProject(options: BuildProjectOptions): BuildResult {
   const settings = resolveBuildSettings(options.cwd, options.inputArg);
+  if (options.sourceMap !== undefined) settings.sourceMap = options.sourceMap;
+  if (options.integrity !== undefined) settings.integrity = options.integrity;
+  const integrityAlgorithms = normalizeIntegrityAlgorithms(settings.integrity);
 
   if (!existsSync(settings.inputDir)) {
     throw new BuildError(
@@ -594,6 +669,16 @@ export function buildProject(options: {
   };
 
   const emittedOutputs = new Set<string>();
+  const manifest: Record<string, { bytes: number; hex: Partial<Record<TragIntegrityAlgorithm, string>>; sri: string }> = {};
+
+  const recordEmitted = (outPath: string, content: string): void => {
+    const key = settings.outputDir
+      ? relative(settings.outputDir, outPath).split(sep).join("/")
+      : relative(settings.inputDir, outPath).split(sep).join("/");
+    if (integrityAlgorithms.length > 0) {
+      manifest[key] = computeIntegrityRecord(Buffer.from(content, "utf8"), integrityAlgorithms);
+    }
+  };
 
   for (const filePath of files) {
     let sourceForFile = "";
@@ -608,13 +693,15 @@ export function buildProject(options: {
         if (!emittedOutputs.has(outputPath)) {
           emittedOutputs.add(outputPath);
           compiled.push(outputPath);
+          recordEmitted(outputPath, code);
         }
         continue;
       }
 
       const result = compile(stripFrontMatter(sourceForFile), {
         fileName: filePath,
-        sourceMap: false,
+        sourceMap: settings.sourceMap,
+        inlineSourceMap: false,
         target: settings.target,
         style: settings.style,
       });
@@ -638,18 +725,31 @@ export function buildProject(options: {
         if (libraryModuleIds.has(mod.id)) continue;
         const outPath = outputById.get(mod.id);
         if (!outPath) continue;
-        const rewritten = rewriteGraphImports(
+        let rewritten = rewriteGraphImports(
           mod.code,
           mod.imports,
           outPath,
           (id) => outputById.get(id),
           { rewriteLibraryImports: false, target: settings.target },
         );
+        if (settings.sourceMap && mod.sourceMap) {
+          const mapPath = outPath + ".map";
+          const mapName = mapPath.split("/").pop()!.split("\\").pop()!;
+          // Avoid duplicating if already present
+          if (!/\/\/# sourceMappingURL=/.test(rewritten)) {
+            rewritten = rewritten.replace(/\s*$/, "") + "\n//# sourceMappingURL=" + mapName + "\n";
+          }
+          mkdirSync(dirname(mapPath), { recursive: true });
+          writeFileSync(mapPath, mod.sourceMap, "utf8");
+          // Source maps are not listed in manifest per spec? spec says "for every emitted project file (.js, .ts, .as, .css)"
+          // so .map files are not included.
+        }
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, rewritten, "utf8");
         if (!emittedOutputs.has(outPath)) {
           emittedOutputs.add(outPath);
           compiled.push(outPath);
+          recordEmitted(outPath, rewritten);
         }
       }
     } catch (error) {
@@ -668,6 +768,16 @@ export function buildProject(options: {
       }
       continue;
     }
+  }
+
+  if (integrityAlgorithms.length > 0) {
+    const outDir = settings.outputDir ?? settings.inputDir;
+    const manifestPath = join(outDir, "trag.manifest.json");
+    mkdirSync(dirname(manifestPath), { recursive: true });
+    // Sort keys for determinism
+    const sorted: typeof manifest = {};
+    for (const k of Object.keys(manifest).sort()) sorted[k] = manifest[k]!;
+    writeFileSync(manifestPath, JSON.stringify(sorted, null, 2) + "\n", "utf8");
   }
 
   return { settings, compiled, failed, diagnostics };

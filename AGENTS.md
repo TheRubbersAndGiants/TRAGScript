@@ -10,10 +10,12 @@
 - `src/tgsproj.ts` — pure-TypeScript `.tgsproj` ZIP (store + CRC32) reader/writer.
 - `src/stdlib.ts` — embedded `trag/*` stdlib sources (keep in sync with `Lib/*.trag`).
 
-## v1.8.0 notes
+## v1.8.1 notes
 - `tragc app <entry.trag|project.tgsproj> [-o <outfile>]` is the primary native build command; `tragc exe` is a silent backwards-compatible alias.
 - `tragc run` and `tragc app` accept `.tgsproj` projects by unpacking to a temp dir and using `scripts/main.trag`.
 - `.tgsproj` is a real ZIP archive (store + CRC32, no dependencies) containing `project.json`, `world.json` (`nodes: []` by default), and `scripts/main.trag` plus any `scripts/*.trag`.
+- Project builds support optional `sourceMap?: boolean` (default `true`) in `trag.config.tgs`/`.trag`/`.json`/`package.json` and `--no-sourcemap` on `tragc <file>` / `tragc build`.
+- Project builds support optional `integrity` (`"sha256"`, `"sha384"`, `"sha512"`, or an array) in config and `--integrity <algo>` on `tragc build`; when enabled, `trag.manifest.json` is emitted in `outputDir` with `bytes`, `hex`, and W3C SRI strings for each emitted `.js`/`.ts`/`.as`/`.css` file.
 
 ## Constraints
 - Keep `bun build src/compiler.ts --target=browser` browser-safe.

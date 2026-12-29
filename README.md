@@ -4,6 +4,11 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.8.1
+
+- **Build integrity manifest (SRI):** set `integrity` in `trag.config.tgs` / `trag.config.trag` / `trag.config.json` / `package.json` (`"trag"` / `"tragscript"`) to `"sha256"`, `"sha384"`, `"sha512"`, or an array (e.g. `["sha256", "sha512"]`), or pass `--integrity <algo>` to `tragc build` (comma-separated supported, e.g. `--integrity sha256,sha512`). When enabled, `tragc build` computes digests for every emitted `.js`/`.ts`/`.as`/`.css` file and writes `trag.manifest.json` in `outputDir` with `bytes`, `hex` (`sha256`/`sha384`/`sha512`), and a W3C Subresource Integrity `sri` string (e.g. `"sha256-<base64>"`) ready for `<script type="module" src="..." integrity="...">`.
+- **Source maps:** `sourceMap?: boolean` (default `true`) in project configs controls source map emission. Use `--no-sourcemap` on `tragc <file>` or `tragc build` to disable `//# sourceMappingURL=...` output.
+
 ## v1.8.0 (Part 2)
 
 - **Primary formats:** `.tgs` (recommended) and `trag.config.tgs` (clean JSON-inspired config). `.trag`/`.tragscript` and `trag.config.json`/`package.json` remain supported.

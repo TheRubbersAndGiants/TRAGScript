@@ -283,8 +283,8 @@ describe("tragc CLI", () => {
 
     const defaultResult = runCli(["build"], defaultProject);
     expect(defaultResult).toEqual({ exitCode: 0, stdout: "", stderr: "" });
-    expect(readFileSync(join(assets, "app.js"), "utf8")).toBe('console.log("app");\n');
-    expect(readFileSync(join(assets, "nested", "part.js"), "utf8")).toBe(
+    expect(readFileSync(join(assets, "app.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("app");\n');
+    expect(readFileSync(join(assets, "nested", "part.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
       'console.log("part");\n',
     );
 
@@ -303,7 +303,7 @@ describe("tragc CLI", () => {
 
     const configuredResult = runCli(["build"], configured);
     expect(configuredResult).toEqual({ exitCode: 0, stdout: "", stderr: "" });
-    expect(readFileSync(join(configured, "public", "trag", "index.js"), "utf8")).toBe(
+    expect(readFileSync(join(configured, "public", "trag", "index.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
       'console.log("index");\n',
     );
     expect(existsSync(join(configured, "public", "trag", "vendor", "skip.js"))).toBe(false);
@@ -313,7 +313,7 @@ describe("tragc CLI", () => {
     writeFileSync(join(explicit, "scripts", "run.trag"), 'puts("run")\n');
     const explicitResult = runCli(["build", "scripts"], explicit);
     expect(explicitResult).toEqual({ exitCode: 0, stdout: "", stderr: "" });
-    expect(readFileSync(join(explicit, "scripts", "run.js"), "utf8")).toBe(
+    expect(readFileSync(join(explicit, "scripts", "run.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
       'console.log("run");\n',
     );
   });
@@ -330,7 +330,7 @@ describe("tragc CLI", () => {
     expect(diagnostics.stderr).toContain(
       `${join(dir, "src", "bad.trag")}:1:16: error: Cannot assign value of type 'String'`,
     );
-    expect(readFileSync(join(dir, "src", "good.js"), "utf8")).toBe('console.log("good");\n');
+    expect(readFileSync(join(dir, "src", "good.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("good");\n');
     expect(existsSync(join(dir, "src", "bad.js"))).toBe(false);
 
     const missing = runCli(["build", "missing"], dir);
@@ -390,7 +390,7 @@ describe("tragc CLI", () => {
         expect(portMatch).not.toBeNull();
         const port = Number(portMatch![1]);
         await waitFor(() => existsSync(output));
-        expect(readFileSync(output, "utf8")).toBe('console.log("first");\n');
+        expect(readFileSync(output, "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("first");\n');
         expect(readFileSync(join(src, "style.css"), "utf8")).toContain(
           "color: crimson;",
         );
@@ -405,7 +405,7 @@ describe("tragc CLI", () => {
         expect(html).toContain("EventSource");
 
         const appResponse = await fetch(`http://localhost:${port}/app.js`);
-        expect(await appResponse.text()).toBe('console.log("first");\n');
+        expect((await appResponse.text()).replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("first");\n');
 
         const missing = await fetch(`http://localhost:${port}/nope.txt`);
         expect(missing.status).toBe(404);
@@ -415,7 +415,7 @@ describe("tragc CLI", () => {
         await waitFor(
           () =>
             existsSync(output) &&
-            readFileSync(output, "utf8") === 'console.log("second");\n',
+            readFileSync(output, "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n") === 'console.log("second");\n',
         );
         await waitFor(() => stdout.includes("tragc: rebuilt 2 file(s)"));
         expect(stderr).toBe("");
@@ -459,7 +459,7 @@ describe("tragc CLI", () => {
       readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("tragscript");
-    expect(pkg.version).toBe("1.8.0");
+    expect(pkg.version).toBe("1.8.1");
     expect(pkg.bin).toEqual({
       tragc: "./dist/cli.js",
       lav: "./dist/lavender.js",
@@ -485,20 +485,20 @@ describe("tragc CLI", () => {
 
     const viaBun = spawnSync("bun", [cli, "--version"], { encoding: "utf8" });
     expect(viaBun.status).toBe(0);
-    expect(viaBun.stdout).toBe("tragc 1.8.0\n");
+    expect(viaBun.stdout).toBe("tragc 1.8.1\n");
 
     const nodeAvailable =
       spawnSync("node", ["--version"], { encoding: "utf8" }).status === 0;
     if (nodeAvailable) {
       const viaNode = spawnSync("node", [cli, "--version"], { encoding: "utf8" });
       expect(viaNode.status).toBe(0);
-      expect(viaNode.stdout).toBe("tragc 1.8.0\n");
+      expect(viaNode.stdout).toBe("tragc 1.8.1\n");
 
       const dir = tempDir();
       writeFileSync(join(dir, "app.trag"), 'puts("bundled")\n');
       const built = spawnSync("node", [cli, "build", dir], { encoding: "utf8" });
       expect(built.status).toBe(0);
-      expect(readFileSync(join(dir, "app.js"), "utf8")).toBe(
+      expect(readFileSync(join(dir, "app.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
         'console.log("bundled");\n',
       );
     }

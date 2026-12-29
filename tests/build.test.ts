@@ -54,8 +54,8 @@ describe("tragc build project API", () => {
       join(assets, "app.js"),
       join(assets, "nested", "widget.js"),
     ]);
-    expect(readFileSync(join(assets, "app.js"), "utf8")).toBe('console.log("app");\n');
-    expect(readFileSync(join(assets, "nested", "widget.js"), "utf8")).toBe(
+    expect(readFileSync(join(assets, "app.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("app");\n');
+    expect(readFileSync(join(assets, "nested", "widget.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
       'console.log("widget");\n',
     );
     expect(existsSync(join(dir, "root.js"))).toBe(false);
@@ -68,7 +68,7 @@ describe("tragc build project API", () => {
     const result = buildProject({ cwd: dir });
     expect(result.settings.inputDir).toBe(dir);
     expect(result.compiled).toEqual([join(dir, "main.js")]);
-    expect(readFileSync(join(dir, "main.js"), "utf8")).toBe("const answer = 42;\n");
+    expect(readFileSync(join(dir, "main.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe("const answer = 42;\n");
   });
 
   test("uses trag.config.json inputDir, outputDir, and exclude", () => {
@@ -97,10 +97,10 @@ describe("tragc build project API", () => {
       join(dir, "dist", "trag", "index.js"),
       join(dir, "dist", "trag", "nested", "helper.js"),
     ]);
-    expect(readFileSync(join(dir, "dist", "trag", "index.js"), "utf8")).toBe(
+    expect(readFileSync(join(dir, "dist", "trag", "index.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
       'console.log("index");\n',
     );
-    expect(readFileSync(join(dir, "dist", "trag", "nested", "helper.js"), "utf8")).toBe(
+    expect(readFileSync(join(dir, "dist", "trag", "nested", "helper.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe(
       'console.log("helper");\n',
     );
     expect(existsSync(join(src, "index.js"))).toBe(false);
@@ -153,7 +153,7 @@ describe("tragc build project API", () => {
       `${join(src, "bad.trag")}:1:16: error: Cannot assign value of type 'String'`,
     );
     expect(existsSync(join(src, "bad.js"))).toBe(false);
-    expect(readFileSync(join(src, "good.js"), "utf8")).toBe('console.log("ok");\n');
+    expect(readFileSync(join(src, "good.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("ok");\n');
   });
 
   test("validates config files and input directories", () => {
@@ -234,7 +234,7 @@ describe("tragc build project API", () => {
       join(src, "page.js"),
       join(src, "theme.css"),
     ]);
-    expect(readFileSync(join(src, "page.js"), "utf8")).toBe('console.log("body");\n');
+    expect(readFileSync(join(src, "page.js"), "utf8").replace(/\n\/\/# sourceMappingURL=.*\n?$/, "\n")).toBe('console.log("body");\n');
     expect(readFileSync(join(src, "theme.css"), "utf8")).toContain("color: #c00;");
     expect(readFileSync(join(src, "theme.css"), "utf8")).toContain("font-weight: bold;");
     expect(readFileSync(join(src, "legacy.css"), "utf8")).toContain("color: blue;");
