@@ -50,7 +50,7 @@ function buildAndRun(files: Record<string, string>, entry = "main.trag") {
 const SBM_LIB = readFileSync(join(import.meta.dir, "../Lib/sbm.trag"), "utf8");
 const VECTOR_LIB = readFileSync(join(import.meta.dir, "../Lib/vector.trag"), "utf8");
 
-describe("v1.8.2 DOM selector shorthands", () => {
+describe("v1.8.3 DOM selector shorthands", () => {
   test('$("#app") lowers to document.querySelector and type-checks as nullable element use', () => {
     const src = `
       function main() {
@@ -92,7 +92,7 @@ describe("v1.8.2 DOM selector shorthands", () => {
   });
 });
 
-describe("v1.8.2 trag/sbm", () => {
+describe("v1.8.3 trag/sbm", () => {
   test("parseSbm handles sbm1!r+g22 -> #ff1600 and sbm2!r,g,r,g", () => {
     const { run } = buildAndRun({
       "main.trag": `
@@ -160,7 +160,7 @@ puts(svg.includes("#00ff00"))
 });
 
 
-describe("v1.8.2 stdlib module resolution", () => {
+describe("v1.8.3 stdlib module resolution", () => {
   test("trag/sbm and trag/vector resolve as embedded modules", () => {
     const sbm = compile('import { parseSbm, toSbm, sbmToSvg } from "trag/sbm"\nconst p = parseSbm("sbm1!r")\nputs(p.width)\n', { fileName: "main.trag" });
     expect(sbm.code).toContain("parseSbm");
@@ -168,7 +168,7 @@ describe("v1.8.2 stdlib module resolution", () => {
     expect(vec.code).toContain("isInFrustum");
   });
 });
-describe("v1.8.2 trag/vector", () => {
+describe("v1.8.3 trag/vector", () => {
   test("isInFrustum detects AABB intersection", () => {
     const { run } = buildAndRun({
       "main.trag": `

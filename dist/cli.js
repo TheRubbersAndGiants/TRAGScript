@@ -188175,7 +188175,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.8.2";
+var VERSION = "1.8.3";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 

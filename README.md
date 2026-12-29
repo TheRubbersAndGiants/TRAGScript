@@ -4,7 +4,7 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
-## v1.8.2
+## v1.8.3
 
 - **DOM selector shorthands:** `$("#id")` / `$(".btn")` lower to `document.querySelector(...)` (typed as `HTMLElement?` / `HTMLElement | null`) and work with optional chaining like `$("#btn")?.addEventListener("click", handler)`. `$$(".item")` lowers to `Array.from(document.querySelectorAll(...))` (typed as `HTMLElement[]`).
 - **Selector string prefix:** `$"#id"`, `$".btn"`, `$'anima-player'`, and `$'...'`/`$"..."` (including `#{...}` interpolation inside `$"..."`) lower directly to `document.querySelector(...)`. `$` remains a normal identifier prefix when followed by identifier characters (e.g. `$count`).
