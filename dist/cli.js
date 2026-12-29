@@ -183626,7 +183626,7 @@ export function dump(value: dynamic): dynamic {
 var sbm_default = `// Sunlit Bitmap (SBM) helpers for TRAGScript.
 // Format: sbm<width>!<pixels>
 // Import with: import { parseSbm, toSbm, sbmToSvg } from "trag/sbm"
-// Spec: https://github.com
+// Spec: https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm
 
 const SBM_PRESETS: dynamic = {
   r: { r: 255, g: 0, b: 0, a: 255 },
@@ -183890,7 +183890,7 @@ export function sbmToSvg(source: String, pixelSize: int = 16, customHex: String 
 var vector_default = `// TRAG-Vector (.tvec / .fla) helpers for TRAGScript.
 // 100% browser-safe. Node/Bun-only APIs are guarded at runtime.
 // Import with: import { isInFrustum, parseTvecManifest, createTvecPlayer, compileFla } from "trag/vector"
-// Spec: https://github.com
+// Spec: https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm
 
 function toNum(value: dynamic, fallback: dynamic = 0): double {
   const n = Number(value)
@@ -184051,7 +184051,7 @@ export function compileFla(flaPath: String, outTvecPath: String): dynamic {
       args: ["compile", src, "-o", out],
       stdout: "",
       stderr: "compileFla is only available in Node/Bun runtimes",
-      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
     }
   }
 
@@ -184066,7 +184066,7 @@ export function compileFla(flaPath: String, outTvecPath: String): dynamic {
         args: ["compile", src, "-o", out],
         stdout: "",
         stderr: "require() is unavailable in this runtime",
-        hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+        hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
       }
     }
     const cp = req("node:child_process")
@@ -184083,7 +184083,7 @@ export function compileFla(flaPath: String, outTvecPath: String): dynamic {
         args: ["compile", src, "-o", out],
         stdout: String(result?.stdout ?? ""),
         stderr: String(result?.stderr ?? errObj?.message ?? "trag-vector not found"),
-        hint: "trag-vector CLI was not found on PATH. Install it from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector (then ensure \`trag-vector\` is available).",
+        hint: "trag-vector CLI was not found on PATH. Install it from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector (then ensure \`trag-vector\` is available).",
         error: String(errObj?.message ?? errObj),
       }
     }
@@ -184094,7 +184094,7 @@ export function compileFla(flaPath: String, outTvecPath: String): dynamic {
       args: ["compile", src, "-o", out],
       stdout: String(result?.stdout ?? ""),
       stderr: String(result?.stderr ?? (errObj?.message ?? "")),
-      hint: result?.status === 0 ? "" : "If compilation failed, ensure trag-vector is installed from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and supports: trag-vector compile <input.fla> -o <output.tvec>",
+      hint: result?.status === 0 ? "" : "If compilation failed, ensure trag-vector is installed from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and supports: trag-vector compile <input.fla> -o <output.tvec>",
       error: errObj ? String(errObj?.message ?? errObj) : null,
     }
   } catch (e) {
@@ -184106,7 +184106,7 @@ export function compileFla(flaPath: String, outTvecPath: String): dynamic {
       args: ["compile", src, "-o", out],
       stdout: "",
       stderr: String(err?.message ?? err),
-      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
       error: String(err?.message ?? err),
     }
   }

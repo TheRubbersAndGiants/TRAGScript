@@ -14,8 +14,8 @@
 - Built-in DOM selector shorthands: `$("#id")` / `$(".btn")` lowers to `document.querySelector(...)` (typed `HTMLElement?`), `$$(".item")` lowers to `Array.from(document.querySelectorAll(...))` (typed `HTMLElement[]`).
 - Selector string prefix: `$"#id"`, `$".btn"`, `$'...'` (including `#{...}` interpolation in `$"..."`) lower to `document.querySelector(...)`.
 - `$` remains a normal identifier prefix when followed by identifier chars (e.g. `$count`).
-- `trag/sbm` (`Lib/sbm.trag`) provides Sunlit Bitmap helpers: `parseSbm`, `toSbm`, `sbmToSvg` (https://github.com/TheRubbersAndGiants/TRAG-Vector).
-- `trag/vector` (`Lib/vector.trag`) provides TRAG-Vector helpers: `isInFrustum`, `parseTvecManifest`, `createTvecPlayer`, `compileFla` (Node/Bun shell-out to `trag-vector` CLI, browser-safe) (https://github.com).
+- `trag/sbm` (`Lib/sbm.trag`) provides Sunlit Bitmap helpers: `parseSbm`, `toSbm`, `sbmToSvg` (https://github.com).
+- `trag/vector` (`Lib/vector.trag`) provides TRAG-Vector helpers: `isInFrustum`, `parseTvecManifest`, `createTvecPlayer`, `compileFla` (Node/Bun shell-out to `trag-vector` CLI, browser-safe) (https://github.com/TheRubbersAndGiants/TRAG-Vector).
 
 ## v1.8.1 notes
 - `tragc app <entry.trag|project.tgsproj> [-o <outfile>]` is the primary native build command; `tragc exe` is a silent backwards-compatible alias.
