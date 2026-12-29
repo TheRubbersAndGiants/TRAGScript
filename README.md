@@ -47,7 +47,7 @@ score += 5
 puts("#{name} has #{score} points")
 ```
 
-Use `const` for values that never change and `var` (or `let`) for mutable values. Common types include `int`, `double`, `float`, `bool`, `String`, arrays like `int[]`, and `dynamic` (written `*` or `dynamic`) when a value can be anything.
+Use `const` (or `let`) for values that never change and `var` for mutable values. Common types include `int`, `double`, `float`, `bool`, `String`, arrays like `int[]`, and `dynamic` (written `*` or `dynamic`) when a value can be anything.
 
 ### 3. Functions and control flow
 
