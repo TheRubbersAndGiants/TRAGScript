@@ -4,6 +4,13 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.8.2
+
+- **DOM selector shorthands:** `$("#id")` / `$(".btn")` lower to `document.querySelector(...)` (typed as `HTMLElement?` / `HTMLElement | null`) and work with optional chaining like `$("#btn")?.addEventListener("click", handler)`. `$$(".item")` lowers to `Array.from(document.querySelectorAll(...))` (typed as `HTMLElement[]`).
+- **Selector string prefix:** `$"#id"`, `$".btn"`, `$'anima-player'`, and `$'...'`/`$"..."` (including `#{...}` interpolation inside `$"..."`) lower directly to `document.querySelector(...)`. `$` remains a normal identifier prefix when followed by identifier characters (e.g. `$count`).
+- **`trag/sbm` (Sunlit Bitmap, https://github.com):** `Lib/sbm.trag` + embedded stdlib module for the Sunlit Bitmap (`sbm<width>!<pixels>`) format. Supports all 13 presets (`r`,`o`,`y`,`g`,`t`,`u`,`i`,`v`,`p`,`h`,`l`,`w`,`x`), channel modifiers (`r+g22` -> `#ff1600`, `w-r50`, clamped 0..255), raw `#rrggbb`/`#rrggbbaa` colors, and `'s'` custom preset via `customHex`. Exports `parseSbm(source, customHex="")`, `toSbm(width, pixels, customHex="")`, and `sbmToSvg(source, pixelSize=16, customHex="")`.
+- **`trag/vector` (TRAG-Vector `.tvec` / `.fla`, https://github.com/TheRubbersAndGiants/TRAG-Vector):** `Lib/vector.trag` + embedded stdlib module (100% browser-safe). Exports `isInFrustum(bounds, viewport)`, `parseTvecManifest(jsonOrObj)`, `createTvecPlayer(options)` (`play`/`pause`/`seek`/`step`/`visibleLayers`), and `compileFla(flaPath, outTvecPath)` which shells out to the `trag-vector` CLI in Node/Bun with a clear install hint when unavailable.
+
 ## v1.8.1
 
 - **Build integrity manifest (SRI):** set `integrity` in `trag.config.tgs` / `trag.config.trag` / `trag.config.json` / `package.json` (`"trag"` / `"tragscript"`) to `"sha256"`, `"sha384"`, `"sha512"`, or an array (e.g. `["sha256", "sha512"]`), or pass `--integrity <algo>` to `tragc build` (comma-separated supported, e.g. `--integrity sha256,sha512`). When enabled, `tragc build` computes digests for every emitted `.js`/`.ts`/`.as`/`.css` file and writes `trag.manifest.json` in `outputDir` with `bytes`, `hex` (`sha256`/`sha384`/`sha512`), and a W3C Subresource Integrity `sri` string (e.g. `"sha256-<base64>"`) ready for `<script type="module" src="..." integrity="...">`.

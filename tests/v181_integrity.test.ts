@@ -51,7 +51,7 @@ afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("v1.8.1 build integrity manifest", () => {
+describe("v1.8.2 build integrity manifest", () => {
   test("default tragc build does not emit trag.manifest.json", () => {
     const dir = tempDir();
     writeFile(join(dir, "trag.config.tgs"), "inputDir: src\noutputDir: dist\n");
@@ -176,7 +176,7 @@ describe("v1.8.1 build integrity manifest", () => {
   });
 });
 
-describe("v1.8.1 sourceMap config/flag", () => {
+describe("v1.8.2 sourceMap config/flag", () => {
   test("sourceMap: false in trag.config.tgs omits sourceMappingURL comment in build output", () => {
     const dir = tempDir();
     writeFile(join(dir, "trag.config.tgs"), "inputDir: src\noutputDir: dist\nsourceMap: false\n");

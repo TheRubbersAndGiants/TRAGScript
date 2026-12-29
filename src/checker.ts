@@ -95,7 +95,9 @@ export type BuiltinName =
   | "dump"
   | "measure"
   | "Fact"
-  | "Message";
+  | "Message"
+  | "$"
+  | "$$";
 export type CollectionHelperName =
   | "each"
   | "forEach"
@@ -854,6 +856,23 @@ function createBuiltinScope(): Scope {
   addFn("measure", [DOUBLE], INT, 0);
   addFn("Fact", [BOOL, STRING], VOID, 1);
   addFn("Message", [DYNAMIC], VOID, 1);
+  // DOM selector shorthands
+  scope.define({
+    kind: "function",
+    name: "$",
+    params: [STRING],
+    minArgs: 1,
+    returnType: nullableType(instanceType("HTMLElement")),
+    builtin: "$",
+  });
+  scope.define({
+    kind: "function",
+    name: "$$",
+    params: [STRING],
+    minArgs: 1,
+    returnType: arrayType(instanceType("HTMLElement")),
+    builtin: "$$",
+  });
   // membership helpers (internal)
   scope.define({ kind: "function", name: "__in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" as any });
   scope.define({ kind: "function", name: "__not_in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" as any });

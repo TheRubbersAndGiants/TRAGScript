@@ -1,0 +1,224 @@
+// TRAG-Vector (.tvec / .fla) helpers for TRAGScript.
+// 100% browser-safe. Node/Bun-only APIs are guarded at runtime.
+// Import with: import { isInFrustum, parseTvecManifest, createTvecPlayer, compileFla } from "trag/vector"
+// Spec: https://github.com
+
+function toNum(value: dynamic, fallback: dynamic = 0): double {
+  const n = Number(value)
+  if (Number.isFinite(n)) { return n }
+  return Number(fallback) || 0
+}
+
+function normalizeBounds(bounds: dynamic): dynamic {
+  const b = bounds && typeof bounds === "object" ? bounds : {}
+  const width = Math.max(0, toNum(b.width ?? b.w ?? 0, 0))
+  const height = Math.max(0, toNum(b.height ?? b.h ?? 0, 0))
+  return {
+    x: toNum(b.x ?? 0, 0),
+    y: toNum(b.y ?? 0, 0),
+    width: width,
+    height: height,
+  }
+}
+
+export function isInFrustum(bounds: dynamic, viewport: dynamic): bool {
+  const a = normalizeBounds(bounds)
+  const v = normalizeBounds(viewport)
+  return !(
+    a.x + a.width <= v.x ||
+    v.x + v.width <= a.x ||
+    a.y + a.height <= v.y ||
+    v.y + v.height <= a.y
+  )
+}
+
+export function parseTvecManifest(jsonOrObj: dynamic): dynamic {
+  var obj: dynamic = jsonOrObj
+  if (typeof jsonOrObj === "string") {
+    obj = JSON.parse(jsonOrObj)
+  }
+  if (!obj || typeof obj !== "object") {
+    throw new Error("Invalid .tvec manifest: expected object or JSON string")
+  }
+
+  const width = Math.max(0, toNum(obj.width ?? obj.w ?? 0, 0))
+  const height = Math.max(0, toNum(obj.height ?? obj.h ?? 0, 0))
+  const fpsRaw = toNum(obj.fps ?? obj.frameRate ?? 24, 24)
+  const fps = fpsRaw > 0 ? fpsRaw : 24
+  const frameCountRaw = toNum(obj.frameCount ?? obj.frames ?? obj.frame_count ?? 0, 0)
+  const frameCount = Math.max(0, Math.floor(frameCountRaw))
+  const bounds = normalizeBounds(obj.bounds ?? { x: 0, y: 0, width: width, height: height })
+
+  const rawLayers = Array.isArray(obj.layers) ? obj.layers : []
+  const layers: dynamic[] = []
+  var i = 0
+  while (i < rawLayers.length) {
+    const layer = rawLayers[i] ?? {}
+    const name = String(layer.name ?? ("layer_" + i))
+    const layerBounds = normalizeBounds(layer.bounds ?? { x: 0, y: 0, width: width, height: height })
+    layers.push({
+      name: name,
+      visible: layer.visible !== false,
+      bounds: layerBounds,
+      frames: Array.isArray(layer.frames) ? layer.frames : [],
+      index: i,
+    })
+    i = i + 1
+  }
+
+  return {
+    width: width,
+    height: height,
+    fps: fps,
+    frameCount: frameCount,
+    bounds: bounds,
+    layers: layers,
+  }
+}
+
+export function createTvecPlayer(options: dynamic): dynamic {
+  const opts = options && typeof options === "object" ? options : {}
+  const manifest = parseTvecManifest(opts.manifest ?? opts.tvec ?? { width: 0, height: 0, fps: 24, frameCount: 0, layers: [] })
+  var frame = Math.max(0, Math.floor(toNum(opts.frame ?? 0, 0)))
+  var playing = opts.playing === true
+  var fps = toNum(opts.fps ?? manifest.fps ?? 24, 24)
+  if (fps <= 0) { fps = 24 }
+  var accMs: double = 0.0
+
+  function clampFrame(value: dynamic): int {
+    const maxFrame = Math.max(0, Math.floor(toNum(manifest.frameCount, 0)) - 1)
+    const n = Math.floor(toNum(value, 0))
+    if (n < 0) { return 0 }
+    if (n > maxFrame) { return maxFrame }
+    return n
+  }
+
+  frame = manifest.frameCount > 0 ? clampFrame(frame) : 0
+
+  var player: dynamic = null
+  player = {
+    manifest: manifest,
+    play: function() { playing = true; return player },
+    pause: function() { playing = false; return player },
+    isPlaying: function() { return playing },
+    frame: function() { return frame },
+    fps: function() { return fps },
+    setFps: function(value: dynamic) {
+      const n = toNum(value, fps)
+      if (n > 0) { fps = n }
+      return player
+    },
+    seek: function(value: dynamic) {
+      frame = manifest.frameCount > 0 ? clampFrame(value) : 0
+      accMs = 0
+      return player
+    },
+    step: function(dtMs: dynamic = 0) {
+      if (!playing || manifest.frameCount <= 0) { return frame }
+      accMs = accMs + Math.max(0, toNum(dtMs, 0))
+      const frameMs = 1000 / fps
+      while (accMs >= frameMs) {
+        accMs = accMs - frameMs
+        const next = frame + 1
+        const last = Math.max(0, Math.floor(toNum(manifest.frameCount, 0)) - 1)
+        frame = next > last ? 0 : next
+      }
+      return frame
+    },
+    visibleLayers: function(viewport: dynamic) {
+      const v = viewport ? normalizeBounds(viewport) : normalizeBounds(manifest.bounds)
+      const out: dynamic[] = []
+      const layers = Array.isArray(manifest.layers) ? manifest.layers : []
+      for (const layer of layers) {
+        if (!layer || layer.visible === false) { continue }
+        if (isInFrustum(layer.bounds ?? manifest.bounds, v)) {
+          out.push(layer)
+        }
+      }
+      return out
+    },
+  }
+
+  return player
+}
+
+export function compileFla(flaPath: String, outTvecPath: String): dynamic {
+  const src = String(flaPath ?? "")
+  const out = String(outTvecPath ?? "")
+  if (src.length === 0 || out.length === 0) {
+    throw new Error("compileFla(flaPath, outTvecPath) requires both paths")
+  }
+
+  // Browser-safe guard: only attempt to shell out in Node/Bun.
+  const g: dynamic = globalThis
+  const proc: dynamic = g?.process
+  const isNodeLike = !!(proc && proc.versions && (proc.versions.node || proc.versions.bun))
+
+  if (!isNodeLike) {
+    return {
+      ok: false,
+      code: null,
+      command: "trag-vector",
+      args: ["compile", src, "-o", out],
+      stdout: "",
+      stderr: "compileFla is only available in Node/Bun runtimes",
+      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+    }
+  }
+
+  try {
+    // Dynamic require to stay browser-safe at module evaluation time.
+    const req: dynamic = Function("return typeof require !== 'undefined' ? require : null")()
+    if (!req) {
+      return {
+        ok: false,
+        code: null,
+        command: "trag-vector",
+        args: ["compile", src, "-o", out],
+        stdout: "",
+        stderr: "require() is unavailable in this runtime",
+        hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+      }
+    }
+    const cp = req("node:child_process")
+    const result = cp.spawnSync("trag-vector", ["compile", src, "-o", out], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    const errObj: dynamic = result?.error
+    if (errObj && (errObj.code === "ENOENT" || String(errObj.message ?? "").includes("ENOENT"))) {
+      return {
+        ok: false,
+        code: null,
+        command: "trag-vector",
+        args: ["compile", src, "-o", out],
+        stdout: String(result?.stdout ?? ""),
+        stderr: String(result?.stderr ?? errObj?.message ?? "trag-vector not found"),
+        hint: "trag-vector CLI was not found on PATH. Install it from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector (then ensure `trag-vector` is available).",
+        error: String(errObj?.message ?? errObj),
+      }
+    }
+    return {
+      ok: result?.status === 0 && !errObj,
+      code: result?.status ?? null,
+      command: "trag-vector",
+      args: ["compile", src, "-o", out],
+      stdout: String(result?.stdout ?? ""),
+      stderr: String(result?.stderr ?? (errObj?.message ?? "")),
+      hint: result?.status === 0 ? "" : "If compilation failed, ensure trag-vector is installed from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and supports: trag-vector compile <input.fla> -o <output.tvec>",
+      error: errObj ? String(errObj?.message ?? errObj) : null,
+    }
+  } catch (e) {
+    const err: dynamic = e
+    return {
+      ok: false,
+      code: null,
+      command: "trag-vector",
+      args: ["compile", src, "-o", out],
+      stdout: "",
+      stderr: String(err?.message ?? err),
+      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+      error: String(err?.message ?? err),
+    }
+  }
+}

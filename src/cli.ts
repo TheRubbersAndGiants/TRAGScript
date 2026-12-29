@@ -40,7 +40,7 @@ import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.8.1";
+const VERSION = "1.8.2";
 
 const USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]

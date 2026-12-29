@@ -32,6 +32,8 @@ import redSource from "../Lib/red.trag" with { type: "text" };
 import cobolSource from "../Lib/cobol.trag" with { type: "text" };
 import speedcodeSource from "../Lib/speedcode.trag" with { type: "text" };
 import contractSource from "../Lib/contract.trag" with { type: "text" };
+import sbmSource from "../Lib/sbm.trag" with { type: "text" };
+import vectorSource from "../Lib/vector.trag" with { type: "text" };
 
 /** Keys are `Lib`-relative module paths without `.trag`/`.tragscript`. */
 export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
@@ -63,6 +65,8 @@ export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
   ["cobol", cobolSource],
   ["speedcode", speedcodeSource],
   ["contract", contractSource],
+  ["sbm", sbmSource],
+  ["vector", vectorSource],
 ]);
 
 export const EMBEDDED_LIBRARY_NAMES: readonly string[] = [...EMBEDDED_LIBRARY_SOURCES.keys()];

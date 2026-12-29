@@ -250,7 +250,9 @@ export class Lexer {
       const ch = this.peek();
       let token: Token;
 
-      if (isIdentifierStart(ch)) {
+      if (ch === "$" && (this.peek(1) === '"' || this.peek(1) === "'")) {
+        token = this.scanString(start, sawNewline, true);
+      } else if (isIdentifierStart(ch)) {
         token = this.scanIdentifier(start, sawNewline);
       } else if (isDigit(ch) || (ch === "." && isDigit(this.peek(1)))) {
         token = this.scanNumber(start, sawNewline);
@@ -1024,9 +1026,13 @@ export class Lexer {
     };
   }
 
-  private scanString(start: SourceLocation, sawNewline: boolean): Token {
-    const quote = this.peek() as '"' | "'";
+  private scanString(start: SourceLocation, sawNewline: boolean, selector = false): Token {
     const startIndex = this.index;
+    if (selector) {
+      // consume '$' prefix
+      this.advance();
+    }
+    const quote = this.peek() as '"' | "'";
     const isTriple = this.peek(1) === quote && this.peek(2) === quote;
     if (isTriple) {
       this.advance();
@@ -1059,7 +1065,7 @@ export class Lexer {
         }
         flushText();
         if (isTriple) this.dedentTripleStringParts(parts);
-        const info: StringLiteralInfo = { quote, parts };
+        const info: StringLiteralInfo = { quote, parts, ...(selector ? { selector: true } : {}) };
         return {
           kind: "string",
           lexeme: this.source.slice(startIndex, this.index),

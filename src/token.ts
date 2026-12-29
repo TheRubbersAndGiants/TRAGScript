@@ -166,6 +166,8 @@ export interface NumericLiteralInfo {
 export interface StringLiteralInfo {
   quote: '"' | "'";
   parts: StringPartToken[];
+  /** True for DOM selector shorthand strings like `$"#id"` / `$'.btn'`. */
+  selector?: boolean;
 }
 
 export interface Token {

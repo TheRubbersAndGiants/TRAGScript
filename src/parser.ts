@@ -3401,6 +3401,7 @@ export class Parser {
     }
 
     if (token.kind === "string") {
+      if (token.string?.selector) return this.parseSelectorStringToken(token);
       return this.parseStringToken(token);
     }
 
@@ -3627,6 +3628,23 @@ export class Parser {
       callee,
       args,
       span: { start: start.span.start, end },
+    };
+  }
+
+  private parseSelectorStringToken(token: Token): CallExpression {
+    const arg = this.parseStringToken(token);
+    const callee: MemberExpression = {
+      kind: "MemberExpression",
+      object: { kind: "Identifier", name: "document", span: token.span },
+      property: "querySelector",
+      propertySpan: token.span,
+      span: token.span,
+    };
+    return {
+      kind: "CallExpression",
+      callee,
+      args: [arg],
+      span: token.span,
     };
   }
 

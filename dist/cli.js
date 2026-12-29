@@ -168784,6 +168784,22 @@ function createBuiltinScope() {
   addFn("measure", [DOUBLE], INT, 0);
   addFn("Fact", [BOOL, STRING], VOID, 1);
   addFn("Message", [DYNAMIC], VOID, 1);
+  scope.define({
+    kind: "function",
+    name: "$",
+    params: [STRING],
+    minArgs: 1,
+    returnType: nullableType(instanceType("HTMLElement")),
+    builtin: "$"
+  });
+  scope.define({
+    kind: "function",
+    name: "$$",
+    params: [STRING],
+    minArgs: 1,
+    returnType: arrayType(instanceType("HTMLElement")),
+    builtin: "$$"
+  });
   scope.define({ kind: "function", name: "__in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" });
   scope.define({ kind: "function", name: "__not_in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" });
   for (const [name, alias] of [["SQRT", "sqrt"], ["SIN", "sin"], ["COS", "cos"], ["EXP", "exp"], ["LOG", "log"], ["ABS", "abs"]]) {
@@ -176736,7 +176752,9 @@ ${this.indent(level)}}`;
         const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
         const prop = expr.property;
         const zeroArgBuiltins = { hex: "hexEncode", unhex: "hexDecode", base32: "base32Encode", unbase32: "base32Decode", base58: "base58Encode", unbase58: "base58Decode", base64: "base64Encode", unbase64: "base64Decode", base64url: "base64UrlEncode", unbase64url: "base64UrlDecode" };
-        if (Object.hasOwn(zeroArgBuiltins, prop))
+        const objType = this.info.expressionTypes.get(expr.object);
+        const isStringLike = !!objType && objType.kind === "String";
+        if (isStringLike && Object.hasOwn(zeroArgBuiltins, prop))
           return { code: `${this.ensureHelper(zeroArgBuiltins[prop])}(${object})`, precedence: PRECEDENCE.POSTFIX };
         if (prop === "sha1")
           return { code: `await ${this.ensureHelper("shaHex")}(${object}, "SHA-1")`, precedence: PRECEDENCE.UNARY };
@@ -177066,6 +177084,12 @@ ${this.indent(level)}}`,
       return { code: `(${raw})`, precedence: PRECEDENCE.PRIMARY };
     }
     if (target?.kind === "builtin") {
+      if (target.name === "$") {
+        return { code: `document.querySelector(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
+      }
+      if (target.name === "$$") {
+        return { code: `Array.from(document.querySelectorAll(${argsArr[0] ?? '""'}))`, precedence: PRECEDENCE.POSTFIX };
+      }
       if (target.name === "sleep" || target.name === "wait") {
         return {
           code: `${this.ensureHelper("sleep")}(${args})`,
@@ -177538,7 +177562,9 @@ class Lexer {
       }
       const ch = this.peek();
       let token;
-      if (isIdentifierStart(ch)) {
+      if (ch === "$" && (this.peek(1) === '"' || this.peek(1) === "'")) {
+        token = this.scanString(start, sawNewline, true);
+      } else if (isIdentifierStart(ch)) {
         token = this.scanIdentifier(start, sawNewline);
       } else if (isDigit(ch) || ch === "." && isDigit(this.peek(1))) {
         token = this.scanNumber(start, sawNewline);
@@ -178257,9 +178283,12 @@ class Lexer {
       numeric
     };
   }
-  scanString(start, sawNewline) {
-    const quote = this.peek();
+  scanString(start, sawNewline, selector = false) {
     const startIndex = this.index;
+    if (selector) {
+      this.advance();
+    }
+    const quote = this.peek();
     const isTriple = this.peek(1) === quote && this.peek(2) === quote;
     if (isTriple) {
       this.advance();
@@ -178289,7 +178318,7 @@ class Lexer {
         flushText();
         if (isTriple)
           this.dedentTripleStringParts(parts);
-        const info = { quote, parts };
+        const info = { quote, parts, ...selector ? { selector: true } : {} };
         return {
           kind: "string",
           lexeme: this.source.slice(startIndex, this.index),
@@ -181555,6 +181584,8 @@ class Parser {
       return node;
     }
     if (token.kind === "string") {
+      if (token.string?.selector)
+        return this.parseSelectorStringToken(token);
       return this.parseStringToken(token);
     }
     if (token.kind === "regex") {
@@ -181756,6 +181787,22 @@ class Parser {
       callee,
       args,
       span: { start: start.span.start, end }
+    };
+  }
+  parseSelectorStringToken(token) {
+    const arg = this.parseStringToken(token);
+    const callee = {
+      kind: "MemberExpression",
+      object: { kind: "Identifier", name: "document", span: token.span },
+      property: "querySelector",
+      propertySpan: token.span,
+      span: token.span
+    };
+    return {
+      kind: "CallExpression",
+      callee,
+      args: [arg],
+      span: token.span
     };
   }
   parseStringToken(token) {
@@ -183575,6 +183622,497 @@ export function dump(value: dynamic): dynamic {
 }
 `;
 
+// Lib/sbm.trag
+var sbm_default = `// Sunlit Bitmap (SBM) helpers for TRAGScript.
+// Format: sbm<width>!<pixels>
+// Import with: import { parseSbm, toSbm, sbmToSvg } from "trag/sbm"
+// Spec: https://github.com
+
+const SBM_PRESETS: dynamic = {
+  r: { r: 255, g: 0, b: 0, a: 255 },
+  o: { r: 255, g: 165, b: 0, a: 255 },
+  y: { r: 255, g: 255, b: 0, a: 255 },
+  g: { r: 0, g: 255, b: 0, a: 255 },
+  t: { r: 0, g: 128, b: 128, a: 255 },
+  u: { r: 0, g: 0, b: 128, a: 255 },
+  i: { r: 75, g: 0, b: 130, a: 255 },
+  v: { r: 238, g: 130, b: 238, a: 255 },
+  p: { r: 128, g: 0, b: 128, a: 255 },
+  h: { r: 165, g: 42, b: 42, a: 255 },
+  l: { r: 0, g: 0, b: 0, a: 255 },
+  w: { r: 255, g: 255, b: 255, a: 255 },
+  x: { r: 0, g: 0, b: 0, a: 0 },
+}
+const SBM_PRESET_KEYS: dynamic = ["r","o","y","g","t","u","i","v","p","h","l","w","x"]
+
+const HEX_DIGITS = "0123456789abcdef"
+
+function clampByte(value: dynamic): int {
+  const n = Math.round(Number(value))
+  if (n < 0) { return 0 }
+  if (n > 255) { return 255 }
+  return n
+}
+
+function hexByte(value: dynamic): String {
+  const b = clampByte(value)
+  return HEX_DIGITS.charAt(Math.floor(b / 16)) + HEX_DIGITS.charAt(b % 16)
+}
+
+function rgbaToHex(r: dynamic, g: dynamic, b: dynamic, a: dynamic = 255): String {
+  const alpha = clampByte(a)
+  const base = "#" + hexByte(r) + hexByte(g) + hexByte(b)
+  if (alpha === 255) { return base }
+  return base + hexByte(alpha)
+}
+
+function rgbaToCss(r: dynamic, g: dynamic, b: dynamic, a: dynamic = 255): String {
+  const alpha = clampByte(a)
+  if (alpha === 255) { return "rgb(" + clampByte(r) + "," + clampByte(g) + "," + clampByte(b) + ")" }
+  const alphaNum = alpha / 255
+  // trim trailing zeros a bit
+  const alphaStr = String(Math.round(alphaNum * 1000) / 1000)
+  return "rgba(" + clampByte(r) + "," + clampByte(g) + "," + clampByte(b) + "," + alphaStr + ")"
+}
+
+function normalizeHexColor(input: String): String {
+  var value = String(input).trim()
+  if (value.startsWith("#")) { value = value.slice(1) }
+  if (value.length === 3) {
+    value = value.charAt(0) + value.charAt(0) + value.charAt(1) + value.charAt(1) + value.charAt(2) + value.charAt(2)
+  }
+  if (value.length === 6) { return "#" + value.toLowerCase() }
+  if (value.length === 8) { return "#" + value.toLowerCase() }
+  throw new Error("Invalid hex color: " + input)
+}
+
+function parseHexColor(input: String): dynamic {
+  const norm = normalizeHexColor(input)
+  const raw = norm.slice(1)
+  const r = parseInt(raw.slice(0, 2), 16)
+  const g = parseInt(raw.slice(2, 4), 16)
+  const b = parseInt(raw.slice(4, 6), 16)
+  const a = raw.length === 8 ? parseInt(raw.slice(6, 8), 16) : 255
+  if (isNaN(r) || isNaN(g) || isNaN(b) || isNaN(a)) {
+    throw new Error("Invalid hex color: " + input)
+  }
+  return { r: r, g: g, b: b, a: a }
+}
+
+function parseCustomHex(customHex: String): dynamic {
+  const value = String(customHex ?? "").trim()
+  if (value.length === 0) {
+    return { r: 0, g: 0, b: 0, a: 255 }
+  }
+  return parseHexColor(value)
+}
+
+function applyChannelMod(color: dynamic, channel: String, delta: dynamic): void {
+  const d = Number(delta)
+  if (channel === "r") { color.r = clampByte(color.r + d) }
+  else if (channel === "g") { color.g = clampByte(color.g + d) }
+  else if (channel === "b") { color.b = clampByte(color.b + d) }
+  else if (channel === "a") { color.a = clampByte(color.a + d) }
+  else { throw new Error("Unknown color channel: " + channel) }
+}
+
+function parsePixelToken(token: String, customHex: String): dynamic {
+  const t = String(token).trim()
+  if (t.length === 0) { throw new Error("Empty SBM pixel token") }
+
+  if (t.startsWith("#")) {
+    const c = parseHexColor(t)
+    return {
+      r: c.r,
+      g: c.g,
+      b: c.b,
+      a: c.a,
+      hex: rgbaToHex(c.r, c.g, c.b, c.a),
+      rgba: rgbaToCss(c.r, c.g, c.b, c.a),
+    }
+  }
+
+  const presetKey = t.charAt(0).toLowerCase()
+  var base: dynamic = null
+  if (presetKey === "s") {
+    base = parseCustomHex(customHex)
+  } else if (SBM_PRESETS[presetKey]) {
+    const p = SBM_PRESETS[presetKey]
+    base = { r: p.r, g: p.g, b: p.b, a: p.a }
+  } else {
+    throw new Error("Unknown SBM color preset: " + presetKey)
+  }
+
+  var i = 1
+  while (i < t.length) {
+    const op = t.charAt(i)
+    if (op !== "+" && op !== "-") {
+      throw new Error("Invalid SBM modifier in token: " + t)
+    }
+    i = i + 1
+    if (i >= t.length) { throw new Error("Incomplete SBM modifier in token: " + t) }
+    const channel = t.charAt(i).toLowerCase()
+    i = i + 1
+    var numStr = ""
+    while (i < t.length) {
+      const ch = t.slice(i, i + 1)
+      if (ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9") {
+        numStr = numStr + ch
+        i = i + 1
+      } else {
+        break
+      }
+    }
+    if (numStr.length === 0) { throw new Error("Missing SBM modifier amount in token: " + t) }
+    const amount = parseInt(numStr, 10)
+    const delta = op === "-" ? -amount : amount
+    applyChannelMod(base, channel, delta)
+  }
+
+  return {
+    r: clampByte(base.r),
+    g: clampByte(base.g),
+    b: clampByte(base.b),
+    a: clampByte(base.a),
+    hex: rgbaToHex(base.r, base.g, base.b, base.a),
+    rgba: rgbaToCss(base.r, base.g, base.b, base.a),
+  }
+}
+
+export function parseSbm(source: String, customHex: String = ""): dynamic {
+  const raw = String(source).trim()
+  if (!raw.startsWith("sbm")) {
+    throw new Error("Invalid SBM source: missing 'sbm' prefix")
+  }
+  const bang = String(raw).indexOf("!")
+  if (bang < 0) {
+    throw new Error("Invalid SBM source: missing '!' separator")
+  }
+  const widthStr = raw.slice(3, bang).trim()
+  const width = parseInt(widthStr, 10)
+  if (isNaN(width) || width <= 0) {
+    throw new Error("Invalid SBM width: " + widthStr)
+  }
+  const pixelPart = raw.slice(bang + 1).trim()
+  const tokens = pixelPart.length === 0 ? [] : pixelPart.split(",").map((p) => p.trim()).filter((p) => p.length > 0)
+  const pixels: dynamic[] = []
+  for (const token of tokens) {
+    pixels.push(parsePixelToken(token, customHex))
+  }
+  const height = pixels.length === 0 ? 0 : Math.ceil(pixels.length / width)
+  return { width: width, height: height, pixels: pixels }
+}
+
+function pixelToToken(pixel: dynamic, customHex: String = ""): String {
+  if (pixel == null) { return "x" }
+  if (typeof pixel === "string") {
+    const s = String(pixel).trim()
+    if (s.length === 0) { return "x" }
+    return s
+  }
+  const r = clampByte(pixel.r ?? 0)
+  const g = clampByte(pixel.g ?? 0)
+  const b = clampByte(pixel.b ?? 0)
+  const a = clampByte(pixel.a ?? 255)
+  // Use custom 's' when it matches the provided custom hex.
+  const custom = String(customHex ?? "").trim()
+  if (custom.length > 0) {
+    try {
+      const c = parseHexColor(custom)
+      if (c.r === r && c.g === g && c.b === b && c.a === a) { return "s" }
+    } catch (e) {
+      // ignore invalid custom
+    }
+  }
+  // Match presets exactly
+  for (const key of SBM_PRESET_KEYS) {
+    const p = SBM_PRESETS[key]
+    if (p && p.r === r && p.g === g && p.b === b && p.a === a) {
+      return String(key)
+    }
+  }
+  return rgbaToHex(r, g, b, a)
+}
+
+export function toSbm(width: int, pixels: dynamic[], customHex: String = ""): String {
+  const w = Math.floor(Number(width))
+  if (!Number.isFinite(w) || w <= 0) {
+    throw new Error("Invalid SBM width: " + width)
+  }
+  const list = Array.isArray(pixels) ? pixels : []
+  const tokens: String[] = []
+  for (const pixel of list) {
+    tokens.push(pixelToToken(pixel, customHex))
+  }
+  return "sbm" + w + "!" + tokens.join(",")
+}
+
+function escapeXml(text: String): String {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;")
+}
+
+export function sbmToSvg(source: String, pixelSize: int = 16, customHex: String = ""): String {
+  const parsed = parseSbm(source, customHex)
+  const size = Math.max(1, Math.floor(Number(pixelSize) || 16))
+  const width = Number(parsed.width ?? 0)
+  const height = Number(parsed.height ?? 0)
+  const pixels = Array.isArray(parsed.pixels) ? parsed.pixels : []
+  const svgWidth = width * size
+  const svgHeight = height * size
+  var out = "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"" + svgWidth + "\\" height=\\"" + svgHeight + "\\" viewBox=\\"0 0 " + svgWidth + " " + svgHeight + "\\" shape-rendering=\\"crispEdges\\">"
+  var i = 0
+  while (i < pixels.length) {
+    const pixel = pixels[i]
+    const x = (i % width) * size
+    const y = Math.floor(i / width) * size
+    const fill = pixel?.a === 0 ? "none" : String(pixel?.hex ?? "#000000")
+    const opacity = pixel?.a === 0 ? 0 : (Number(pixel?.a ?? 255) / 255)
+    if (opacity > 0) {
+      out = out + "<rect x=\\"" + x + "\\" y=\\"" + y + "\\" width=\\"" + size + "\\" height=\\"" + size + "\\" fill=\\"" + escapeXml(fill) + "\\""
+      if (opacity < 1) {
+        out = out + " fill-opacity=\\"" + String(Math.round(opacity * 1000) / 1000) + "\\""
+      }
+      out = out + "/>"
+    }
+    i = i + 1
+  }
+  out = out + "</svg>"
+  return out
+}
+`;
+
+// Lib/vector.trag
+var vector_default = `// TRAG-Vector (.tvec / .fla) helpers for TRAGScript.
+// 100% browser-safe. Node/Bun-only APIs are guarded at runtime.
+// Import with: import { isInFrustum, parseTvecManifest, createTvecPlayer, compileFla } from "trag/vector"
+// Spec: https://github.com
+
+function toNum(value: dynamic, fallback: dynamic = 0): double {
+  const n = Number(value)
+  if (Number.isFinite(n)) { return n }
+  return Number(fallback) || 0
+}
+
+function normalizeBounds(bounds: dynamic): dynamic {
+  const b = bounds && typeof bounds === "object" ? bounds : {}
+  const width = Math.max(0, toNum(b.width ?? b.w ?? 0, 0))
+  const height = Math.max(0, toNum(b.height ?? b.h ?? 0, 0))
+  return {
+    x: toNum(b.x ?? 0, 0),
+    y: toNum(b.y ?? 0, 0),
+    width: width,
+    height: height,
+  }
+}
+
+export function isInFrustum(bounds: dynamic, viewport: dynamic): bool {
+  const a = normalizeBounds(bounds)
+  const v = normalizeBounds(viewport)
+  return !(
+    a.x + a.width <= v.x ||
+    v.x + v.width <= a.x ||
+    a.y + a.height <= v.y ||
+    v.y + v.height <= a.y
+  )
+}
+
+export function parseTvecManifest(jsonOrObj: dynamic): dynamic {
+  var obj: dynamic = jsonOrObj
+  if (typeof jsonOrObj === "string") {
+    obj = JSON.parse(jsonOrObj)
+  }
+  if (!obj || typeof obj !== "object") {
+    throw new Error("Invalid .tvec manifest: expected object or JSON string")
+  }
+
+  const width = Math.max(0, toNum(obj.width ?? obj.w ?? 0, 0))
+  const height = Math.max(0, toNum(obj.height ?? obj.h ?? 0, 0))
+  const fpsRaw = toNum(obj.fps ?? obj.frameRate ?? 24, 24)
+  const fps = fpsRaw > 0 ? fpsRaw : 24
+  const frameCountRaw = toNum(obj.frameCount ?? obj.frames ?? obj.frame_count ?? 0, 0)
+  const frameCount = Math.max(0, Math.floor(frameCountRaw))
+  const bounds = normalizeBounds(obj.bounds ?? { x: 0, y: 0, width: width, height: height })
+
+  const rawLayers = Array.isArray(obj.layers) ? obj.layers : []
+  const layers: dynamic[] = []
+  var i = 0
+  while (i < rawLayers.length) {
+    const layer = rawLayers[i] ?? {}
+    const name = String(layer.name ?? ("layer_" + i))
+    const layerBounds = normalizeBounds(layer.bounds ?? { x: 0, y: 0, width: width, height: height })
+    layers.push({
+      name: name,
+      visible: layer.visible !== false,
+      bounds: layerBounds,
+      frames: Array.isArray(layer.frames) ? layer.frames : [],
+      index: i,
+    })
+    i = i + 1
+  }
+
+  return {
+    width: width,
+    height: height,
+    fps: fps,
+    frameCount: frameCount,
+    bounds: bounds,
+    layers: layers,
+  }
+}
+
+export function createTvecPlayer(options: dynamic): dynamic {
+  const opts = options && typeof options === "object" ? options : {}
+  const manifest = parseTvecManifest(opts.manifest ?? opts.tvec ?? { width: 0, height: 0, fps: 24, frameCount: 0, layers: [] })
+  var frame = Math.max(0, Math.floor(toNum(opts.frame ?? 0, 0)))
+  var playing = opts.playing === true
+  var fps = toNum(opts.fps ?? manifest.fps ?? 24, 24)
+  if (fps <= 0) { fps = 24 }
+  var accMs: double = 0.0
+
+  function clampFrame(value: dynamic): int {
+    const maxFrame = Math.max(0, Math.floor(toNum(manifest.frameCount, 0)) - 1)
+    const n = Math.floor(toNum(value, 0))
+    if (n < 0) { return 0 }
+    if (n > maxFrame) { return maxFrame }
+    return n
+  }
+
+  frame = manifest.frameCount > 0 ? clampFrame(frame) : 0
+
+  var player: dynamic = null
+  player = {
+    manifest: manifest,
+    play: function() { playing = true; return player },
+    pause: function() { playing = false; return player },
+    isPlaying: function() { return playing },
+    frame: function() { return frame },
+    fps: function() { return fps },
+    setFps: function(value: dynamic) {
+      const n = toNum(value, fps)
+      if (n > 0) { fps = n }
+      return player
+    },
+    seek: function(value: dynamic) {
+      frame = manifest.frameCount > 0 ? clampFrame(value) : 0
+      accMs = 0
+      return player
+    },
+    step: function(dtMs: dynamic = 0) {
+      if (!playing || manifest.frameCount <= 0) { return frame }
+      accMs = accMs + Math.max(0, toNum(dtMs, 0))
+      const frameMs = 1000 / fps
+      while (accMs >= frameMs) {
+        accMs = accMs - frameMs
+        const next = frame + 1
+        const last = Math.max(0, Math.floor(toNum(manifest.frameCount, 0)) - 1)
+        frame = next > last ? 0 : next
+      }
+      return frame
+    },
+    visibleLayers: function(viewport: dynamic) {
+      const v = viewport ? normalizeBounds(viewport) : normalizeBounds(manifest.bounds)
+      const out: dynamic[] = []
+      const layers = Array.isArray(manifest.layers) ? manifest.layers : []
+      for (const layer of layers) {
+        if (!layer || layer.visible === false) { continue }
+        if (isInFrustum(layer.bounds ?? manifest.bounds, v)) {
+          out.push(layer)
+        }
+      }
+      return out
+    },
+  }
+
+  return player
+}
+
+export function compileFla(flaPath: String, outTvecPath: String): dynamic {
+  const src = String(flaPath ?? "")
+  const out = String(outTvecPath ?? "")
+  if (src.length === 0 || out.length === 0) {
+    throw new Error("compileFla(flaPath, outTvecPath) requires both paths")
+  }
+
+  // Browser-safe guard: only attempt to shell out in Node/Bun.
+  const g: dynamic = globalThis
+  const proc: dynamic = g?.process
+  const isNodeLike = !!(proc && proc.versions && (proc.versions.node || proc.versions.bun))
+
+  if (!isNodeLike) {
+    return {
+      ok: false,
+      code: null,
+      command: "trag-vector",
+      args: ["compile", src, "-o", out],
+      stdout: "",
+      stderr: "compileFla is only available in Node/Bun runtimes",
+      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+    }
+  }
+
+  try {
+    // Dynamic require to stay browser-safe at module evaluation time.
+    const req: dynamic = Function("return typeof require !== 'undefined' ? require : null")()
+    if (!req) {
+      return {
+        ok: false,
+        code: null,
+        command: "trag-vector",
+        args: ["compile", src, "-o", out],
+        stdout: "",
+        stderr: "require() is unavailable in this runtime",
+        hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+      }
+    }
+    const cp = req("node:child_process")
+    const result = cp.spawnSync("trag-vector", ["compile", src, "-o", out], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    const errObj: dynamic = result?.error
+    if (errObj && (errObj.code === "ENOENT" || String(errObj.message ?? "").includes("ENOENT"))) {
+      return {
+        ok: false,
+        code: null,
+        command: "trag-vector",
+        args: ["compile", src, "-o", out],
+        stdout: String(result?.stdout ?? ""),
+        stderr: String(result?.stderr ?? errObj?.message ?? "trag-vector not found"),
+        hint: "trag-vector CLI was not found on PATH. Install it from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector (then ensure \`trag-vector\` is available).",
+        error: String(errObj?.message ?? errObj),
+      }
+    }
+    return {
+      ok: result?.status === 0 && !errObj,
+      code: result?.status ?? null,
+      command: "trag-vector",
+      args: ["compile", src, "-o", out],
+      stdout: String(result?.stdout ?? ""),
+      stderr: String(result?.stderr ?? (errObj?.message ?? "")),
+      hint: result?.status === 0 ? "" : "If compilation failed, ensure trag-vector is installed from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and supports: trag-vector compile <input.fla> -o <output.tvec>",
+      error: errObj ? String(errObj?.message ?? errObj) : null,
+    }
+  } catch (e) {
+    const err: dynamic = e
+    return {
+      ok: false,
+      code: null,
+      command: "trag-vector",
+      args: ["compile", src, "-o", out],
+      stdout: "",
+      stderr: String(err?.message ?? err),
+      hint: "Install the trag-vector CLI from https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/TRAG-Vector and run in Node/Bun.",
+      error: String(err?.message ?? err),
+    }
+  }
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -183604,7 +184142,9 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["red", red_default],
   ["cobol", cobol_default],
   ["speedcode", speedcode_default],
-  ["contract", contract_default]
+  ["contract", contract_default],
+  ["sbm", sbm_default],
+  ["vector", vector_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -187635,7 +188175,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.8.1";
+var VERSION = "1.8.2";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 
