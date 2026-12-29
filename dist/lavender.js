@@ -19,11 +19,96 @@ function writeJsonFile(path, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + `
 `, "utf8");
 }
+function configPathFor(cwd) {
+  for (const name of ["trag.config.tgs", "trag.config.trag", "trag.config.json"]) {
+    const p = join(cwd, name);
+    if (existsSync(p))
+      return p;
+  }
+  return join(cwd, "trag.config.tgs");
+}
+function parseSimpleConfig(source) {
+  const stripped = source.replace(/(^|\n)\s*\/\/[^\n]*/g, "$1").replace(/(^|\n)\s*#[^\n]*/g, "$1").trim();
+  if (!stripped)
+    return {};
+  try {
+    return JSON.parse(stripped);
+  } catch {}
+  const jsonish = stripped.replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3').replace(/,\s*([}\]])/g, "$1");
+  try {
+    return JSON.parse(jsonish);
+  } catch {}
+  const out = {};
+  for (const rawLine of stripped.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/,+$/, "");
+    if (!line || line === "{" || line === "}")
+      continue;
+    const m = /^([A-Za-z_$][A-Za-z0-9_$-]*|"(?:[^"\\]|\\.)*")\s*:\s*(.*)$/.exec(line);
+    if (!m)
+      continue;
+    let key = m[1];
+    if (key.startsWith('"') && key.endsWith('"'))
+      key = key.slice(1, -1);
+    let v = m[2].trim();
+    if (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'"))
+      v = v.slice(1, -1);
+    else if (v === "true")
+      v = true;
+    else if (v === "false")
+      v = false;
+    else if (v === "null")
+      v = null;
+    else if (/^-?\d+(?:\.\d+)?$/.test(v))
+      v = Number(v);
+    else if (v.startsWith("{") || v.startsWith("[")) {
+      try {
+        v = JSON.parse(v.replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3').replace(/,\s*([}\]])/g, "$1"));
+      } catch {}
+    }
+    out[key] = v;
+  }
+  return out;
+}
 function readTragConfig(cwd) {
-  return readJsonFile(join(cwd, "trag.config.json")) ?? {};
+  const p = configPathFor(cwd);
+  if (!existsSync(p))
+    return readJsonFile(join(cwd, "trag.config.json")) ?? {};
+  const raw = readFileSync(p, "utf8");
+  if (p.endsWith(".json")) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  return parseSimpleConfig(raw);
+}
+function formatTragConfig(config) {
+  const lines = [];
+  const order = ["inputDir", "outputDir", "target", "style", "main", "exclude", "dependencies"];
+  const keys = [...order.filter((k) => config[k] !== undefined), ...Object.keys(config).filter((k) => !order.includes(k))];
+  for (const key of keys) {
+    const value = config[key];
+    if (value === undefined)
+      continue;
+    if (typeof value === "string")
+      lines.push(`${key}: ${JSON.stringify(value)}`);
+    else if (typeof value === "number" || typeof value === "boolean" || value === null)
+      lines.push(`${key}: ${JSON.stringify(value)}`);
+    else
+      lines.push(`${key}: ${JSON.stringify(value)}`);
+  }
+  return lines.join(`
+`) + `
+`;
 }
 function writeTragConfig(cwd, config) {
-  writeJsonFile(join(cwd, "trag.config.json"), config);
+  const p = configPathFor(cwd);
+  mkdirSync(dirname(p), { recursive: true });
+  if (p.endsWith(".json"))
+    writeJsonFile(p, config);
+  else
+    writeFileSync(p, formatTragConfig(config), "utf8");
 }
 function readLock(cwd) {
   return readJsonFile(join(cwd, "lav.lock.json")) ?? { lockVersion: 1, dependencies: {} };
@@ -79,10 +164,15 @@ function initProject(cwd, opts = {}) {
   const root = resolve(cwd, opts.dir ?? ".");
   ensureDir(root);
   const created = [];
-  const configPath = join(root, "trag.config.json");
-  if (opts.force || !existsSync(configPath)) {
-    const config = opts.web ? { inputDir: "assets/trag", outputDir: "dist", dependencies: {} } : { inputDir: "src", outputDir: "dist", dependencies: {} };
-    writeTragConfig(root, config);
+  const configName = opts.json ? "trag.config.json" : "trag.config.tgs";
+  const configPath = join(root, configName);
+  const hasAnyConfig = existsSync(join(root, "trag.config.tgs")) || existsSync(join(root, "trag.config.trag")) || existsSync(join(root, "trag.config.json"));
+  if (opts.force || !hasAnyConfig) {
+    const config = opts.web ? { inputDir: "assets/trag", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} } : { inputDir: "src", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} };
+    if (opts.json)
+      writeJsonFile(configPath, config);
+    else
+      writeFileSync(configPath, formatTragConfig(config), "utf8");
     created.push(configPath);
   }
   if (opts.web) {
@@ -104,7 +194,7 @@ function initProject(cwd, opts = {}) {
 `, "utf8");
       created.push(htmlPath);
     }
-    const appPath = join(root, "assets", "trag", "app.trag");
+    const appPath = join(root, "assets", "trag", "app.tgs");
     if (opts.force || !existsSync(appPath)) {
       ensureDir(dirname(appPath));
       writeFileSync(appPath, `export function main(): void {
@@ -116,14 +206,15 @@ main()
       created.push(appPath);
     }
   } else {
-    const mainPath = join(root, "src", "main.trag");
+    const mainPath = join(root, "src", "main.tgs");
     if (opts.force || !existsSync(mainPath)) {
       ensureDir(dirname(mainPath));
-      writeFileSync(mainPath, `export function main(): void {
-  println("Hello from TRAGScript")
+      writeFileSync(mainPath, `var x = 0
+loop {
+  x += 1
+  puts(x)
+  break if x == 5
 }
-
-main()
 `, "utf8");
       created.push(mainPath);
     }
@@ -230,15 +321,15 @@ function removeDependency(cwd, name) {
 }
 
 // src/lavender.ts
-var VERSION = "1.7.0";
+var VERSION = "1.8.0";
 var USAGE = `Usage: lav <command> [options]
        lavender <command> [options]
 
 Commands:
-  init [dir] [--web] [--force]   Scaffold a TRAGScript project
-  add <spec> [--npm]             Add a dependency (GitHub/local path/npm)
-  install, i                     Install dependencies from trag.config.json
-  remove <name>, rm <name>       Remove a dependency
+  init [dir] [--web] [--json] [--force]   Scaffold a TRAGScript project
+  add <spec> [--npm]                       Add a dependency (GitHub/local path/npm)
+  install, i                               Install dependencies from trag.config.tgs/.json
+  remove <name>, rm <name>                 Remove a dependency
 
 Options:
   -h, --help                     Show this help
@@ -247,6 +338,7 @@ Options:
 Examples:
   lav init
   lav init my-app --web
+  lav init --json
   lav add owner/repo
   lav add owner/repo#v1.0.0
   lav add file:../my-lib
@@ -275,11 +367,14 @@ function main(argv, io = {}) {
         let dir;
         let web = false;
         let force = false;
+        let json = false;
         for (const a of args) {
           if (a === "--web")
             web = true;
           else if (a === "--force" || a === "-f")
             force = true;
+          else if (a === "--json")
+            json = true;
           else if (a === "--help" || a === "-h") {
             stdout(USAGE);
             return 0;
@@ -295,7 +390,7 @@ function main(argv, io = {}) {
             return 1;
           }
         }
-        const created = initProject(cwd, { dir, web, force });
+        const created = initProject(cwd, { dir, web, force, json });
         if (created.length === 0) {
           stdout(`Nothing to do (files already exist, use --force to overwrite).
 `);

@@ -9,16 +9,16 @@ import {
   removeDependency,
 } from "./pkg.ts";
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 
 const USAGE = `Usage: lav <command> [options]
        lavender <command> [options]
 
 Commands:
-  init [dir] [--web] [--force]   Scaffold a TRAGScript project
-  add <spec> [--npm]             Add a dependency (GitHub/local path/npm)
-  install, i                     Install dependencies from trag.config.json
-  remove <name>, rm <name>       Remove a dependency
+  init [dir] [--web] [--json] [--force]   Scaffold a TRAGScript project
+  add <spec> [--npm]                       Add a dependency (GitHub/local path/npm)
+  install, i                               Install dependencies from trag.config.tgs/.json
+  remove <name>, rm <name>                 Remove a dependency
 
 Options:
   -h, --help                     Show this help
@@ -27,6 +27,7 @@ Options:
 Examples:
   lav init
   lav init my-app --web
+  lav init --json
   lav add owner/repo
   lav add owner/repo#v1.0.0
   lav add file:../my-lib
@@ -60,15 +61,17 @@ export function main(argv: string[], io: Io = {}): number {
         let dir: string | undefined;
         let web = false;
         let force = false;
+        let json = false;
         for (const a of args) {
           if (a === "--web") web = true;
           else if (a === "--force" || a === "-f") force = true;
+          else if (a === "--json") json = true;
           else if (a === "--help" || a === "-h") { stdout(USAGE); return 0; }
           else if (a.startsWith("-")) { stderr(`lav: unknown option '${a}'\n`); return 1; }
           else if (!dir) dir = a;
           else { stderr(`lav: unexpected argument '${a}'\n`); return 1; }
         }
-        const created = initProject(cwd, { dir, web, force });
+        const created = initProject(cwd, { dir, web, force, json });
         if (created.length === 0) {
           stdout("Nothing to do (files already exist, use --force to overwrite).\n");
         } else {

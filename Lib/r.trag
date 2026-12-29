@@ -1,0 +1,65 @@
+export function seq(from: double, to: double, by: double = 1): double[] {
+  const out: double[] = []
+  if (by == 0) return out
+  if (by > 0) {
+    var i = from
+    while (i <= to) { out.push(i); i += by }
+  } else {
+    var i = from
+    while (i >= to) { out.push(i); i += by }
+  }
+  return out
+}
+
+export function mean(values: double[]): double {
+  if (values.length == 0) return 0
+  var total: double = 0
+  for (const v of values) total += v
+  return total / values.length
+}
+
+export function median(values: double[]): double {
+  if (values.length == 0) return 0
+  const sorted = values.slice().sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 == 1) return sorted[mid]
+  return (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+export function variance(values: double[]): double {
+  if (values.length == 0) return 0
+  const m = mean(values)
+  var total: double = 0
+  for (const v of values) {
+    const d = v - m
+    total += d * d
+  }
+  return total / values.length
+}
+
+export function sd(values: double[]): double {
+  return Math.sqrt(variance(values))
+}
+
+export function quantile(values: double[], q: double): double {
+  if (values.length == 0) return 0
+  const sorted = values.slice().sort((a, b) => a - b)
+  const pos = (sorted.length - 1) * q
+  const base = Math.floor(pos)
+  const rest = pos - base
+  const next = sorted[base + 1]
+  if (next == null) return sorted[base]
+  return sorted[base] + rest * (next - sorted[base])
+}
+
+export function vecAdd(a: double[], b: double[]): double[] {
+  const n = Math.min(a.length, b.length)
+  const out: double[] = []
+  var i = 0
+  while (i < n) { out.push(a[i] + b[i]); i += 1 }
+  return out
+}
+
+export function vecMul(a: double[], scalar: double): double[] {
+  return a.map((v) => v * scalar)
+}

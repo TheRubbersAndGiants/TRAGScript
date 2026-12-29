@@ -1,0 +1,22 @@
+export function probe(value: dynamic): dynamic {
+  console.log(value)
+  return value
+}
+
+export function rejoin(values: dynamic[]): String {
+  return values.map((v) => String(v)).join("")
+}
+
+export function either(cond: bool, a: dynamic, b: dynamic): dynamic {
+  return cond ? a : b
+}
+
+export function all(values: dynamic[]): bool {
+  for (const v of values) if (!v) return false
+  return true
+}
+
+export function any(values: dynamic[]): bool {
+  for (const v of values) if (v) return true
+  return false
+}

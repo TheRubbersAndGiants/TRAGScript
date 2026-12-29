@@ -3,6 +3,7 @@
   "name": "TRAGScript",
   "scopeName": "source.tragscript",
   "fileTypes": [
+    "tgs",
     "trag",
     "tragscript"
   ],

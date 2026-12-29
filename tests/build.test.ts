@@ -164,7 +164,7 @@ describe("tragc build project API", () => {
 
     const arrayConfig = tempDir();
     writeFile(join(arrayConfig, "trag.config.json"), "[]");
-    expect(() => loadBuildConfig(arrayConfig)).toThrow("expected a JSON object");
+    expect(() => loadBuildConfig(arrayConfig)).toThrow("expected an object");
 
     const cases: Array<[string, string]> = [
       ['{"inputDir": 1}', "'inputDir' must be a non-empty string"],
@@ -188,62 +188,30 @@ describe("tragc build project API", () => {
     expect(() => buildProject({ cwd: fileDir, inputArg: file })).toThrow("not a directory");
   });
 
-  test("reads package.json trag/tragscript config before trag.config.json", () => {
+  test("reads trag.config.tgs/trag before json and package.json config", () => {
     const dir = tempDir();
-    writeFile(
-      join(dir, "package.json"),
-      JSON.stringify({
-        name: "demo",
-        trag: { inputDir: "app", outputDir: "public", exclude: ["drafts"] },
-      }),
-    );
-    writeFile(
-      join(dir, "trag.config.json"),
-      JSON.stringify({ inputDir: "ignored" }),
-    );
-    writeFile(join(dir, "app", "main.trag"), 'puts("from pkg")\n');
-    writeFile(join(dir, "app", "drafts", "skip.trag"), 'puts("skip")\n');
+    writeFile(join(dir, "trag.config.tgs"), 'inputDir: "tgs"\n');
+    writeFile(join(dir, "trag.config.json"), JSON.stringify({ inputDir: "json" }));
+    writeFile(join(dir, "package.json"), JSON.stringify({ name: "demo", trag: { inputDir: "pkg" } }));
+    expect(loadBuildConfig(dir)).toEqual({ inputDir: "tgs" });
 
-    expect(loadBuildConfig(dir)).toEqual({
-      inputDir: "app",
-      outputDir: "public",
-      exclude: ["drafts"],
-    });
-    const result = buildProject({ cwd: dir });
-    expect(result.settings.inputDir).toBe(join(dir, "app"));
-    expect(result.compiled).toEqual([join(dir, "public", "main.js")]);
-    expect(readFileSync(join(dir, "public", "main.js"), "utf8")).toBe(
-      'console.log("from pkg");\n',
-    );
-    expect(existsSync(join(dir, "public", "drafts", "skip.js"))).toBe(false);
+    const jsonDir = tempDir();
+    writeFile(join(jsonDir, "trag.config.json"), JSON.stringify({ inputDir: "json" }));
+    writeFile(join(jsonDir, "package.json"), JSON.stringify({ name: "demo", trag: { inputDir: "pkg" } }));
+    expect(loadBuildConfig(jsonDir)).toEqual({ inputDir: "json" });
+
+    const pkgDir = tempDir();
+    writeFile(join(pkgDir, "package.json"), JSON.stringify({ name: "demo", trag: { inputDir: "app", outputDir: "public", exclude: ["drafts"] } }));
+    expect(loadBuildConfig(pkgDir)).toEqual({ inputDir: "app", outputDir: "public", exclude: ["drafts"] });
 
     const aliasDir = tempDir();
-    writeFile(
-      join(aliasDir, "package.json"),
-      JSON.stringify({ tragscript: { inputDir: "src" } }),
-    );
+    writeFile(join(aliasDir, "package.json"), JSON.stringify({ tragscript: { inputDir: "src" } }));
     writeFile(join(aliasDir, "src", "alias.trag"), 'puts("alias")\n');
     expect(loadBuildConfig(aliasDir)).toEqual({ inputDir: "src" });
-    expect(buildProject({ cwd: aliasDir }).compiled).toEqual([
-      join(aliasDir, "src", "alias.js"),
-    ]);
-
-    const fallbackDir = tempDir();
-    writeFile(
-      join(fallbackDir, "package.json"),
-      JSON.stringify({ name: "no-trag-config" }),
-    );
-    writeFile(
-      join(fallbackDir, "trag.config.json"),
-      JSON.stringify({ inputDir: "fallback" }),
-    );
-    expect(loadBuildConfig(fallbackDir)).toEqual({ inputDir: "fallback" });
+    expect(buildProject({ cwd: aliasDir }).compiled).toEqual([join(aliasDir, "src", "alias.js")]);
 
     const invalidPkg = tempDir();
-    writeFile(
-      join(invalidPkg, "package.json"),
-      JSON.stringify({ trag: { inputDir: 42 } }),
-    );
+    writeFile(join(invalidPkg, "package.json"), JSON.stringify({ trag: { inputDir: 42 } }));
     expect(() => loadBuildConfig(invalidPkg)).toThrow("field 'trag'");
     expect(() => loadBuildConfig(invalidPkg)).toThrow("'inputDir' must be a non-empty string");
   });

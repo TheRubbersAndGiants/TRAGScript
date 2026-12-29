@@ -1,0 +1,16 @@
+export function sqrt(x: double): double { return Math.sqrt(x) }
+export function sin(x: double): double { return Math.sin(x) }
+export function cos(x: double): double { return Math.cos(x) }
+export function exp(x: double): double { return Math.exp(x) }
+export function log(x: double): double { return Math.log(x) }
+export function abs(x: double): double { return Math.abs(x) }
+
+export function evalPoly(coeffs: double[], x: double): double {
+  var total = 0
+  var i = 0
+  while (i < coeffs.length) {
+    total += coeffs[i] * Math.pow(x, i)
+    i += 1
+  }
+  return total
+}

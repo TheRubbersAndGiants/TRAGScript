@@ -77,7 +77,7 @@ describe("v1.5.0 switch command", () => {
     expect(result.source).toContain("function greet(name: String): String");
     expect(result.source).toContain('is "Trag"');
     expect(result.source).toContain("say(name)");
-    expect(result.source).toContain('from "./foo.trag"');
+    expect(result.source).toContain('from "./foo.tgs"');
 
     // Compile a self-contained subset (the import target doesn't exist).
     const compilable = convertSource(
@@ -186,9 +186,9 @@ describe("v1.5.0 switch command", () => {
     const out = join(dir, "out");
     const result = runCli(["switch", dir, "--out", out], dir);
     expect(result.exitCode).toBe(0);
-    expect(existsSync(join(out, "main.trag"))).toBe(true);
-    expect(existsSync(join(out, "nested", "tool.trag"))).toBe(true);
-    const converted = readFileSync(join(out, "main.trag"), "utf8");
+    expect(existsSync(join(out, "main.tgs"))).toBe(true);
+    expect(existsSync(join(out, "nested", "tool.tgs"))).toBe(true);
+    const converted = readFileSync(join(out, "main.tgs"), "utf8");
     expect(converted).toContain("double");
     expect(converted).toContain("say(n)");
     expect(result.stdout).toContain("converted");
@@ -383,11 +383,11 @@ describe("v1.5.0 metadata and browser safety", () => {
   it("bumps package and VS Code versions", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
     const vscode = JSON.parse(readFileSync(join(REPO_ROOT, "editors/vscode/package.json"), "utf8")) as { version: string };
-    expect(pkg.version).toBe("1.7.0");
-    expect(vscode.version).toBe("1.7.0");
+    expect(pkg.version).toBe("1.8.0");
+    expect(vscode.version).toBe("1.8.0");
     const version = runCliProcess(["--version"]);
     expect(version.status).toBe(0);
-    expect(version.stdout.trim()).toBe("tragc 1.7.0");
+    expect(version.stdout.trim()).toBe("tragc 1.8.0");
   });
 
   it("bundles the compiler for browsers", () => {

@@ -35,3 +35,11 @@ export function formatDuration(ms: double): String {
 export function elapsedSince(startMs: double): double {
   return Date.now() - startMs
 }
+
+export function parseIso(isoStr: String): int {
+  return Date.parse(isoStr)
+}
+
+export function toIsoDate(ms: double): String {
+  return new Date(ms).toISOString()
+}

@@ -7,21 +7,25 @@ import {
   type ModuleInterface,
   type SemanticInfo,
 } from "./checker.ts";
-import { generate, generateWithSourceMap, rewriteModuleSpecifier } from "./codegen.ts";
+import { generate, generateWithSourceMap, rewriteModuleSpecifier, type CodeGeneratorOptions } from "./codegen.ts";
 import { CompileError, attachSourceLine, type Diagnostic } from "./diagnostics.ts";
 import { tokenize } from "./lexer.ts";
 import { parse } from "./parser.ts";
 import { EMBEDDED_LIBRARY_SOURCES } from "./stdlib.ts";
 
-export const MODULE_EXTENSIONS = [".trag", ".tragscript"] as const;
+export const MODULE_EXTENSIONS = [".tgs", ".trag", ".tragscript"] as const;
 
 export function hasModuleExtension(path: string): boolean {
-  if (path.endsWith(".d.trag")) return false;
-  return path.endsWith(".trag") || path.endsWith(".tragscript");
+  if (path.endsWith(".d.trag") || path.endsWith(".d.tgs")) return false;
+  return (
+    path.endsWith(".tgs") ||
+    path.endsWith(".trag") ||
+    path.endsWith(".tragscript")
+  );
 }
 
 export function isModuleExtension(extension: string): boolean {
-  return extension === ".trag" || extension === ".tragscript";
+  return extension === ".tgs" || extension === ".trag" || extension === ".tragscript";
 }
 
 export function stripModuleExtension(path: string): string | undefined {
@@ -30,6 +34,12 @@ export function stripModuleExtension(path: string): string | undefined {
   }
   if (path.endsWith(".d.trag")) {
     return path.slice(0, -".d.trag".length);
+  }
+  if (path.endsWith(".d.tgs")) {
+    return path.slice(0, -".d.tgs".length);
+  }
+  if (path.endsWith(".tgs")) {
+    return path.slice(0, -".tgs".length);
   }
   if (path.endsWith(".trag")) {
     return path.slice(0, -".trag".length);
@@ -224,7 +234,7 @@ export function rewriteGraphImports(
   imports: ModuleGraphImport[],
   thisOutputPath: string,
   outputPathForId: (id: string) => string | undefined,
-  options: { rewriteLibraryImports?: boolean } = {},
+  options: { rewriteLibraryImports?: boolean; target?: string } = {},
 ): string {
   let out = code;
   const thisDir = dirnamePosix(thisOutputPath);
@@ -235,7 +245,7 @@ export function rewriteGraphImports(
     if (!targetPath) continue;
     const fromSpec =
       imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
-        ? rewriteModuleSpecifier(imp.specifier)
+        ? rewriteModuleSpecifier(imp.specifier, options.target)
         : imp.specifier;
     let rel = relativePosix(thisDir, targetPath).split("/").join("/");
     const isRelative = rel === "." || rel === ".." || rel.startsWith("./") || rel.startsWith("../");
@@ -298,6 +308,8 @@ export interface ModuleCompileOptions {
   sourceMap?: boolean;
   /** Append the source map as an inline data URL comment (default true). */
   inlineSourceMap?: boolean;
+  target?: "es2022" | "es2023" | "es2024" | "es2025" | "es2026" | "ts" | "ts7.1.2" | "as" | "as3" | "as2";
+  style?: "expanded" | "compressed" | "baremin";
 }
 
 function isPlaceholderFileName(fileName: string): boolean {
@@ -396,7 +408,7 @@ function collectAmbientPrelude(projectRoot: string, host: ModuleHost): Statement
         }
       }
     } catch (error) {
-      // Surface bad .d.trag files.
+      // Surface bad .d.trag/.d.tgs files.
       throw error;
     }
   };
@@ -661,14 +673,17 @@ export function compileModuleGraph(
     }
     info.warnings = warnings;
     const wantMap = Boolean(options.sourceMap);
+    const genOpts = {
+      fileName: diagnosticName,
+      sourceMap: wantMap,
+      inlineSourceMap: options.inlineSourceMap !== false,
+      sourceContent: moduleSource,
+      target: options.target,
+      style: options.style,
+    } as const;
     const generated = wantMap
-      ? generateWithSourceMap(ast, info, {
-          fileName: diagnosticName,
-          sourceMap: true,
-          inlineSourceMap: options.inlineSourceMap !== false,
-          sourceContent: moduleSource,
-        })
-      : { code: generate(ast, info, { fileName: diagnosticName }), sourceMap: undefined };
+      ? generateWithSourceMap(ast, info, genOpts)
+      : { code: generate(ast, info, genOpts), sourceMap: undefined };
     const result: CompiledModule = {
       code: generated.code,
       ...(generated.sourceMap ? { sourceMap: generated.sourceMap } : {}),

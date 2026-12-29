@@ -190,6 +190,14 @@ export class Parser {
         body.push(this.parseImportDeclaration());
         continue;
       }
+      if ((((this.current() as any).kind === "from") || ((this.current() as any).lexeme === "from")) && (this.peek().kind === "string")) {
+        body.push(this.parseFromImportDeclaration());
+        continue;
+      }
+      if ((this.current() as any).lexeme === "in" && (this.peek() as any).lexeme === "a") {
+        body.push(this.parseNaturalLoopStatement());
+        continue;
+      }
       body.push(this.parseStatement());
     }
 
@@ -281,6 +289,21 @@ export class Parser {
       return `'${token.lexeme}' is a reserved keyword in TRAGScript and cannot be used as an identifier`;
     }
     return undefined;
+  }
+
+  private peekAhead(n: number): Token | undefined {
+    return this.tokens[this.pos + n];
+  }
+
+  private matchLeftArrow(): boolean {
+    const t = this.current();
+    const n = this.peek();
+    if (t.kind === "<" && n.kind === "-" && !n.leadingNewline && (n.span.start.offset === t.span.end.offset)) {
+      this.advance();
+      this.advance();
+      return true;
+    }
+    return false;
   }
 
   private expect(kind: TokenKind, message?: string): Token {
@@ -418,6 +441,16 @@ export class Parser {
     if (token.kind === "identifier" && token.lexeme === "impl") return this.parseImplDeclaration();
     if (token.kind === "identifier" && token.lexeme === "guard") return this.parseGuardStatement();
     if (token.kind === "identifier" && token.lexeme === "defer") return this.parseDeferStatement();
+    if (token.kind === "identifier" && token.lexeme === "schema" && this.peek().kind === "identifier") return this.parseSchemaDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "operation") return this.parseOperationDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "mut" && this.peek().kind === "identifier") return this.parseMutDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "assert") return this.parseAssertStatement();
+    if (token.kind === "identifier" && token.lexeme === "DISPLAY") return this.parseDisplayStatement("DISPLAY");
+    if (token.kind === "identifier" && token.lexeme === "PRINT") return this.parseDisplayStatement("PRINT");
+    if (token.kind === "identifier" && token.lexeme === "STOP" && (this.peek().leadingNewline || this.peek().kind === "}" || this.peek().kind === "eof" || this.peek().kind === ";")) return this.parseStopStatement();
+    if (token.kind === "identifier" && token.lexeme === "MOVE") return this.parseMoveStatement();
+    if (token.kind === "identifier" && (token.lexeme === "ADD" || token.lexeme === "SUBTRACT") && this.looksLikeCobolMath()) return this.parseCobolMathStatement();
+    if (this.looksLikeNaturalEnglishStatement()) return this.parseNaturalEnglishStatement();
     if (token.kind === "identifier" && token.lexeme === "declare") {
       const next = this.peek();
       if (next.kind === "var" || next.kind === "let" || next.kind === "const") {
@@ -432,6 +465,11 @@ export class Parser {
       if (next.kind === "interface") {
         return this.parseAmbientInterfaceDeclaration();
       }
+    }
+
+    // Natural English: in a loop ... end of loop
+    if ((token as any).lexeme === "in" && (this.peek() as any).lexeme === "a") {
+      return this.parseNaturalLoopStatement();
     }
 
     if (token.kind === "import") {
@@ -622,8 +660,8 @@ export class Parser {
 
     const isRelative = value.startsWith("./") || value.startsWith("../");
     if (isRelative) {
-      if (!value.endsWith(".trag") && !value.endsWith(".tragscript")) {
-        this.fail(token, "Module paths must end with '.trag' or '.tragscript'");
+      if (!value.endsWith(".tgs") && !value.endsWith(".trag") && !value.endsWith(".tragscript")) {
+        this.fail(token, "Module paths must end with '.tgs', '.trag', or '.tragscript'");
       }
     } else if (value.length === 0) {
       this.fail(token, "Module path cannot be empty");
@@ -774,7 +812,7 @@ export class Parser {
       }
 
       let initializer: Expression | undefined;
-      if (this.match("=")) {
+      if (this.match("=") || this.matchLeftArrow()) {
         initializer = this.parseExpression();
       }
 
@@ -1878,7 +1916,7 @@ export class Parser {
     if (this.match(":")) typeAnnotation = this.parseType();
 
     let initializer: Expression | undefined;
-    if (this.match("=")) initializer = this.parseExpression();
+    if (this.match("=") || this.matchLeftArrow()) initializer = this.parseExpression();
 
     this.consumeStatementTerminator();
 
@@ -2029,6 +2067,215 @@ export class Parser {
     return { kind: "Guard", test, elseBlock, span: { start: start.span.start, end: elseBlock.span.end } };
   }
 
+
+
+  private parseSchemaDeclaration(): Statement {
+    // schema Name { ... }  => class Name { ... }
+    this.advance(); // schema
+    // build a synthetic "class" token flow by delegating: parse class body manually
+    const nameToken = this.expect("identifier", "Expected schema name");
+    let superClass: string | undefined;
+    if (this.match("extends")) {
+      const superToken = this.expect("identifier", "Expected superclass name after 'extends'");
+      superClass = superToken.lexeme;
+    }
+    const closeKind = this.parseBodyOpen("after schema name");
+    const members: any[] = [];
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
+      if (this.match(";")) continue;
+      const currentToken = this.current();
+      if (currentToken.kind === "identifier" && currentToken.lexeme === "pass" && (this.peek().kind === ";" || this.peek().kind === "}" || this.peek().kind === "eof" || this.peek().leadingNewline)) {
+        this.advance(); this.consumeStatementTerminator(); continue;
+      }
+      members.push(this.parseClassMember(nameToken.lexeme));
+    }
+    const close = this.expectBodyClose(closeKind, "schema body");
+    return { kind: "ClassDeclaration", name: nameToken.lexeme, superClass, members, span: { start: nameToken.span.start, end: close.span.end } } as any;
+  }
+
+  private parseOperationDeclaration(): Statement {
+    const start = this.advance(); // operation
+    const nameInfo = this.parseNameWithQuestion();
+    this.parseTypeParams();
+    const params = this.parseParameterList(false);
+    let returnType: any = undefined;
+    if (this.match(":")) returnType = this.parseType();
+    const body = this.parseStatementBody();
+    return { kind: "FunctionDeclaration", name: nameInfo.name, params, returnType, body, span: { start: start.span.start, end: body.span.end } } as any;
+  }
+
+  private parseMutDeclaration(): Statement {
+    const start = this.advance(); // mut
+    const nameTok = this.expect("identifier", "Expected variable name after 'mut'");
+    let typeAnnotation: any = undefined;
+    if (this.match(":")) typeAnnotation = this.parseType();
+    let initializer: any = undefined;
+    if (this.match("=") || this.matchLeftArrow()) initializer = this.parseExpression();
+    this.consumeStatementTerminator();
+    return { kind: "VarDecl", declarationKind: "var", bindings: [{ name: nameTok.lexeme, typeAnnotation, initializer }], span: { start: start.span.start, end: (initializer?.span.end ?? nameTok.span.end) } } as any;
+  }
+
+  private parseAssertStatement(): Statement {
+    const start = this.advance(); // assert
+    const cond = this.parseExpression();
+    let msg: any = undefined;
+    if (this.match(",")) msg = this.parseExpression();
+    this.consumeStatementTerminator();
+    const args = msg ? [cond, msg] : [cond, { kind: "StringLiteral", value: "Assertion failed", span: cond.span } as any];
+    const call: any = { kind: "CallExpression", callee: { kind: "Identifier", name: "require", span: start.span }, args, span: { start: start.span.start, end: (msg ?? cond).span.end } };
+    return { kind: "ExpressionStatement", expression: call, span: call.span } as any;
+  }
+
+  private parseDisplayStatement(_keyword: string): Statement {
+    const start = this.advance();
+    const value = this.parseExpression();
+    this.consumeStatementTerminator();
+    const call: any = { kind: "CallExpression", callee: { kind: "Identifier", name: "puts", span: start.span }, args: [value], span: { start: start.span.start, end: value.span.end } };
+    return { kind: "ExpressionStatement", expression: call, span: call.span } as any;
+  }
+
+  private parseStopStatement(): Statement {
+    const start = this.advance();
+    this.consumeStatementTerminator();
+    return { kind: "Return", value: undefined, span: start.span } as any;
+  }
+
+  private parseMoveStatement(): Statement {
+    const start = this.advance(); // MOVE
+    const value = this.parseExpression();
+    // expect TO
+    const toTok = this.current();
+    if (!(toTok.kind === "identifier" && (toTok as any).lexeme === "TO")) this.fail(toTok, "Expected 'TO' in MOVE statement");
+    this.advance();
+    const targetTok = this.expect("identifier", "Expected target after TO");
+    this.consumeStatementTerminator();
+    const target: any = { kind: "Identifier", name: targetTok.lexeme, span: targetTok.span };
+    return { kind: "Assignment", operator: "=", target, value, span: { start: start.span.start, end: targetTok.span.end } } as any;
+  }
+
+  private looksLikeCobolMath(): boolean {
+    let i = this.pos + 1;
+    let depth = 0;
+    while (i < this.tokens.length) {
+      const t = this.tokens[i]!;
+      if (t.kind === "eof") return false;
+      if (t.kind === "(" || t.kind === "[" || t.kind === "{") depth++;
+      if (t.kind === ")" || t.kind === "]" || t.kind === "}") { if (depth === 0) break; depth--; }
+      if (depth === 0) {
+        if (t.kind === "identifier" && ((t as any).lexeme === "TO" || (t as any).lexeme === "FROM")) return true;
+        if (t.kind === ";" || t.leadingNewline) return false;
+      }
+      i++;
+    }
+    return false;
+  }
+
+  private parseCobolMathStatement(): Statement {
+    const start = this.advance(); // ADD/SUBTRACT
+    const opWord = (start as any).lexeme;
+    const value = this.parseExpression();
+    const kw = opWord === "ADD" ? "TO" : "FROM";
+    const kwTok = this.current();
+    if (!(kwTok.kind === "identifier" && (kwTok as any).lexeme === kw)) this.fail(kwTok, `Expected '${kw}'`);
+    this.advance();
+    const targetTok = this.expect("identifier", `Expected target after ${kw}`);
+    this.consumeStatementTerminator();
+    const target: any = { kind: "Identifier", name: targetTok.lexeme, span: targetTok.span };
+    return { kind: "Assignment", operator: opWord === "ADD" ? "+=" : "-=", target, value, span: { start: start.span.start, end: targetTok.span.end } } as any;
+  }
+
+  private looksLikeNaturalEnglishStatement(): boolean {
+    const t = this.current();
+    if (t.kind !== "identifier") return false;
+    const next = this.peek();
+    if (next.kind === "identifier" && ((next as any).lexeme === "equals" || (next as any).lexeme === "gains" || (next as any).lexeme === "loses")) return true;
+    return false;
+  }
+
+  private parseNaturalEnglishStatement(): Statement {
+    const nameTok = this.advance();
+    const verb = this.advance();
+    const value = this.parseExpression();
+    // In natural loops, clauses may be comma/and separated.
+    if (!(this.check(",") || (this.current().kind === "identifier" && (this.current() as any).lexeme === "and") || this.isEndOfLoop())) {
+      this.consumeStatementTerminator();
+    }
+    const target: any = { kind: "Identifier", name: (nameTok as any).lexeme, span: nameTok.span };
+    if ((verb as any).lexeme === "equals") {
+      return { kind: "VarDecl", declarationKind: "var", bindings: [{ name: (nameTok as any).lexeme, initializer: value }], span: { start: nameTok.span.start, end: value.span.end } } as any;
+    }
+    const op = (verb as any).lexeme === "gains" ? "+=" : "-=";
+    return { kind: "Assignment", operator: op, target, value, span: { start: nameTok.span.start, end: value.span.end } } as any;
+  }
+
+  private parseNaturalLoopStatement(): Statement {
+    const start = this.advance(); // in
+    const aTok = this.current(); if (aTok.kind === "identifier" && (aTok as any).lexeme === "a") this.advance();
+    const loopTok = this.current(); if (loopTok.kind === "identifier" && (loopTok as any).lexeme === "loop") this.advance();
+    const statements: any[] = [];
+    while (!this.isEndOfLoop()) {
+      if (this.match(",")) continue;
+      if (this.current().kind === "identifier" && (this.current() as any).lexeme === "and") { this.advance(); continue; }
+      const t = this.current();
+      if (t.kind === "identifier" && (t as any).lexeme === "puts") {
+        this.advance();
+        const expr = this.parseExpression();
+        const call: any = { kind: "CallExpression", callee: { kind: "Identifier", name: "puts", span: t.span }, args: [expr], span: { start: t.span.start, end: expr.span.end } };
+        statements.push({ kind: "ExpressionStatement", expression: call, span: call.span });
+        continue;
+      }
+      if (t.kind === "identifier" && (t as any).lexeme === "breaks") {
+        this.advance();
+        const ifTok = this.current(); if (ifTok.kind === "identifier" && (ifTok as any).lexeme === "if") this.advance(); else this.fail(ifTok, "Expected 'if' after 'breaks'");
+        const test = this.parseExpression();
+        statements.push({ kind: "If", test, consequent: { kind: "Block", statements: [{ kind: "Break", span: t.span }], span: t.span }, alternate: undefined, span: { start: t.span.start, end: test.span.end } });
+        continue;
+      }
+      if (t.kind === "identifier" && this.peek().kind === "identifier" && (((this.peek() as any).lexeme === "gains") || ((this.peek() as any).lexeme === "loses") || ((this.peek() as any).lexeme === "equals"))) {
+        statements.push(this.parseNaturalEnglishStatement());
+        continue;
+      }
+      statements.push(this.parseStatement());
+    }
+    // consume end of loop
+    this.advance(); // end
+    this.advance(); // of
+    this.advance(); // loop
+    this.consumeStatementTerminator();
+    const body: any = { kind: "Block", statements, span: { start: start.span.start, end: this.previous().span.end } };
+    const test: any = { kind: "BooleanLiteral", value: true, span: start.span };
+    return { kind: "While", test, body, span: { start: start.span.start, end: body.span.end } } as any;
+  }
+
+  private isEndOfLoop(): boolean {
+    const t = this.current();
+    const n = this.peek();
+    return (t as any).lexeme === "end" && ((n as any).lexeme === "of" || n.kind === "of");
+  }
+
+  private parseFromImportDeclaration(): ImportDeclaration {
+    const start = this.advance(); // from
+    const specTok = this.expect("string", "Expected module specifier after 'from'");
+    const specifier = (specTok as any).string?.parts?.map((p:any)=>p.kind==="text"?p.value:"").join("") ?? (specTok as any).lexeme ?? "";
+    const importTok = this.current();
+    if (!(importTok.kind === "identifier" && (importTok as any).lexeme === "import") && importTok.kind !== "import") this.fail(importTok, "Expected 'import'");
+    this.advance();
+    const bindings: any[] = [];
+    if (this.match("*")) {
+      const asTok = this.current(); if (asTok.kind === "identifier" && (asTok as any).lexeme === "as") this.advance();
+      const local = this.expect("identifier", "Expected local name");
+      bindings.push({ kind: "namespace", local: (local as any).lexeme, span: local.span });
+    } else {
+      do {
+        const imported = this.expect("identifier", "Expected imported name");
+        let local = imported;
+        if (this.current().kind === "identifier" && (this.current() as any).lexeme === "as") { this.advance(); local = this.expect("identifier", "Expected local name"); }
+        bindings.push({ kind: "named", imported: (imported as any).lexeme, local: (local as any).lexeme, span: imported.span });
+      } while (this.match(","));
+    }
+    this.consumeStatementTerminator();
+    return { kind: "ImportDeclaration", specifier, specifierSpan: (specTok as any).span, bindings, span: { start: start.span.start, end: this.previous().span.end } } as any;
+  }
   private parseDeferStatement(): DeferStatement {
     const start = this.expectWord("defer");
     const body = this.parseStatementBody();
@@ -2398,7 +2645,8 @@ export class Parser {
       (token.lexeme === "gains" || token.lexeme === "loses" ||
        ((token.lexeme === "increases" || token.lexeme === "decreases") && this.peek().kind === "identifier" && this.peek().lexeme === "by"));
 
-    if (ASSIGNMENT_OPERATORS.has(token.kind) || isWordAssign) {
+    const isLeftArrow = this.current().kind === "<" && this.peek().kind === "-" && !this.peek().leadingNewline && this.peek().span.start.offset === this.current().span.end.offset;
+    if (ASSIGNMENT_OPERATORS.has(token.kind) || isWordAssign || isLeftArrow) {
       if (
         (expr.kind !== "Identifier" &&
           expr.kind !== "MemberExpression" &&
@@ -2409,7 +2657,10 @@ export class Parser {
         this.fail(token, "Invalid assignment target");
       }
       let operator: AssignmentOperator;
-      if (isWordAssign) {
+      if (isLeftArrow) {
+        this.advance(); this.advance();
+        operator = "=" as AssignmentOperator;
+      } else if (isWordAssign) {
         const w = this.advance().lexeme;
         if (w === "increases" || w === "decreases") {
           this.advance(); // by
@@ -2677,6 +2928,12 @@ export class Parser {
         left = { kind: "BinaryExpression", operator: "===", left, right, span: { start: left.span.start, end: right.span.end } };
         continue;
       }
+      if (this.current().kind === "identifier" && (this.current() as any).lexeme === "equals") {
+        this.advance();
+        const right = this.parseRelational();
+        left = { kind: "BinaryExpression", operator: "===", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
       break;
     }
     return left;
@@ -2685,12 +2942,24 @@ export class Parser {
   private parseRelational(): Expression {
     let left = this.parseShift();
     while (
-      this.check("<") ||
+      (this.check("<") && !(this.peek().kind === "-" && !this.peek().leadingNewline && this.peek().span.start.offset === this.current().span.end.offset)) ||
       this.check("<=") ||
       this.check(">") ||
       this.check(">=") ||
-      this.check("instanceof")
+      this.check("instanceof") ||
+      this.check("in") ||
+      (this.current().kind === "identifier" && (this.current() as any).lexeme === "not" && this.peek().kind === "in")
     ) {
+      // membership: x in arr / x not in arr
+      if (this.check("in") || (this.current().kind === "identifier" && (this.current() as any).lexeme === "not" && this.peek().kind === "in")) {
+        let negated = false;
+        if (this.current().kind === "identifier" && (this.current() as any).lexeme === "not") { this.advance(); negated = true; }
+        this.advance(); // in
+        const right = this.parseShift();
+        const call: any = { kind: "CallExpression", callee: { kind: "Identifier", name: negated ? "__not_in" : "__in", span: right.span }, args: [left, right], span: { start: left.span.start, end: right.span.end } };
+        left = call;
+        continue;
+      }
       const op = this.advance();
       if (op.kind === "instanceof") {
         const right = this.expect("identifier", "Expected class name after 'instanceof'");

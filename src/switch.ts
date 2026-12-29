@@ -334,7 +334,7 @@ function convertTsClassMembers(source: string): string {
 
 function rewriteRelativeImports(source: string): string {
   const toTrag = (specifier: string): string =>
-    specifier.replace(/\.(?:tsx?|jsx?|mjs|cjs)$/i, ".trag");
+    specifier.replace(/\.(?:tsx?|jsx?|mjs|cjs)$/i, ".tgs");
   let out = source.replace(
     /(\bfrom\s*["'])(\.[^"']+)(["'])/g,
     (_m, before: string, spec: string, after: string) =>
@@ -1108,7 +1108,7 @@ function collectSourceFiles(root: string): string[] {
 
 function replaceWithTragExtension(path: string): string {
   const ext = extname(path);
-  return ext.length > 0 ? `${path.slice(0, -ext.length)}.trag` : `${path}.trag`;
+  return ext.length > 0 ? `${path.slice(0, -ext.length)}.tgs` : `${path}.tgs`;
 }
 
 export interface SwitchFileOptions {
@@ -1167,8 +1167,8 @@ export function switchPath(inputPath: string, options: SwitchFileOptions = {}): 
     if (!language) continue;
     let output: string;
     if (singleFile && outRoot) {
-      // `--out` is a directory, unless an explicit `.trag` file was given.
-      if (extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
+      // `--out` is a directory, unless an explicit .tgs/.trag file was given.
+      if (extname(outRoot) === ".tgs" || extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
         output = outRoot;
       } else {
         output = join(outRoot, `${basename(replaceWithTragExtension(file))}`);

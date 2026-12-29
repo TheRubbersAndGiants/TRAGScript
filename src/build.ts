@@ -9,14 +9,32 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as sass from "sass";
-import { compile } from "./compiler.ts";
+import { compile, type CompileTarget, type CompileStyle } from "./compiler.ts";
 import { CompileError, attachSourceLine, formatDiagnostic } from "./diagnostics.ts";
 import { hasModuleExtension, rewriteGraphImports, stripModuleExtension } from "./modules.ts";
+import { outputExtensionForTarget } from "./codegen.ts";
+
+export type TragTarget =
+  | "es2022"
+  | "es2023"
+  | "es2024"
+  | "es2025"
+  | "es2026"
+  | "ts"
+  | "ts7.1.2"
+  | "as"
+  | "as3"
+  | "as2";
+export type TragStyle = "expanded" | "compressed" | "baremin";
 
 export interface TragConfig {
   inputDir?: string;
   outputDir?: string;
   exclude?: string[];
+  target?: TragTarget;
+  style?: TragStyle;
+  main?: string;
+  dependencies?: Record<string, string>;
 }
 
 export interface ResolvedBuildSettings {
@@ -24,6 +42,10 @@ export interface ResolvedBuildSettings {
   inputDir: string;
   outputDir?: string;
   exclude: string[];
+  target: TragTarget;
+  style: TragStyle;
+  main?: string;
+  dependencies: Record<string, string>;
 }
 
 export interface BuildResult {
@@ -44,6 +66,12 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const VALID_TARGETS = new Set<string>([
+  "es2022", "es2023", "es2024", "es2025", "es2026",
+  "ts", "ts7.1.2", "as", "as3", "as2",
+]);
+const VALID_STYLES = new Set<string>(["expanded", "compressed", "baremin"]);
+
 function parseConfigObject(
   parsed: unknown,
   configPath: string,
@@ -55,7 +83,7 @@ function parseConfigObject(
       : `invalid config '${configPath}'`;
 
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new BuildError(`${prefix}: expected a JSON object`);
+    throw new BuildError(`${prefix}: expected an object`);
   }
 
   const record = parsed as Record<string, unknown>;
@@ -85,10 +113,183 @@ function parseConfigObject(
     config.exclude = record.exclude as string[];
   }
 
+  if (record.target !== undefined) {
+    if (typeof record.target !== "string" || !VALID_TARGETS.has(record.target)) {
+      throw new BuildError(`${prefix}: 'target' must be one of ${[...VALID_TARGETS].join(", ")}`);
+    }
+    config.target = record.target as TragTarget;
+  }
+
+  if (record.style !== undefined) {
+    if (typeof record.style !== "string" || !VALID_STYLES.has(record.style)) {
+      throw new BuildError(`${prefix}: 'style' must be one of ${[...VALID_STYLES].join(", ")}`);
+    }
+    config.style = record.style as TragStyle;
+  }
+
+  if (record.main !== undefined) {
+    if (typeof record.main !== "string" || record.main.length === 0) {
+      throw new BuildError(`${prefix}: 'main' must be a non-empty string`);
+    }
+    config.main = record.main;
+  }
+
+  if (record.dependencies !== undefined) {
+    if (
+      record.dependencies === null ||
+      typeof record.dependencies !== "object" ||
+      Array.isArray(record.dependencies) ||
+      Object.values(record.dependencies as Record<string, unknown>).some((v) => typeof v !== "string")
+    ) {
+      throw new BuildError(`${prefix}: 'dependencies' must be an object of string values`);
+    }
+    config.dependencies = record.dependencies as Record<string, string>;
+  }
+
   return config;
 }
 
+function stripConfigComments(source: string): string {
+  let out = "";
+  let inString: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) { escaped = false; continue; }
+      if (ch === "\\") { escaped = true; continue; }
+      if (ch === inString) inString = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "#") {
+      while (i < source.length && source[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function parseLooseValue(raw: string): unknown {
+  const trimmed = raw.trim().replace(/,+\s*$/, "").trim();
+  if (trimmed === "") return "";
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    try { return JSON.parse(trimmed.startsWith("'") ? '"' + trimmed.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"') + '"' : trimmed); } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed === "null") return null;
+  if (/^-?(?:\d+\.?\d*|\d*\.?\d+)$/.test(trimmed)) return Number(trimmed);
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    // Try JSON-ish parse by quoting bare keys.
+    const jsonish = trimmed
+      .replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3')
+      .replace(/,\s*([}\]])/g, "$1");
+    try { return JSON.parse(jsonish); } catch {
+      // fall through
+    }
+  }
+  // bare identifier/string value
+  return trimmed;
+}
+
+/** Parses clean JSON-inspired trag config text (bare key:value or { ... }). */
+export function parseTragConfigText(source: string, configPath: string): TragConfig {
+  const stripped = stripConfigComments(source).trim();
+  if (stripped.length === 0) return {};
+
+  // Try strict JSON first.
+  try {
+    return parseConfigObject(JSON.parse(stripped), configPath);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+
+  // Try JSON-ish object form by quoting bare keys and removing trailing commas.
+  const jsonish = stripped
+    .replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3')
+    .replace(/,\s*([}\]])/g, "$1");
+  try {
+    return parseConfigObject(JSON.parse(jsonish), configPath);
+  } catch {
+    // fall through to line form
+  }
+
+  // Bare top-level key: value lines.
+  const record: Record<string, unknown> = {};
+  const lines = stripped.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]!.trim();
+    if (!line || line === "{" || line === "}") continue;
+    line = line.replace(/,+\s*$/, "");
+    if (!line) continue;
+    const m = /^([A-Za-z_$][A-Za-z0-9_$-]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*:\s*(.*)$/.exec(line);
+    if (!m) {
+      throw new BuildError(`invalid config '${configPath}': cannot parse line ${i + 1}: ${lines[i]!.trim()}`);
+    }
+    let key = m[1]!;
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+      key = key.slice(1, -1);
+    }
+    const rawValue = m[2]!.trim();
+    // Handle multiline object/array values naively by consuming until braces balance.
+    if ((rawValue.startsWith("{") && !rawValue.endsWith("}")) || (rawValue.startsWith("[") && !rawValue.endsWith("]"))) {
+      let combined = rawValue;
+      let depth = 0;
+      for (const ch of rawValue) { if (ch === "{" || ch === "[") depth++; else if (ch === "}" || ch === "]") depth--; }
+      while (depth > 0 && i + 1 < lines.length) {
+        i++;
+        const next = lines[i]!.trim();
+        combined += "\n" + next;
+        for (const ch of stripConfigComments(next)) { if (ch === "{" || ch === "[") depth++; else if (ch === "}" || ch === "]") depth--; }
+      }
+      record[key] = parseLooseValue(combined);
+    } else {
+      record[key] = parseLooseValue(rawValue);
+    }
+  }
+  return parseConfigObject(record, configPath);
+}
+
 export function loadBuildConfig(cwd: string): TragConfig {
+  // Priority: trag.config.tgs, trag.config.trag, trag.config.json, package.json (trag/tragscript)
+  for (const name of ["trag.config.tgs", "trag.config.trag"]) {
+    const configPath = join(cwd, name);
+    if (!existsSync(configPath)) continue;
+    try {
+      return parseTragConfigText(readFileSync(configPath, "utf8"), configPath);
+    } catch (error) {
+      if (error instanceof BuildError) throw error;
+      throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
+    }
+  }
+
+  const configPath = join(cwd, "trag.config.json");
+  if (existsSync(configPath)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    } catch (error) {
+      throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
+    }
+    return parseConfigObject(parsed, configPath);
+  }
+
   const packagePath = join(cwd, "package.json");
   if (existsSync(packagePath)) {
     let pkg: unknown;
@@ -110,17 +311,7 @@ export function loadBuildConfig(cwd: string): TragConfig {
     }
   }
 
-  const configPath = join(cwd, "trag.config.json");
-  if (!existsSync(configPath)) return {};
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(configPath, "utf8"));
-  } catch (error) {
-    throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
-  }
-
-  return parseConfigObject(parsed, configPath);
+  return {};
 }
 
 /** Strips Jekyll front matter (`--- ... ---`) from the start of a file. */
@@ -158,8 +349,12 @@ export function resolveBuildSettings(
   } else if (config.inputDir !== undefined) {
     inputDir = resolve(cwd, config.inputDir);
   } else {
+    // Prefer src/ for lav-init projects, then assets/trag, then cwd.
+    const defaultSrcDir = join(cwd, "src");
     const defaultAssetsDir = join(cwd, "assets", "trag");
-    inputDir = existsSync(defaultAssetsDir) ? defaultAssetsDir : cwd;
+    if (existsSync(defaultSrcDir)) inputDir = defaultSrcDir;
+    else if (existsSync(defaultAssetsDir)) inputDir = defaultAssetsDir;
+    else inputDir = cwd;
   }
 
   const outputDir =
@@ -170,6 +365,10 @@ export function resolveBuildSettings(
     inputDir,
     outputDir,
     exclude: config.exclude ?? [],
+    target: config.target ?? "es2022",
+    style: config.style ?? "expanded",
+    ...(config.main !== undefined ? { main: config.main } : {}),
+    dependencies: config.dependencies ?? {},
   };
 }
 
@@ -294,17 +493,19 @@ function outputPathFor(
   filePath: string,
   inputDir: string,
   outputDir?: string,
+  target: CompileTarget = "es2022",
 ): string {
   if (isStyleExtension(filePath)) {
     if (outputDir === undefined) return `${stripStyleExtension(filePath)}.css`;
     const relativePath = relative(inputDir, filePath);
     return join(outputDir, `${stripStyleExtension(relativePath)}.css`);
   }
+  const ext = outputExtensionForTarget(target);
   if (outputDir === undefined) {
-    return `${stripModuleExtension(filePath) ?? filePath}.js`;
+    return `${stripModuleExtension(filePath) ?? filePath}${ext}`;
   }
   const relativePath = relative(inputDir, filePath);
-  const relJs = `${stripModuleExtension(relativePath) ?? relativePath}.js`;
+  const relJs = `${stripModuleExtension(relativePath) ?? relativePath}${ext}`;
   return join(outputDir, relJs);
 }
 
@@ -317,29 +518,33 @@ function moduleOutputPath(
   const resolvedMod = resolve(moduleFileName);
   const resolvedEntry = resolve(entryFilePath);
   if (resolvedMod === resolvedEntry) return entryOutputPath;
+  const ext = outputExtensionForTarget(settings.target);
 
   const inputDirPrefix = settings.inputDir.endsWith(sep)
     ? settings.inputDir
     : settings.inputDir + sep;
   if (resolvedMod === settings.inputDir || resolvedMod.startsWith(inputDirPrefix)) {
-    return outputPathFor(resolvedMod, settings.inputDir, settings.outputDir);
+    return outputPathFor(resolvedMod, settings.inputDir, settings.outputDir, settings.target);
   }
 
   const marker = `${sep}.trag_modules${sep}`;
   const idx = resolvedMod.lastIndexOf(marker);
   if (idx !== -1) {
     const relFromModules = resolvedMod.slice(idx + 1); // ".trag_modules/..."
-    const relJs = relFromModules.replace(/\.tragscript$/, ".js").replace(/\.trag$/, ".js");
+    const relJs = relFromModules
+      .replace(/\.tragscript$/, ext)
+      .replace(/\.tgs$/, ext)
+      .replace(/\.trag$/, ext);
     if (settings.outputDir) return join(settings.outputDir, relJs);
     return join(resolvedMod.slice(0, idx), relJs);
   }
 
   if (settings.outputDir) {
     const rel = relative(settings.inputDir, resolvedMod);
-    const relJs = `${stripModuleExtension(rel) ?? rel}.js`;
+    const relJs = `${stripModuleExtension(rel) ?? rel}${ext}`;
     return join(settings.outputDir, relJs);
   }
-  return `${stripModuleExtension(resolvedMod) ?? resolvedMod}.js`;
+  return `${stripModuleExtension(resolvedMod) ?? resolvedMod}${ext}`;
 }
 
 export function buildProject(options: {
@@ -410,9 +615,11 @@ export function buildProject(options: {
       const result = compile(stripFrontMatter(sourceForFile), {
         fileName: filePath,
         sourceMap: false,
+        target: settings.target,
+        style: settings.style,
       });
       const graph = result.modules ?? [];
-      const entryOutput = outputPathFor(filePath, settings.inputDir, settings.outputDir);
+      const entryOutput = outputPathFor(filePath, settings.inputDir, settings.outputDir, settings.target);
       const outputById = new Map<string, string>();
       const libraryModuleIds = new Set<string>();
       for (const mod of graph) {
@@ -436,7 +643,7 @@ export function buildProject(options: {
           mod.imports,
           outPath,
           (id) => outputById.get(id),
-          { rewriteLibraryImports: false },
+          { rewriteLibraryImports: false, target: settings.target },
         );
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, rewritten, "utf8");

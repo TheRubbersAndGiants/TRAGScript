@@ -104,7 +104,7 @@ describe("TRAGScript modules", () => {
     expect(() => compile('import { x } from "pkg"', { fileName: "test.trag" })).not.toThrow();
     expect(() => compile('import * as fs from "node:fs"', { fileName: "test.trag" })).not.toThrow();
     expect(errors('import { x } from "./x.js"')).toContain(
-      "Module paths must end with '.trag' or '.tragscript'",
+      "Module paths must end with '.tgs', '.trag', or '.tragscript'",
     );
     expect(errors('import { x } from "./#{name}.trag"')).toContain(
       "Module paths cannot contain interpolation",

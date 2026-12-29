@@ -1,0 +1,16 @@
+export function require(cond: bool, msg: String = "Precondition failed"): void {
+  if (!cond) throw new Error(msg)
+}
+
+export function ensure(cond: bool, msg: String = "Postcondition failed"): void {
+  if (!cond) throw new Error(msg)
+}
+
+export function invariant(cond: bool, msg: String = "Invariant failed"): void {
+  if (!cond) throw new Error(msg)
+}
+
+export function dump(value: dynamic): dynamic {
+  console.log(value)
+  return value
+}

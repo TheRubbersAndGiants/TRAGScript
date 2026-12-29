@@ -1,0 +1,17 @@
+export function picFormat(value: dynamic, width: int = 10, fill: String = "0"): String {
+  const s = String(value)
+  if (s.length >= width) return s.slice(0, width)
+  return fill.repeat(width - s.length) + s
+}
+
+export function displayBox(label: String, value: dynamic): String {
+  const body = label + ": " + String(value)
+  const line = "+" + "-".repeat(body.length + 2) + "+"
+  return line + "\n| " + body + " |\n" + line
+}
+
+export function computeTotal(values: double[]): double {
+  var total: double = 0
+  for (const v of values) total += v
+  return total
+}

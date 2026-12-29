@@ -1,0 +1,16 @@
+export function measure(prob: double = 0.5): int {
+  return Math.random() < prob ? 1 : 0
+}
+
+export function hadamard(): int {
+  return measure(0.5)
+}
+
+export function bellPair(): int[] {
+  const a = hadamard()
+  return [a, a]
+}
+
+export function fact(cond: bool, msg: String = "Quantum fact failed"): void {
+  if (!cond) throw new Error(msg)
+}

@@ -15,12 +15,14 @@ import {
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildProject,
   BuildError,
   isStyleExtension,
+  loadBuildConfig,
+  resolveBuildSettings,
   stripFrontMatter,
 } from "./build.ts";
 import { compile, type CompileResult } from "./compiler.ts";
@@ -38,84 +40,48 @@ import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 
-const USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
-       tragc build [dir]
-       tragc serve [dir] [--port <number>]
-       tragc run <file.trag|file.tragscript|project.tgsproj> [--watch]
-       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
-       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
-       tragc repl
-       tragc -e <code> | tragc eval <code>
-       tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
-       tragc switch <file|dir> [--out <dir>] [--overwrite]
-       tragc test [path] [--watch]
-       tragc lsp
+const USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
+       tragc <command> [options]
+
+Run & Edit:
+  run <file.tgs|.trag|.tragscript|project.tgsproj> [--watch]  Compile and run (tragc run <file.trag|file.tragscript|project.tgsproj>)
+  repl                                      Start interactive REPL
+  -e <code>, eval <code>                    Evaluate TRAGScript source
+  fmt <file|dir> [--check] [--semicolons|--no-semicolons]     Format source
+
+Build & Ship:
+  build [dir]                               Build a project directory (tragc build [dir])
+  serve [dir] [--port <number>]             Build/serve with live reload (tragc serve [dir] [--port <number>])
+  app <file|project.tgsproj> [-o <out>] [--embed <file>]...   Build native executable (tragc app)
+  exe ...                                   Alias for app (backwards-compatible alias)
+
+Test & Check:
+  test [path] [--watch]                     Run *.test.tgs/*.test.trag tests
+  check [path]                              Typecheck without emitting files
+  lsp                                       Start TRAGScript language server (stdio)
+
+Packages:
+  (use 'lav' for package/project management)
 
 Options:
-  -o, --output <file>  Write generated JavaScript to <file>
-  --stdout             Write generated JavaScript to stdout
-  --check              Type-check only; do not emit JavaScript
-  --sourcemap          Emit a .js.map file alongside generated JavaScript
+  -o, --output <file>  Write generated output to <file>
+  --stdout             Write generated output to stdout
+  --check              Type-check only; do not emit output
+  --sourcemap          Emit a source map alongside generated output
   -h, --help           Show this help
   -V, --version        Show version
 
-Build options:
-  [dir]                Input directory (default: ./assets/trag if present, otherwise .)
-  --sourcemap          Emit source maps for compiled .trag files
-  package.json         Optional "trag" / "tragscript" config, or trag.config.json
+Config:
+  trag.config.tgs      Primary clean config (recommended)
+  trag.config.trag     Clean config (also supported)
+  trag.config.json     JSON config (supported)
+  package.json         "trag" / "tragscript" field (supported)
 
-Serve options:
-  [dir]                Directory to serve (default: ./assets/trag if present, otherwise .)
-  -p, --port <number>  Port to listen on (default: 3000)
-  --sourcemap          Emit source maps for compiled .trag files
-  Compiles .trag/.tragscript to .js and .scss/.sass to .css, strips front matter,
-  and injects a live-reload client into HTML pages.
-
-Run options:
-  <file>               Compile and run a .trag/.tragscript file, or a .tgsproj
-                       (runs scripts/main.trag from the unpacked project)
-  -w, --watch          Re-run on .trag file changes
-
-App options:
-  <file>               Compile into a standalone native executable via Bun
-  -o, --output <file>  Output executable path (default: input without extension)
-      --embed <file>   Embed an asset file into the executable (repeatable)
-                       Accepts .trag/.tragscript or .tgsproj (bundles scripts/main.trag)
-                       'tragc exe' is a backwards-compatible alias for 'tragc app'.
-
-Eval options:
-  -e <code>            Evaluate TRAGScript source code
-  eval <code>          Evaluate TRAGScript source code (alias)
-
-REPL options:
-  .exit                Exit the REPL
-  .clear               Clear REPL state
-  :type <expr>         Show inferred type
-  :js <code...>        Show compiled JS
-
-Test options:
-  [path]               Test file or directory (default: .)
-  -w, --watch          Re-run tests on .trag file changes
-
-Fmt options:
-  <file|dir>           Format a .trag file or every .trag file in a directory
-  --check              Check formatting without writing files (CI mode)
-  --semicolons         Ensure statements end with semicolons
-  --no-semicolons      Strip trailing semicolons
-
-Switch options:
-  <file|dir>           Convert TypeScript/JS, Python, Ruby, or Lua sources
-  --out <dir>          Write converted .trag files to <dir>
-  --overwrite          Replace existing .trag output files
-
-Test options:
-  [path]               Run a test file, or discover *.test.trag and *_test.trag
-                       files recursively (defaults to the current directory)
-
-LSP options:
-  tragc lsp            Start the TRAGScript language server (JSON-RPC stdio)
+Notes:
+  .tgs is the recommended extension (.trag and .tragscript also supported).
+  For loops: use 'for (x of array)' for values, 'for (i in array)' for indexes.
 `;
 
 export interface CliIo {
@@ -124,9 +90,10 @@ export interface CliIo {
   cwd?: string;
 }
 
-function defaultOutputPath(input: string): string {
+function defaultOutputPath(input: string, target: string = "es2022"): string {
   const stripped = stripModuleExtension(input);
-  return stripped !== undefined ? `${stripped}.js` : `${input}.js`;
+  const ext = target === "ts" || target === "ts7.1.2" ? ".ts" : (target === "as" || target === "as3" || target === "as2" ? ".as" : ".js");
+  return stripped !== undefined ? `${stripped}${ext}` : `${input}${ext}`;
 }
 
 function writeDiagnostics(diagnostics: string[], stderr: (text: string) => void): void {
@@ -156,7 +123,7 @@ function compileFileSource(
   input: string,
   source: string,
   stderr: (text: string) => void,
-  options: { sourceMap?: boolean; inlineSourceMap?: boolean; allowSha1Prompt?: boolean } = {},
+  options: { sourceMap?: boolean; inlineSourceMap?: boolean; allowSha1Prompt?: boolean; target?: "es2022"|"es2023"|"es2024"|"es2025"|"es2026"|"ts"|"ts7.1.2"|"as"|"as3"|"as2"; style?: "expanded"|"compressed"|"baremin" } = {},
 ): { result?: CompileResult; ok: boolean; source?: string } {
   let cleaned = stripFrontMatter(source);
   try {
@@ -164,6 +131,8 @@ function compileFileSource(
       fileName: input,
       sourceMap: Boolean(options.sourceMap),
       inlineSourceMap: options.inlineSourceMap === true,
+      ...(options.target ? { target: options.target } : {}),
+      ...(options.style ? { style: options.style } : {}),
     });
     writeWarnings(input, result.warnings, stderr);
     const hasSha1 = (result.warnings as any[]).some((w) => w.code === "INSECURE_CRYPTO" && String(w.message).includes("SHA-1"));
@@ -179,6 +148,8 @@ function compileFileSource(
             fileName: input,
             sourceMap: Boolean(options.sourceMap),
             inlineSourceMap: options.inlineSourceMap === true,
+            ...(options.target ? { target: options.target } : {}),
+            ...(options.style ? { style: options.style } : {}),
           });
           stderr(`Updated ${input} to use sha256.\n`);
         }
@@ -598,7 +569,7 @@ function collectWatchFiles(root: string): string[] {
       if (CLI_IGNORED_DIRS.has(entry.name)) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && (full.endsWith(".trag") || full.endsWith(".tragscript"))) out.push(full);
+      else if (entry.isFile() && (full.endsWith(".tgs") || full.endsWith(".trag") || full.endsWith(".tragscript"))) out.push(full);
     }
   };
   walk(root);
@@ -666,7 +637,7 @@ function runScriptCommand(
       return r.status ?? 1;
     };
     runOnce();
-    stderr("Watching for .trag changes (Ctrl+C to stop)...\n");
+    stderr("Watching for .tgs/.trag changes (Ctrl+C to stop)...\n");
     let fp = watchFingerprint(collectWatchFiles(watchRoot));
     for (;;) {
       if (typeof (globalThis as any).Bun?.sleepSync === "function") (globalThis as any).Bun.sleepSync(300);
@@ -686,7 +657,9 @@ function runScriptCommand(
     try {
       projectTempDir = mkdtempSync(join(tmpdir(), "tragc-proj-"));
       unpackProjectToDir(resolve(cwd, input), projectTempDir);
-      effectiveInput = join(projectTempDir, "scripts", "main.trag");
+      const mainTgs = join(projectTempDir, "scripts", "main.tgs");
+      const mainTrag = join(projectTempDir, "scripts", "main.trag");
+      effectiveInput = existsSync(mainTgs) ? mainTgs : mainTrag;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr(`tragc: cannot open project '${input}': ${message}\n`);
@@ -903,7 +876,9 @@ function runExeCommand(
     try {
       projectTempDir = mkdtempSync(join(tmpdir(), "tragc-proj-"));
       unpackProjectToDir(resolve(cwd, input), projectTempDir);
-      effectiveInput = join(projectTempDir, "scripts", "main.trag");
+      const mainTgs = join(projectTempDir, "scripts", "main.tgs");
+      const mainTrag = join(projectTempDir, "scripts", "main.trag");
+      effectiveInput = existsSync(mainTgs) ? mainTgs : mainTrag;
       effectiveCwd = projectTempDir;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1038,6 +1013,18 @@ function runExeCommand(
 
 const CLI_IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
 
+function isTragSourceFile(path: string): boolean {
+  return path.endsWith(".tgs") || path.endsWith(".trag") || path.endsWith(".tragscript");
+}
+
+function isTragTestFile(path: string): boolean {
+  return (
+    path.endsWith(".test.tgs") || path.endsWith("_test.tgs") ||
+    path.endsWith(".test.trag") || path.endsWith("_test.trag") ||
+    path.endsWith(".test.tragscript") || path.endsWith("_test.tragscript")
+  );
+}
+
 function collectTragFiles(root: string, testOnly: boolean): string[] {
   const files: string[] = [];
   const walk = (current: string) => {
@@ -1050,8 +1037,8 @@ function collectTragFiles(root: string, testOnly: boolean): string[] {
       return;
     }
     if (!stats.isFile()) return;
-    if (!current.endsWith(".trag") && !current.endsWith(".tragscript")) return;
-    if (testOnly && !current.endsWith(".test.trag") && !current.endsWith("_test.trag")) {
+    if (!isTragSourceFile(current)) return;
+    if (testOnly && !isTragTestFile(current)) {
       return;
     }
     files.push(current);
@@ -1083,7 +1070,7 @@ function runFmtCommand(argv: string[], stdout: (t:string)=>void, stderr:(t:strin
   let files: string[];
   if (stats.isDirectory()) {
     files = collectTragFiles(root, false);
-  } else if (root.endsWith(".trag") || root.endsWith(".tragscript")) {
+  } else if (root.endsWith(".tgs") || root.endsWith(".trag") || root.endsWith(".tragscript")) {
     files = [root];
   } else {
     stderr(`tragc fmt: unsupported file '${target}'\n`);
@@ -1148,7 +1135,9 @@ function runScriptWatchCommand(
       try {
         projectTempDir = mkdtempSync(join(tmpdir(), "tragc-proj-"));
         unpackProjectToDir(resolve(cwd, input!), projectTempDir);
-        effectiveInput = join(projectTempDir, "scripts", "main.trag");
+        const mainTgs = join(projectTempDir, "scripts", "main.tgs");
+        const mainTrag = join(projectTempDir, "scripts", "main.trag");
+        effectiveInput = existsSync(mainTgs) ? mainTgs : mainTrag;
       } catch (e: any) {
         stderr(`tragc: cannot open project '${input}': ${e?.message ?? String(e)}\n`);
         return;
@@ -1198,7 +1187,7 @@ function runScriptWatchCommand(
   try {
     fsWatch(watchTarget, { recursive: true }, (_event, filename) => {
       const name = String(filename ?? "");
-      if (name && !name.endsWith(".trag") && !name.endsWith(".tragscript") && !name.endsWith(".tgsproj")) return;
+      if (name && !name.endsWith(".tgs") && !name.endsWith(".trag") && !name.endsWith(".tragscript") && !name.endsWith(".tgsproj")) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         stdout(`[tragc] change detected, restarting...\n`);
@@ -1213,6 +1202,78 @@ function runScriptWatchCommand(
 
   process.on("SIGINT", () => { cleanup(); process.exit(0); });
   process.on("SIGTERM", () => { cleanup(); process.exit(0); });
+  return 0;
+}
+
+function runCheckCommand(
+  argv: string[],
+  stdout: (text: string) => void,
+  stderr: (text: string) => void,
+  cwd: string,
+): number {
+  let target: string | undefined;
+  for (const arg of argv) {
+    if (arg === "-h" || arg === "--help") { stdout(USAGE); return 0; }
+    if (arg.startsWith("-")) { stderr(`tragc check: unknown option '${arg}'\n`); return 1; }
+    if (target !== undefined) { stderr("tragc check: multiple input paths are not supported\n"); return 1; }
+    target = arg;
+  }
+  const root = resolve(cwd, target ?? ".");
+  if (!existsSync(root)) {
+    stderr(`tragc check: cannot read '${target ?? root}': no such file or directory\n`);
+    return 1;
+  }
+  const stats = statSync(root);
+  if (stats.isDirectory()) {
+    // Typecheck a project directory: compile each source file in memory with module graph.
+    let settings;
+    try {
+      settings = resolveBuildSettings(cwd, target);
+    } catch (error) {
+      if (error instanceof BuildError) { stderr(`tragc: ${error.message}\n`); return 1; }
+      throw error;
+    }
+    const { collectTragFiles: collectBuildFiles, isExcluded: isEx } = { collectTragFiles: null as any, isExcluded: null as any };
+    // reuse buildProject logic lightly by walking files ourselves
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a,b)=>a.name.localeCompare(b.name))) {
+        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".trag_modules") continue;
+        const full = join(dir, entry.name);
+        const rel = relative(settings.inputDir, full).split(sep).join("/");
+        if (entry.isDirectory()) {
+          if (settings.outputDir && resolve(full) === resolve(settings.outputDir)) continue;
+          walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        if (!isTragSourceFile(entry.name)) continue;
+        files.push(full);
+      }
+    };
+    walk(settings.inputDir);
+    if (files.length === 0) { stdout("No TRAGScript files found\n"); return 0; }
+    let failed = 0;
+    for (const file of files) {
+      let source: string;
+      try { source = readFileSync(file, "utf8"); } catch (e: any) { stderr(`tragc check: cannot read '${file}': ${e?.message ?? String(e)}\n`); failed++; continue; }
+      const compiled = compileFileSource(file, source, stderr, { sourceMap: false, inlineSourceMap: false, allowSha1Prompt: false });
+      if (!compiled.ok) failed++;
+    }
+    if (failed > 0) { stderr(`tragc check: ${failed} file(s) failed\n`); return 1; }
+    stdout(`Checked ${files.length} file(s)\n`);
+    return 0;
+  }
+
+  if (!isTragSourceFile(root)) {
+    stderr(`tragc check: unsupported file '${target ?? root}'\n`);
+    return 1;
+  }
+  let source: string;
+  try { source = readFileSync(root, "utf8"); } catch (e: any) { stderr(`tragc check: cannot read '${root}': ${e?.message ?? String(e)}\n`); return 1; }
+  const compiled = compileFileSource(root, source, stderr, { sourceMap: false, inlineSourceMap: false, allowSha1Prompt: false });
+  if (!compiled.ok) return 1;
+  stdout(`OK ${root}\n`);
   return 0;
 }
 
@@ -1254,7 +1315,7 @@ function runTestCommand(
       return r.status ?? 1;
     };
     runOnce();
-    stderr("Watching for .trag changes (Ctrl+C to stop)...\n");
+    stderr("Watching for .tgs/.trag changes (Ctrl+C to stop)...\n");
     let fp = watchFingerprint(collectWatchFiles(root));
     for (;;) {
       if (typeof (globalThis as any).Bun?.sleepSync === "function") (globalThis as any).Bun.sleepSync(300);
@@ -1396,7 +1457,7 @@ function runEvalCommand(
     return 1;
   }
   const dir = mkdtempSync(join(tmpdir(), "tragc-eval-"));
-  const file = join(dir, "eval.trag");
+  const file = join(dir, "eval.tgs");
   try {
     writeFileSync(file, code, "utf8");
     return runScriptCommand([file], stdout, stderr, cwd, hasCustomIo);
@@ -1576,6 +1637,9 @@ export function main(argv: string[], io: CliIo = {}): number {
   if (argv[0] === "test") {
     return runTestCommand(argv.slice(1), stdout, stderr, cwd);
   }
+  if (argv[0] === "check") {
+    return runCheckCommand(argv.slice(1), stdout, stderr, cwd);
+  }
   if (argv[0] === "lsp") {
     runLspServer();
     return 0;
@@ -1656,7 +1720,15 @@ export function main(argv: string[], io: CliIo = {}): number {
     return 1;
   }
 
-  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap });
+  let configTarget: "es2022"|"es2023"|"es2024"|"es2025"|"es2026"|"ts"|"ts7.1.2"|"as"|"as3"|"as2" = "es2022";
+  let configStyle: "expanded"|"compressed"|"baremin" = "expanded";
+  try {
+    const cfg = loadBuildConfig(cwd);
+    if (cfg.target) configTarget = cfg.target;
+    if (cfg.style) configStyle = cfg.style;
+  } catch { /* ignore config errors for single-file compile */ }
+
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap, target: configTarget, style: configStyle });
   if (!compiled.ok || !compiled.result) return 1;
   const result = compiled.result;
 
@@ -1668,7 +1740,7 @@ export function main(argv: string[], io: CliIo = {}): number {
     return 0;
   }
 
-  const outputPath = output ?? defaultOutputPath(input);
+  const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
     mkdirSync(dirname(outputPath), { recursive: true });
     const code = (sourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + outputPath.split("/").pop() + ".map\n") : result.code;

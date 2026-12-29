@@ -77,7 +77,25 @@ export type BuiltinName =
   | "echo"
   | "say"
   | "sleep"
-  | "wait";
+  | "wait"
+  | "seq"
+  | "til"
+  | "avg"
+  | "med"
+  | "dev"
+  | "prd"
+  | "distinct"
+  | "show"
+  | "probe"
+  | "rejoin"
+  | "either"
+  | "require"
+  | "ensure"
+  | "invariant"
+  | "dump"
+  | "measure"
+  | "Fact"
+  | "Message";
 export type CollectionHelperName =
   | "each"
   | "forEach"
@@ -814,6 +832,36 @@ function createBuiltinScope(): Scope {
       builtin: name,
     });
   }
+  // v1.8.0 ELIW / stdlib globals
+  const addFn = (name: BuiltinName, params: Type[], returnType: Type, minArgs = params.length) => {
+    scope.define({ kind: "function", name, params, minArgs, returnType, builtin: name });
+  };
+  addFn("seq", [DOUBLE, DOUBLE, DOUBLE], arrayType(DOUBLE), 2);
+  addFn("til", [INT], arrayType(INT), 1);
+  addFn("avg", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("med", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("dev", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("prd", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("distinct", [arrayType(DYNAMIC)], arrayType(DYNAMIC), 1);
+  addFn("show", [DYNAMIC], DYNAMIC, 1);
+  addFn("probe", [DYNAMIC], DYNAMIC, 1);
+  addFn("rejoin", [arrayType(DYNAMIC)], STRING, 1);
+  addFn("either", [BOOL, DYNAMIC, DYNAMIC], DYNAMIC, 3);
+  addFn("require", [BOOL, STRING], VOID, 1);
+  addFn("ensure", [BOOL, STRING], VOID, 1);
+  addFn("invariant", [BOOL, STRING], VOID, 1);
+  addFn("dump", [DYNAMIC], DYNAMIC, 1);
+  addFn("measure", [DOUBLE], INT, 0);
+  addFn("Fact", [BOOL, STRING], VOID, 1);
+  addFn("Message", [DYNAMIC], VOID, 1);
+  // membership helpers (internal)
+  scope.define({ kind: "function", name: "__in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" as any });
+  scope.define({ kind: "function", name: "__not_in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" as any });
+  // Uppercase Speedcode math aliases
+  for (const [name, alias] of [["SQRT","sqrt"],["SIN","sin"],["COS","cos"],["EXP","exp"],["LOG","log"],["ABS","abs"]] as const) {
+    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false, immutableReason: "const" });
+  }
+  scope.define({ kind: "variable", name: "System", type: DYNAMIC, mutable: false, immutableReason: "const" });
   for (const name of BROWSER_GLOBAL_NAMES) {
     scope.define({
       kind: "variable",
@@ -4052,7 +4100,7 @@ export class TypeChecker {
       }
       return receiverType;
     }
-    if (["times","upto","downto","toBase","fromBase","toInt","toFloat","padStart","padEnd","repeat","slice","charAt","find","findIndex","some","every","reduce","chunk","zip","groupBy"].includes(callee.property)) {
+    if (["times","upto","downto","toBase","fromBase","toInt","toFloat","padStart","padEnd","repeat","slice","charAt","find","findIndex","findLast","findLastIndex","some","every","reduce","chunk","zip","groupBy","toSorted","toReversed","toSpliced","with","union","intersection","difference","symmetricDifference","isSubsetOf","isSupersetOf","isDisjointFrom"].includes(callee.property)) {
       this.checkUntypedArguments(expr.args, scope);
       this.checkValueExpression(callee.object, scope);
       return DYNAMIC;
@@ -4988,12 +5036,29 @@ export class TypeChecker {
             this.markCurrentAsync();
             return result;
           }
-          this.checkUntypedArguments(expr.args, scope);
           this.info.callTargets.set(expr, {
             kind: "builtin",
             name: symbol.builtin,
           });
-          return VOID;
+          const voidBuiltins = new Set(["trace","puts","print","println","echo","say","Message","require","ensure","invariant","Fact"]);
+          if (voidBuiltins.has(symbol.builtin as string)) {
+            this.checkUntypedArguments(expr.args, scope);
+            return VOID;
+          }
+          // For value-returning builtins, use declared signature.
+          return this.checkCallArguments(
+            {
+              params: symbol.params,
+              minArgs: symbol.minArgs,
+              returnType: symbol.returnType ?? DYNAMIC,
+              rest: symbol.rest,
+            },
+            expr.args,
+            scope,
+            `Built-in '${symbol.builtin}'`,
+            `'${symbol.builtin}'`,
+            expr.span,
+          );
         }
 
         if (symbol.returnType === undefined) {
@@ -5684,7 +5749,7 @@ export class TypeChecker {
         );
         return ERROR_TYPE;
       }
-      if (["sum","min","max","average","flatten","sample","tally","find","findIndex","some","every","reduce","chunk","zip","groupBy","lines","words","chars","toInt","toFloat"].includes(expr.property)) return DYNAMIC;
+      if (["sum","min","max","average","flatten","sample","tally","find","findIndex","findLast","findLastIndex","some","every","reduce","chunk","zip","groupBy","toSorted","toReversed","toSpliced","with","union","intersection","difference","symmetricDifference","isSubsetOf","isSupersetOf","isDisjointFrom","lines","words","chars","toInt","toFloat"].includes(expr.property)) return DYNAMIC;
       if (isArrayAliasName(expr.property)) {
         this.addError(
           expr.propertySpan.start,

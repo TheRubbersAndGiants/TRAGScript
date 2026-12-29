@@ -51,7 +51,7 @@ describe("TextMate syntax grammar", () => {
       patterns?: GrammarPattern[];
     };
     expect(grammar.scopeName).toBe("source.tragscript");
-    expect(grammar.fileTypes).toEqual(["trag", "tragscript"]);
+    expect(grammar.fileTypes).toEqual(["tgs", "trag", "tragscript"]);
     expect(Array.isArray(grammar.patterns)).toBe(true);
     expect(grammar.repository).toBeDefined();
   });
@@ -123,7 +123,7 @@ describe("TextMate syntax grammar", () => {
     };
     const language = manifest.contributes?.languages?.[0];
     expect(language?.id).toBe("tragscript");
-    expect(language?.extensions).toEqual([".trag", ".tragscript"]);
+    expect(language?.extensions).toEqual([".tgs", ".trag", ".tragscript"]);
     expect(existsSync(join(VSCODE_DIR, language?.configuration ?? ""))).toBe(true);
 
     const grammarEntry = manifest.contributes?.grammars?.[0];

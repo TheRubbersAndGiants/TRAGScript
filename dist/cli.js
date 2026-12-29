@@ -167715,7 +167715,7 @@ import {
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname as dirname4, extname as extname2, join as join4, resolve as resolve4, sep as sep3 } from "node:path";
+import { dirname as dirname4, extname as extname2, join as join4, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/build.ts
@@ -168762,6 +168762,33 @@ function createBuiltinScope() {
       builtin: name
     });
   }
+  const addFn = (name, params, returnType, minArgs = params.length) => {
+    scope.define({ kind: "function", name, params, minArgs, returnType, builtin: name });
+  };
+  addFn("seq", [DOUBLE, DOUBLE, DOUBLE], arrayType(DOUBLE), 2);
+  addFn("til", [INT], arrayType(INT), 1);
+  addFn("avg", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("med", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("dev", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("prd", [arrayType(DOUBLE)], DOUBLE, 1);
+  addFn("distinct", [arrayType(DYNAMIC)], arrayType(DYNAMIC), 1);
+  addFn("show", [DYNAMIC], DYNAMIC, 1);
+  addFn("probe", [DYNAMIC], DYNAMIC, 1);
+  addFn("rejoin", [arrayType(DYNAMIC)], STRING, 1);
+  addFn("either", [BOOL, DYNAMIC, DYNAMIC], DYNAMIC, 3);
+  addFn("require", [BOOL, STRING], VOID, 1);
+  addFn("ensure", [BOOL, STRING], VOID, 1);
+  addFn("invariant", [BOOL, STRING], VOID, 1);
+  addFn("dump", [DYNAMIC], DYNAMIC, 1);
+  addFn("measure", [DOUBLE], INT, 0);
+  addFn("Fact", [BOOL, STRING], VOID, 1);
+  addFn("Message", [DYNAMIC], VOID, 1);
+  scope.define({ kind: "function", name: "__in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" });
+  scope.define({ kind: "function", name: "__not_in", params: [DYNAMIC, DYNAMIC], minArgs: 2, returnType: BOOL, builtin: "show" });
+  for (const [name, alias] of [["SQRT", "sqrt"], ["SIN", "sin"], ["COS", "cos"], ["EXP", "exp"], ["LOG", "log"], ["ABS", "abs"]]) {
+    scope.define({ kind: "variable", name, type: DYNAMIC, mutable: false, immutableReason: "const" });
+  }
+  scope.define({ kind: "variable", name: "System", type: DYNAMIC, mutable: false, immutableReason: "const" });
   for (const name of BROWSER_GLOBAL_NAMES) {
     scope.define({
       kind: "variable",
@@ -171239,7 +171266,7 @@ class TypeChecker {
       }
       return receiverType;
     }
-    if (["times", "upto", "downto", "toBase", "fromBase", "toInt", "toFloat", "padStart", "padEnd", "repeat", "slice", "charAt", "find", "findIndex", "some", "every", "reduce", "chunk", "zip", "groupBy"].includes(callee.property)) {
+    if (["times", "upto", "downto", "toBase", "fromBase", "toInt", "toFloat", "padStart", "padEnd", "repeat", "slice", "charAt", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "chunk", "zip", "groupBy", "toSorted", "toReversed", "toSpliced", "with", "union", "intersection", "difference", "symmetricDifference", "isSubsetOf", "isSupersetOf", "isDisjointFrom"].includes(callee.property)) {
       this.checkUntypedArguments(expr.args, scope);
       this.checkValueExpression(callee.object, scope);
       return DYNAMIC;
@@ -171831,12 +171858,21 @@ class TypeChecker {
             this.markCurrentAsync();
             return result;
           }
-          this.checkUntypedArguments(expr.args, scope);
           this.info.callTargets.set(expr, {
             kind: "builtin",
             name: symbol.builtin
           });
-          return VOID;
+          const voidBuiltins = new Set(["trace", "puts", "print", "println", "echo", "say", "Message", "require", "ensure", "invariant", "Fact"]);
+          if (voidBuiltins.has(symbol.builtin)) {
+            this.checkUntypedArguments(expr.args, scope);
+            return VOID;
+          }
+          return this.checkCallArguments({
+            params: symbol.params,
+            minArgs: symbol.minArgs,
+            returnType: symbol.returnType ?? DYNAMIC,
+            rest: symbol.rest
+          }, expr.args, scope, `Built-in '${symbol.builtin}'`, `'${symbol.builtin}'`, expr.span);
         }
         if (symbol.returnType === undefined) {
           this.checkUntypedArguments(expr.args, scope);
@@ -172347,7 +172383,7 @@ class TypeChecker {
         this.addError(expr.propertySpan.start, `Collection helper '.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
-      if (["sum", "min", "max", "average", "flatten", "sample", "tally", "find", "findIndex", "some", "every", "reduce", "chunk", "zip", "groupBy", "lines", "words", "chars", "toInt", "toFloat"].includes(expr.property))
+      if (["sum", "min", "max", "average", "flatten", "sample", "tally", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "chunk", "zip", "groupBy", "toSorted", "toReversed", "toSpliced", "with", "union", "intersection", "difference", "symmetricDifference", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "lines", "words", "chars", "toInt", "toFloat"].includes(expr.property))
         return DYNAMIC;
       if (isArrayAliasName(expr.property)) {
         this.addError(expr.propertySpan.start, `Method 'Array.${expr.property}' must be called`);
@@ -175176,12 +175212,23 @@ function propertyAccess(object, property) {
 function optionalPropertyAccess(object, property) {
   return IDENTIFIER_PATTERN.test(property) ? `${object}?.${property}` : `${object}?.[${JSON.stringify(property)}]`;
 }
-function rewriteModuleSpecifier(specifier) {
+function outputExtensionForTarget(target) {
+  if (target === "ts" || target === "ts7.1.2")
+    return ".ts";
+  if (target === "as" || target === "as3" || target === "as2")
+    return ".as";
+  return ".js";
+}
+function rewriteModuleSpecifier(specifier, target) {
+  const ext = outputExtensionForTarget(target);
   if (specifier.endsWith(".tragscript")) {
-    return `${specifier.slice(0, -".tragscript".length)}.js`;
+    return `${specifier.slice(0, -".tragscript".length)}${ext}`;
+  }
+  if (specifier.endsWith(".tgs")) {
+    return `${specifier.slice(0, -".tgs".length)}${ext}`;
   }
   if (specifier.endsWith(".trag")) {
-    return `${specifier.slice(0, -".trag".length)}.js`;
+    return `${specifier.slice(0, -".trag".length)}${ext}`;
   }
   return specifier;
 }
@@ -175711,11 +175758,131 @@ class CodeGenerator {
   helperNames = new Map;
   usedHelpers = new Set;
   options;
+  target;
+  style;
   constructor(info, options = {}) {
     this.info = info;
     this.indentUnit = options.indent ?? "  ";
     this.fileName = options.fileName ?? "<input>";
     this.options = options;
+    this.target = options.target ?? "es2022";
+    this.style = options.style ?? "expanded";
+  }
+  isTs() {
+    return this.target === "ts" || this.target === "ts7.1.2";
+  }
+  isTs712() {
+    return this.target === "ts7.1.2";
+  }
+  isAs() {
+    return this.target === "as" || this.target === "as3" || this.target === "as2";
+  }
+  isAs2() {
+    return this.target === "as2";
+  }
+  isAs3() {
+    return this.target === "as" || this.target === "as3";
+  }
+  typeMode() {
+    if (this.isTs())
+      return "ts";
+    if (this.isAs())
+      return "as";
+    return "none";
+  }
+  mapTypeName(name) {
+    const mode = this.typeMode();
+    if (mode === "ts") {
+      if (name === "int" || name === "double" || name === "float" || name === "number")
+        return "number";
+      if (name === "String" || name === "string")
+        return "string";
+      if (name === "bool" || name === "boolean")
+        return "boolean";
+      if (name === "*" || name === "dynamic" || name === "any")
+        return "any";
+      if (name === "void" || name === "Void")
+        return "void";
+      return name;
+    }
+    if (mode === "as") {
+      if (name === "int")
+        return this.isAs2() ? "Number" : "int";
+      if (name === "double" || name === "float" || name === "number")
+        return "Number";
+      if (name === "String" || name === "string")
+        return "String";
+      if (name === "bool" || name === "boolean")
+        return "Boolean";
+      if (name === "*" || name === "dynamic" || name === "any")
+        return "*";
+      if (name === "void" || name === "Void")
+        return this.isAs2() ? "Void" : "void";
+      return name;
+    }
+    return name;
+  }
+  emitTypeAnnotation(node) {
+    if (!node)
+      return "";
+    const mode = this.typeMode();
+    if (mode === "none")
+      return "";
+    const t = (n) => {
+      if (!n)
+        return mode === "ts" ? "any" : "*";
+      if (n.kind === "NamedType") {
+        const mapped = this.mapTypeName(String(n.name));
+        if (n.typeArguments && n.typeArguments.length > 0) {
+          if (mode === "as")
+            return mapped;
+          return `${mapped}<${n.typeArguments.map(t).join(", ")}>`;
+        }
+        return mapped;
+      }
+      if (n.kind === "StarType")
+        return mode === "ts" ? "any" : "*";
+      if (n.kind === "ArrayType") {
+        const el = t(n.elementType);
+        return mode === "ts" ? `${el}[]` : "Array";
+      }
+      if (n.kind === "NullableType") {
+        const inner = t(n.inner ?? n.type ?? n.elementType);
+        return mode === "ts" ? `${inner} | null` : inner;
+      }
+      if (n.kind === "FunctionType") {
+        const params = (n.params ?? []).map((p, i) => `arg${i}: ${t(p)}`).join(", ");
+        const ret = t(n.returnType);
+        return mode === "ts" ? `(${params}) => ${ret}` : "Function";
+      }
+      if (n.kind === "ObjectType")
+        return mode === "ts" ? "Record<string, any>" : "Object";
+      if (n.kind === "UnionType") {
+        if (mode === "as")
+          return "*";
+        return (n.types ?? []).map(t).join(" | ");
+      }
+      return mode === "ts" ? "any" : "*";
+    };
+    if (node.kind === "NamedType" && typeof node.name === "string" && node.name.endsWith("?")) {
+      const inner = this.mapTypeName(node.name.slice(0, -1));
+      return mode === "ts" ? `${inner} | null` : inner;
+    }
+    return t(node);
+  }
+  typeAnn(node, fallback) {
+    const mode = this.typeMode();
+    if (mode === "none")
+      return "";
+    if (node)
+      return `: ${this.emitTypeAnnotation(node)}`;
+    if (fallback)
+      return `: ${fallback}`;
+    if (this.isTs712())
+      return ": any";
+    if (mode === "as")
+      return ": *";
+    return "";
   }
   lastGenerated = { code: "" };
   generate(program) {
@@ -176131,11 +176298,15 @@ class CodeGenerator {
       clauses.push(`{ ${names.join(", ")} }`);
     }
     const clause = clauses.join(", ");
-    const spec = isExternalModuleSpecifier(statement.specifier) ? statement.specifier : rewriteModuleSpecifier(statement.specifier);
+    const spec = isExternalModuleSpecifier(statement.specifier) ? statement.specifier : rewriteModuleSpecifier(statement.specifier, this.target);
     return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
   emitVarDecl(statement, level) {
-    const keyword = statement.declarationKind === "var" ? "let" : "const";
+    const isTs = this.isTs();
+    const isAs = this.isAs();
+    let keyword = statement.declarationKind === "var" ? "let" : "const";
+    if (isAs)
+      keyword = statement.declarationKind === "var" ? "var" : "const";
     const prefix = statement.exported ? "export " : "";
     const parts = statement.bindings.map((binding) => {
       if (binding.pattern) {
@@ -176143,7 +176314,17 @@ class CodeGenerator {
         return `${this.emitBindingPattern(binding.pattern, level)} = ${initializer}`;
       }
       const initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : this.defaultInitializer(binding);
-      return `${binding.name} = ${initializer}`;
+      let ann = "";
+      if (isTs || isAs) {
+        const t = binding.typeAnnotation;
+        if (t)
+          ann = this.typeAnn(t);
+        else if (this.isTs712())
+          ann = ": any";
+        else if (isAs)
+          ann = ": *";
+      }
+      return `${binding.name}${ann} = ${initializer}`;
     });
     return `${this.indent(level)}${prefix}${keyword} ${parts.join(", ")};`;
   }
@@ -176174,12 +176355,30 @@ class CodeGenerator {
     }
   }
   emitParameterList(params, level) {
+    const typed = this.isTs() || this.isAs();
     return params.map((param) => {
-      const name = param.rest ? `...${safeName(param.name)}` : safeName(param.name);
+      const base = param.rest ? `...${safeName(param.name)}` : safeName(param.name);
+      let ann = "";
+      if (typed) {
+        const t = param.typeAnnotation;
+        if (param.rest) {
+          if (this.isTs())
+            ann = t ? `: ${this.emitTypeAnnotation(t)}[]` : this.isTs712() ? ": any[]" : "";
+          else
+            ann = t ? `: ${this.emitTypeAnnotation(t)}` : ": Array";
+        } else {
+          if (t)
+            ann = this.typeAnn(t);
+          else if (this.isTs712())
+            ann = ": any";
+          else if (this.isAs())
+            ann = ": *";
+        }
+      }
       if (!param.defaultValue)
-        return name;
+        return `${base}${ann}`;
       const value = this.emitExpression(param.defaultValue, 0, level);
-      return `${name} = ${value}`;
+      return `${base}${ann} = ${value}`;
     }).join(", ");
   }
   emitEnumDeclaration(statement, level) {
@@ -176262,9 +176461,23 @@ ${this.indent(level)}}`;
   }
   emitFunctionDeclaration(declaration, level) {
     const params = this.emitParameterList(declaration.params, level);
-    const prefix = declaration.exported ? "export " : "";
+    const isAs = this.isAs();
+    const isAs2 = this.isAs2();
+    let prefix = declaration.exported ? "export " : "";
+    if (isAs && declaration.exported)
+      prefix = "public ";
     const asyncPrefix = this.info.asyncFunctions.has(declaration) || declaration.async ? "async " : "";
-    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${safeName(declaration.name)}(${params})`;
+    let ret = "";
+    if (this.isTs() || isAs) {
+      const rt = declaration.returnType;
+      if (rt)
+        ret = `: ${this.emitTypeAnnotation(rt)}`;
+      else if (this.isTs712())
+        ret = ": any";
+      else if (isAs)
+        ret = isAs2 ? ": Void" : ": void";
+    }
+    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${safeName(declaration.name)}(${params})${ret}`;
     return `${header}${this.emitBodyAfterHeader(declaration.body, level)}`;
   }
   emitClassDeclaration(declaration, level) {
@@ -176300,18 +176513,47 @@ ${this.indent(level)}}`;
   }
   emitFieldDeclaration(field, level) {
     const initializer = field.initializer ? this.emitExpression(field.initializer, 0, level) : this.defaultFieldInitializer(field);
-    const prefix = field.static ? "static " : "";
-    return `${this.indent(level)}${prefix}${propertyKey(field.name)} = ${initializer};`;
+    const staticPrefix = field.static ? "static " : "";
+    const isTs = this.isTs();
+    const isAs = this.isAs();
+    if (isTs || isAs) {
+      const ro = this.isTs712() && field.readonly ? "readonly " : "";
+      const t = field.typeAnnotation;
+      let ann = "";
+      if (t)
+        ann = this.typeAnn(t);
+      else if (this.isTs712())
+        ann = ": any";
+      else if (isAs)
+        ann = ": *";
+      const kw = isAs ? "var " : "";
+      const pub = isAs ? "public " : "";
+      return `${this.indent(level)}${pub}${staticPrefix}${ro}${kw}${propertyKey(field.name)}${ann} = ${initializer};`;
+    }
+    return `${this.indent(level)}${staticPrefix}${propertyKey(field.name)} = ${initializer};`;
   }
   emitMethodDeclaration(method, level) {
     const params = this.emitParameterList(method.params, level);
-    const prefix = method.static ? "static " : "";
+    const staticPrefix = method.static ? "static " : "";
     const asyncPrefix = this.info.asyncFunctions.has(method) || method.async ? "async " : "";
-    const header = `${this.indent(level)}${prefix}${asyncPrefix}${propertyKey(method.name)}(${params})`;
+    const isAs = this.isAs();
+    const pub = isAs ? "public " : "";
+    let ret = "";
+    if (this.isTs() || isAs) {
+      const rt = method.returnType;
+      if (rt)
+        ret = `: ${this.emitTypeAnnotation(rt)}`;
+      else if (this.isTs712())
+        ret = ": any";
+      else if (isAs)
+        ret = this.isAs2() ? ": Void" : ": void";
+    }
+    const header = `${this.indent(level)}${pub}${staticPrefix}${asyncPrefix}${propertyKey(method.name)}(${params})${ret}`;
     return `${header}${this.emitBodyAfterHeader(method.body, level)}`;
   }
   emitConstructorDeclaration(constructor, declaration, level) {
     const params = this.emitParameterList(constructor.params, level);
+    const ctorPrefix = this.isAs() ? "public " : "";
     const bodyLevel = level + 1;
     const lines = [];
     let remaining = constructor.body.statements;
@@ -176335,7 +176577,7 @@ ${this.indent(level)}}`;
       if (code !== "")
         lines.push(code);
     }
-    const header = `${this.indent(level)}constructor(${params})`;
+    const header = `${this.indent(level)}${ctorPrefix}constructor(${params})`;
     if (lines.length === 0)
       return `${header} {}`;
     return `${header} {
@@ -176454,6 +176696,12 @@ ${this.indent(level)}}`;
       case "Identifier":
         if (expr.name === "None")
           return { code: `({ __tag: "None" })`, precedence: PRECEDENCE.PRIMARY };
+        {
+          const m = { SQRT: "Math.sqrt", SIN: "Math.sin", COS: "Math.cos", EXP: "Math.exp", LOG: "Math.log", ABS: "Math.abs" };
+          const mapped = m[expr.name];
+          if (mapped)
+            return { code: mapped, precedence: PRECEDENCE.POSTFIX };
+        }
         return { code: safeName(expr.name), precedence: PRECEDENCE.PRIMARY };
       case "ThisExpression":
         return { code: "this", precedence: PRECEDENCE.PRIMARY };
@@ -176763,12 +177011,23 @@ ${this.indent(level)}}`,
       return { code: `({ __tag: "Ok", value: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
     if (calleeName === "Err")
       return { code: `({ __tag: "Err", error: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
-    if (calleeName === "pp")
-      return { code: `console.log((() => { const __v = ${argsArr[0] ?? "undefined"}; try { return JSON.stringify(__v, null, 2); } catch { return __v; } })())`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "__in") {
+      const l = argsArr[0] ?? "undefined", r = argsArr[1] ?? "undefined";
+      return { code: `((__l,__r)=>Array.isArray(__r)||typeof __r==="string"?__r.includes(__l):(__r&&typeof __r==="object"?__l in __r:false))(${l}, ${r})`, precedence: PRECEDENCE.PRIMARY };
+    }
+    if (calleeName === "__not_in") {
+      const l = argsArr[0] ?? "undefined", r = argsArr[1] ?? "undefined";
+      return { code: `!((__l,__r)=>Array.isArray(__r)||typeof __r==="string"?__r.includes(__l):(__r&&typeof __r==="object"?__l in __r:false))(${l}, ${r})`, precedence: PRECEDENCE.UNARY };
+    }
+    if (calleeName === "pp") {
+      const logFn = this.isAs() ? "trace" : "console.log";
+      return { code: `${logFn}((() => { const __v = ${argsArr[0] ?? "undefined"}; try { return JSON.stringify(__v, null, 2); } catch { return __v; } })())`, precedence: PRECEDENCE.POSTFIX };
+    }
     if (calleeName === "dbg") {
       const raw = argsArr[0] ?? "undefined";
       const src = JSON.stringify(expr.args[0]?.name ?? expr.args[0]?.raw ?? "expr");
-      return { code: `(() => { const __v = ${raw}; console.log(${JSON.stringify(`[${this.fileName}:${expr.span.start.line}] `)} + ${src} + " = ", __v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
+      const logFn = this.isAs() ? "trace" : "console.log";
+      return { code: `(() => { const __v = ${raw}; ${logFn}(${JSON.stringify(`[${this.fileName}:${expr.span.start.line}] `)} + ${src} + " = ", __v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
     }
     if (calleeName === "hex")
       return { code: this.ensureHelper("hexEncode") + `(${argsArr[0] ?? '""'})`, precedence: PRECEDENCE.POSTFIX };
@@ -176812,8 +177071,41 @@ ${this.indent(level)}}`,
           precedence: PRECEDENCE.POSTFIX
         };
       }
+      const logFn = this.isAs() ? "trace" : "console.log";
+      if (target.name === "puts" || target.name === "print" || target.name === "trace" || target.name === "echo" || target.name === "say" || target.name === "Message") {
+        return { code: `${logFn}(${args})`, precedence: PRECEDENCE.POSTFIX };
+      }
+      if (target.name === "show" || target.name === "probe" || target.name === "dump") {
+        const a = argsArr[0] ?? "undefined";
+        return { code: `(() => { const __v = ${a}; ${logFn}(__v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (target.name === "rejoin")
+        return { code: `(${argsArr[0] ?? "[]"}).map((v) => String(v)).join("")`, precedence: PRECEDENCE.POSTFIX };
+      if (target.name === "either")
+        return { code: `((${argsArr[0] ?? "false"}) ? (${argsArr[1] ?? "undefined"}) : (${argsArr[2] ?? "undefined"}))`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "require" || target.name === "ensure" || target.name === "invariant" || target.name === "Fact") {
+        const cond = argsArr[0] ?? "false";
+        const msg = argsArr[1] ?? JSON.stringify(target.name === "Fact" ? "Quantum fact failed" : target.name === "ensure" ? "Postcondition failed" : target.name === "invariant" ? "Invariant failed" : "Precondition failed");
+        return { code: `(() => { if (!(${cond})) throw new Error(${msg}); })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (target.name === "measure")
+        return { code: `(Math.random() < (${argsArr[0] ?? "0.5"}) ? 1 : 0)`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "seq")
+        return { code: `(() => { const __from=${argsArr[0] ?? "0"}, __to=${argsArr[1] ?? "0"}, __by=${argsArr[2] ?? "1"}; const __out=[]; if (__by===0) return __out; if (__by>0){ for(let __i=__from; __i<=__to; __i+=__by) __out.push(__i);} else { for(let __i=__from; __i>=__to; __i+=__by) __out.push(__i);} return __out; })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "til")
+        return { code: `Array.from({length: Math.max(0, ${argsArr[0] ?? "0"})}, (_, __i) => __i)`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "avg")
+        return { code: `(() => { const __a=${argsArr[0] ?? "[]"}; return __a.length ? __a.reduce((__s,__v)=>__s+__v,0)/__a.length : 0; })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "med")
+        return { code: `(() => { const __a=[...(${argsArr[0] ?? "[]"})].sort((a,b)=>a-b); if(!__a.length) return 0; const __m=Math.floor(__a.length/2); return __a.length%2?__a[__m]: (__a[__m-1]+__a[__m])/2; })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "dev")
+        return { code: `(() => { const __a=${argsArr[0] ?? "[]"}; if(!__a.length) return 0; const __m=__a.reduce((s,v)=>s+v,0)/__a.length; return Math.sqrt(__a.reduce((s,v)=>{const d=v-__m; return s+d*d;},0)/__a.length); })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "prd")
+        return { code: `(${argsArr[0] ?? "[]"}).reduce((__s,__v)=>__s*__v,1)`, precedence: PRECEDENCE.POSTFIX };
+      if (target.name === "distinct")
+        return { code: `[...new Set(${argsArr[0] ?? "[]"})]`, precedence: PRECEDENCE.PRIMARY };
       return {
-        code: `console.log(${args})`,
+        code: `${logFn}(${args})`,
         precedence: PRECEDENCE.POSTFIX
       };
     }
@@ -178399,6 +178691,14 @@ class Parser {
         body.push(this.parseImportDeclaration());
         continue;
       }
+      if ((this.current().kind === "from" || this.current().lexeme === "from") && this.peek().kind === "string") {
+        body.push(this.parseFromImportDeclaration());
+        continue;
+      }
+      if (this.current().lexeme === "in" && this.peek().lexeme === "a") {
+        body.push(this.parseNaturalLoopStatement());
+        continue;
+      }
       body.push(this.parseStatement());
     }
     return {
@@ -178461,6 +178761,19 @@ class Parser {
       return `'${token.lexeme}' is a reserved keyword in TRAGScript and cannot be used as an identifier`;
     }
     return;
+  }
+  peekAhead(n) {
+    return this.tokens[this.pos + n];
+  }
+  matchLeftArrow() {
+    const t = this.current();
+    const n = this.peek();
+    if (t.kind === "<" && n.kind === "-" && !n.leadingNewline && n.span.start.offset === t.span.end.offset) {
+      this.advance();
+      this.advance();
+      return true;
+    }
+    return false;
   }
   expect(kind, message) {
     if (this.check(kind))
@@ -178570,6 +178883,26 @@ class Parser {
       return this.parseGuardStatement();
     if (token.kind === "identifier" && token.lexeme === "defer")
       return this.parseDeferStatement();
+    if (token.kind === "identifier" && token.lexeme === "schema" && this.peek().kind === "identifier")
+      return this.parseSchemaDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "operation")
+      return this.parseOperationDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "mut" && this.peek().kind === "identifier")
+      return this.parseMutDeclaration();
+    if (token.kind === "identifier" && token.lexeme === "assert")
+      return this.parseAssertStatement();
+    if (token.kind === "identifier" && token.lexeme === "DISPLAY")
+      return this.parseDisplayStatement("DISPLAY");
+    if (token.kind === "identifier" && token.lexeme === "PRINT")
+      return this.parseDisplayStatement("PRINT");
+    if (token.kind === "identifier" && token.lexeme === "STOP" && (this.peek().leadingNewline || this.peek().kind === "}" || this.peek().kind === "eof" || this.peek().kind === ";"))
+      return this.parseStopStatement();
+    if (token.kind === "identifier" && token.lexeme === "MOVE")
+      return this.parseMoveStatement();
+    if (token.kind === "identifier" && (token.lexeme === "ADD" || token.lexeme === "SUBTRACT") && this.looksLikeCobolMath())
+      return this.parseCobolMathStatement();
+    if (this.looksLikeNaturalEnglishStatement())
+      return this.parseNaturalEnglishStatement();
     if (token.kind === "identifier" && token.lexeme === "declare") {
       const next = this.peek();
       if (next.kind === "var" || next.kind === "let" || next.kind === "const") {
@@ -178584,6 +178917,9 @@ class Parser {
       if (next.kind === "interface") {
         return this.parseAmbientInterfaceDeclaration();
       }
+    }
+    if (token.lexeme === "in" && this.peek().lexeme === "a") {
+      return this.parseNaturalLoopStatement();
     }
     if (token.kind === "import") {
       this.fail(token, "Import declarations can only appear at the top level");
@@ -178744,8 +179080,8 @@ class Parser {
     const value = parts.map((part) => part.kind === "text" ? part.value : "").join("");
     const isRelative = value.startsWith("./") || value.startsWith("../");
     if (isRelative) {
-      if (!value.endsWith(".trag") && !value.endsWith(".tragscript")) {
-        this.fail(token, "Module paths must end with '.trag' or '.tragscript'");
+      if (!value.endsWith(".tgs") && !value.endsWith(".trag") && !value.endsWith(".tragscript")) {
+        this.fail(token, "Module paths must end with '.tgs', '.trag', or '.tragscript'");
       }
     } else if (value.length === 0) {
       this.fail(token, "Module path cannot be empty");
@@ -178885,7 +179221,7 @@ class Parser {
         typeAnnotation = this.parseType();
       }
       let initializer;
-      if (this.match("=")) {
+      if (this.match("=") || this.matchLeftArrow()) {
         initializer = this.parseExpression();
       }
       const bindingEnd = initializer?.span ?? typeAnnotation?.span ?? (pattern ? pattern.span : this.previous().span);
@@ -179883,7 +180219,7 @@ class Parser {
     if (this.match(":"))
       typeAnnotation = this.parseType();
     let initializer;
-    if (this.match("="))
+    if (this.match("=") || this.matchLeftArrow())
       initializer = this.parseExpression();
     this.consumeStatementTerminator();
     return {
@@ -180034,6 +180370,232 @@ class Parser {
       this.fail(start, "guard else block must exit early (return/break/continue/throw)");
     }
     return { kind: "Guard", test, elseBlock, span: { start: start.span.start, end: elseBlock.span.end } };
+  }
+  parseSchemaDeclaration() {
+    this.advance();
+    const nameToken = this.expect("identifier", "Expected schema name");
+    let superClass;
+    if (this.match("extends")) {
+      const superToken = this.expect("identifier", "Expected superclass name after 'extends'");
+      superClass = superToken.lexeme;
+    }
+    const closeKind = this.parseBodyOpen("after schema name");
+    const members = [];
+    while (!this.isBodyClose(closeKind) && !this.check("eof")) {
+      if (this.match(";"))
+        continue;
+      const currentToken = this.current();
+      if (currentToken.kind === "identifier" && currentToken.lexeme === "pass" && (this.peek().kind === ";" || this.peek().kind === "}" || this.peek().kind === "eof" || this.peek().leadingNewline)) {
+        this.advance();
+        this.consumeStatementTerminator();
+        continue;
+      }
+      members.push(this.parseClassMember(nameToken.lexeme));
+    }
+    const close = this.expectBodyClose(closeKind, "schema body");
+    return { kind: "ClassDeclaration", name: nameToken.lexeme, superClass, members, span: { start: nameToken.span.start, end: close.span.end } };
+  }
+  parseOperationDeclaration() {
+    const start = this.advance();
+    const nameInfo = this.parseNameWithQuestion();
+    this.parseTypeParams();
+    const params = this.parseParameterList(false);
+    let returnType = undefined;
+    if (this.match(":"))
+      returnType = this.parseType();
+    const body = this.parseStatementBody();
+    return { kind: "FunctionDeclaration", name: nameInfo.name, params, returnType, body, span: { start: start.span.start, end: body.span.end } };
+  }
+  parseMutDeclaration() {
+    const start = this.advance();
+    const nameTok = this.expect("identifier", "Expected variable name after 'mut'");
+    let typeAnnotation = undefined;
+    if (this.match(":"))
+      typeAnnotation = this.parseType();
+    let initializer = undefined;
+    if (this.match("=") || this.matchLeftArrow())
+      initializer = this.parseExpression();
+    this.consumeStatementTerminator();
+    return { kind: "VarDecl", declarationKind: "var", bindings: [{ name: nameTok.lexeme, typeAnnotation, initializer }], span: { start: start.span.start, end: initializer?.span.end ?? nameTok.span.end } };
+  }
+  parseAssertStatement() {
+    const start = this.advance();
+    const cond = this.parseExpression();
+    let msg = undefined;
+    if (this.match(","))
+      msg = this.parseExpression();
+    this.consumeStatementTerminator();
+    const args = msg ? [cond, msg] : [cond, { kind: "StringLiteral", value: "Assertion failed", span: cond.span }];
+    const call = { kind: "CallExpression", callee: { kind: "Identifier", name: "require", span: start.span }, args, span: { start: start.span.start, end: (msg ?? cond).span.end } };
+    return { kind: "ExpressionStatement", expression: call, span: call.span };
+  }
+  parseDisplayStatement(_keyword) {
+    const start = this.advance();
+    const value = this.parseExpression();
+    this.consumeStatementTerminator();
+    const call = { kind: "CallExpression", callee: { kind: "Identifier", name: "puts", span: start.span }, args: [value], span: { start: start.span.start, end: value.span.end } };
+    return { kind: "ExpressionStatement", expression: call, span: call.span };
+  }
+  parseStopStatement() {
+    const start = this.advance();
+    this.consumeStatementTerminator();
+    return { kind: "Return", value: undefined, span: start.span };
+  }
+  parseMoveStatement() {
+    const start = this.advance();
+    const value = this.parseExpression();
+    const toTok = this.current();
+    if (!(toTok.kind === "identifier" && toTok.lexeme === "TO"))
+      this.fail(toTok, "Expected 'TO' in MOVE statement");
+    this.advance();
+    const targetTok = this.expect("identifier", "Expected target after TO");
+    this.consumeStatementTerminator();
+    const target = { kind: "Identifier", name: targetTok.lexeme, span: targetTok.span };
+    return { kind: "Assignment", operator: "=", target, value, span: { start: start.span.start, end: targetTok.span.end } };
+  }
+  looksLikeCobolMath() {
+    let i = this.pos + 1;
+    let depth = 0;
+    while (i < this.tokens.length) {
+      const t = this.tokens[i];
+      if (t.kind === "eof")
+        return false;
+      if (t.kind === "(" || t.kind === "[" || t.kind === "{")
+        depth++;
+      if (t.kind === ")" || t.kind === "]" || t.kind === "}") {
+        if (depth === 0)
+          break;
+        depth--;
+      }
+      if (depth === 0) {
+        if (t.kind === "identifier" && (t.lexeme === "TO" || t.lexeme === "FROM"))
+          return true;
+        if (t.kind === ";" || t.leadingNewline)
+          return false;
+      }
+      i++;
+    }
+    return false;
+  }
+  parseCobolMathStatement() {
+    const start = this.advance();
+    const opWord = start.lexeme;
+    const value = this.parseExpression();
+    const kw = opWord === "ADD" ? "TO" : "FROM";
+    const kwTok = this.current();
+    if (!(kwTok.kind === "identifier" && kwTok.lexeme === kw))
+      this.fail(kwTok, `Expected '${kw}'`);
+    this.advance();
+    const targetTok = this.expect("identifier", `Expected target after ${kw}`);
+    this.consumeStatementTerminator();
+    const target = { kind: "Identifier", name: targetTok.lexeme, span: targetTok.span };
+    return { kind: "Assignment", operator: opWord === "ADD" ? "+=" : "-=", target, value, span: { start: start.span.start, end: targetTok.span.end } };
+  }
+  looksLikeNaturalEnglishStatement() {
+    const t = this.current();
+    if (t.kind !== "identifier")
+      return false;
+    const next = this.peek();
+    if (next.kind === "identifier" && (next.lexeme === "equals" || next.lexeme === "gains" || next.lexeme === "loses"))
+      return true;
+    return false;
+  }
+  parseNaturalEnglishStatement() {
+    const nameTok = this.advance();
+    const verb = this.advance();
+    const value = this.parseExpression();
+    if (!(this.check(",") || this.current().kind === "identifier" && this.current().lexeme === "and" || this.isEndOfLoop())) {
+      this.consumeStatementTerminator();
+    }
+    const target = { kind: "Identifier", name: nameTok.lexeme, span: nameTok.span };
+    if (verb.lexeme === "equals") {
+      return { kind: "VarDecl", declarationKind: "var", bindings: [{ name: nameTok.lexeme, initializer: value }], span: { start: nameTok.span.start, end: value.span.end } };
+    }
+    const op = verb.lexeme === "gains" ? "+=" : "-=";
+    return { kind: "Assignment", operator: op, target, value, span: { start: nameTok.span.start, end: value.span.end } };
+  }
+  parseNaturalLoopStatement() {
+    const start = this.advance();
+    const aTok = this.current();
+    if (aTok.kind === "identifier" && aTok.lexeme === "a")
+      this.advance();
+    const loopTok = this.current();
+    if (loopTok.kind === "identifier" && loopTok.lexeme === "loop")
+      this.advance();
+    const statements = [];
+    while (!this.isEndOfLoop()) {
+      if (this.match(","))
+        continue;
+      if (this.current().kind === "identifier" && this.current().lexeme === "and") {
+        this.advance();
+        continue;
+      }
+      const t = this.current();
+      if (t.kind === "identifier" && t.lexeme === "puts") {
+        this.advance();
+        const expr = this.parseExpression();
+        const call = { kind: "CallExpression", callee: { kind: "Identifier", name: "puts", span: t.span }, args: [expr], span: { start: t.span.start, end: expr.span.end } };
+        statements.push({ kind: "ExpressionStatement", expression: call, span: call.span });
+        continue;
+      }
+      if (t.kind === "identifier" && t.lexeme === "breaks") {
+        this.advance();
+        const ifTok = this.current();
+        if (ifTok.kind === "identifier" && ifTok.lexeme === "if")
+          this.advance();
+        else
+          this.fail(ifTok, "Expected 'if' after 'breaks'");
+        const test = this.parseExpression();
+        statements.push({ kind: "If", test, consequent: { kind: "Block", statements: [{ kind: "Break", span: t.span }], span: t.span }, alternate: undefined, span: { start: t.span.start, end: test.span.end } });
+        continue;
+      }
+      if (t.kind === "identifier" && this.peek().kind === "identifier" && (this.peek().lexeme === "gains" || this.peek().lexeme === "loses" || this.peek().lexeme === "equals")) {
+        statements.push(this.parseNaturalEnglishStatement());
+        continue;
+      }
+      statements.push(this.parseStatement());
+    }
+    this.advance();
+    this.advance();
+    this.advance();
+    this.consumeStatementTerminator();
+    const body = { kind: "Block", statements, span: { start: start.span.start, end: this.previous().span.end } };
+    const test = { kind: "BooleanLiteral", value: true, span: start.span };
+    return { kind: "While", test, body, span: { start: start.span.start, end: body.span.end } };
+  }
+  isEndOfLoop() {
+    const t = this.current();
+    const n = this.peek();
+    return t.lexeme === "end" && (n.lexeme === "of" || n.kind === "of");
+  }
+  parseFromImportDeclaration() {
+    const start = this.advance();
+    const specTok = this.expect("string", "Expected module specifier after 'from'");
+    const specifier = specTok.string?.parts?.map((p) => p.kind === "text" ? p.value : "").join("") ?? specTok.lexeme ?? "";
+    const importTok = this.current();
+    if (!(importTok.kind === "identifier" && importTok.lexeme === "import") && importTok.kind !== "import")
+      this.fail(importTok, "Expected 'import'");
+    this.advance();
+    const bindings = [];
+    if (this.match("*")) {
+      const asTok = this.current();
+      if (asTok.kind === "identifier" && asTok.lexeme === "as")
+        this.advance();
+      const local = this.expect("identifier", "Expected local name");
+      bindings.push({ kind: "namespace", local: local.lexeme, span: local.span });
+    } else {
+      do {
+        const imported = this.expect("identifier", "Expected imported name");
+        let local = imported;
+        if (this.current().kind === "identifier" && this.current().lexeme === "as") {
+          this.advance();
+          local = this.expect("identifier", "Expected local name");
+        }
+        bindings.push({ kind: "named", imported: imported.lexeme, local: local.lexeme, span: imported.span });
+      } while (this.match(","));
+    }
+    this.consumeStatementTerminator();
+    return { kind: "ImportDeclaration", specifier, specifierSpan: specTok.span, bindings, span: { start: start.span.start, end: this.previous().span.end } };
   }
   parseDeferStatement() {
     const start = this.expectWord("defer");
@@ -180345,12 +180907,17 @@ class Parser {
     }
     const token = this.current();
     const isWordAssign = token.kind === "identifier" && (token.lexeme === "gains" || token.lexeme === "loses" || (token.lexeme === "increases" || token.lexeme === "decreases") && this.peek().kind === "identifier" && this.peek().lexeme === "by");
-    if (ASSIGNMENT_OPERATORS.has(token.kind) || isWordAssign) {
+    const isLeftArrow = this.current().kind === "<" && this.peek().kind === "-" && !this.peek().leadingNewline && this.peek().span.start.offset === this.current().span.end.offset;
+    if (ASSIGNMENT_OPERATORS.has(token.kind) || isWordAssign || isLeftArrow) {
       if (expr.kind !== "Identifier" && expr.kind !== "MemberExpression" && expr.kind !== "IndexExpression" || (expr.kind === "MemberExpression" || expr.kind === "IndexExpression") && expr.optional) {
         this.fail(token, "Invalid assignment target");
       }
       let operator;
-      if (isWordAssign) {
+      if (isLeftArrow) {
+        this.advance();
+        this.advance();
+        operator = "=";
+      } else if (isWordAssign) {
         const w = this.advance().lexeme;
         if (w === "increases" || w === "decreases") {
           this.advance();
@@ -180574,13 +181141,31 @@ class Parser {
         left = { kind: "BinaryExpression", operator: "===", left, right, span: { start: left.span.start, end: right.span.end } };
         continue;
       }
+      if (this.current().kind === "identifier" && this.current().lexeme === "equals") {
+        this.advance();
+        const right = this.parseRelational();
+        left = { kind: "BinaryExpression", operator: "===", left, right, span: { start: left.span.start, end: right.span.end } };
+        continue;
+      }
       break;
     }
     return left;
   }
   parseRelational() {
     let left = this.parseShift();
-    while (this.check("<") || this.check("<=") || this.check(">") || this.check(">=") || this.check("instanceof")) {
+    while (this.check("<") && !(this.peek().kind === "-" && !this.peek().leadingNewline && this.peek().span.start.offset === this.current().span.end.offset) || this.check("<=") || this.check(">") || this.check(">=") || this.check("instanceof") || this.check("in") || this.current().kind === "identifier" && this.current().lexeme === "not" && this.peek().kind === "in") {
+      if (this.check("in") || this.current().kind === "identifier" && this.current().lexeme === "not" && this.peek().kind === "in") {
+        let negated = false;
+        if (this.current().kind === "identifier" && this.current().lexeme === "not") {
+          this.advance();
+          negated = true;
+        }
+        this.advance();
+        const right = this.parseShift();
+        const call = { kind: "CallExpression", callee: { kind: "Identifier", name: negated ? "__not_in" : "__in", span: right.span }, args: [left, right], span: { start: left.span.start, end: right.span.end } };
+        left = call;
+        continue;
+      }
       const op = this.advance();
       if (op.kind === "instanceof") {
         const right = this.expect("identifier", "Expected class name after 'instanceof'");
@@ -181758,6 +182343,14 @@ export function formatDuration(ms: double): String {
 export function elapsedSince(startMs: double): double {
   return Date.now() - startMs
 }
+
+export function parseIso(isoStr: String): int {
+  return Date.parse(isoStr)
+}
+
+export function toIsoDate(ms: double): String {
+  return new Date(ms).toISOString()
+}
 `;
 
 // Lib/random.trag
@@ -182744,6 +183337,243 @@ export fn loadEnv(path: String = ".env", overwrite: boolean = false): int {
 }
 `;
 
+// Lib/r.trag
+var r_default = `export function seq(from: double, to: double, by: double = 1): double[] {
+  const out: double[] = []
+  if (by == 0) return out
+  if (by > 0) {
+    var i = from
+    while (i <= to) { out.push(i); i += by }
+  } else {
+    var i = from
+    while (i >= to) { out.push(i); i += by }
+  }
+  return out
+}
+
+export function mean(values: double[]): double {
+  if (values.length == 0) return 0
+  var total: double = 0
+  for (const v of values) total += v
+  return total / values.length
+}
+
+export function median(values: double[]): double {
+  if (values.length == 0) return 0
+  const sorted = values.slice().sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 == 1) return sorted[mid]
+  return (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+export function variance(values: double[]): double {
+  if (values.length == 0) return 0
+  const m = mean(values)
+  var total: double = 0
+  for (const v of values) {
+    const d = v - m
+    total += d * d
+  }
+  return total / values.length
+}
+
+export function sd(values: double[]): double {
+  return Math.sqrt(variance(values))
+}
+
+export function quantile(values: double[], q: double): double {
+  if (values.length == 0) return 0
+  const sorted = values.slice().sort((a, b) => a - b)
+  const pos = (sorted.length - 1) * q
+  const base = Math.floor(pos)
+  const rest = pos - base
+  const next = sorted[base + 1]
+  if (next == null) return sorted[base]
+  return sorted[base] + rest * (next - sorted[base])
+}
+
+export function vecAdd(a: double[], b: double[]): double[] {
+  const n = Math.min(a.length, b.length)
+  const out: double[] = []
+  var i = 0
+  while (i < n) { out.push(a[i] + b[i]); i += 1 }
+  return out
+}
+
+export function vecMul(a: double[], scalar: double): double[] {
+  return a.map((v) => v * scalar)
+}
+`;
+
+// Lib/q.trag
+var q_default = `export function til(n: int): int[] {
+  const out: int[] = []
+  var i = 0
+  while (i < n) { out.push(i); i += 1 }
+  return out
+}
+
+export function avg(values: double[]): double {
+  if (values.length == 0) return 0
+  var total: double = 0
+  for (const v of values) total += v
+  return total / values.length
+}
+
+export function med(values: double[]): double {
+  if (values.length == 0) return 0
+  const sorted = values.slice().sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 == 1) return sorted[mid]
+  return (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+export function dev(values: double[]): double {
+  if (values.length == 0) return 0
+  const m = avg(values)
+  var total: double = 0
+  for (const v of values) { const d = v - m; total += d * d }
+  return Math.sqrt(total / values.length)
+}
+
+export function prd(values: double[]): double {
+  var total: double = 1
+  for (const v of values) total *= v
+  return total
+}
+
+export function distinct(values: dynamic[]): dynamic[] {
+  const out: dynamic[] = []
+  for (const v of values) if (!out.includes(v)) out.push(v)
+  return out
+}
+
+export function sums(values: double[]): double[] {
+  const out: double[] = []
+  var total: double = 0
+  for (const v of values) { total += v; out.push(total) }
+  return out
+}
+
+export function deltas(values: double[]): double[] {
+  const out: double[] = []
+  var prev: dynamic = null
+  for (const v of values) {
+    if (prev == null) out.push(v)
+    else out.push(v - prev)
+    prev = v
+  }
+  return out
+}
+
+export function show(value: dynamic): dynamic {
+  console.log(value)
+  return value
+}
+`;
+
+// Lib/quantum.trag
+var quantum_default = `export function measure(prob: double = 0.5): int {
+  return Math.random() < prob ? 1 : 0
+}
+
+export function hadamard(): int {
+  return measure(0.5)
+}
+
+export function bellPair(): int[] {
+  const a = hadamard()
+  return [a, a]
+}
+
+export function fact(cond: bool, msg: String = "Quantum fact failed"): void {
+  if (!cond) throw new Error(msg)
+}
+`;
+
+// Lib/red.trag
+var red_default = `export function probe(value: dynamic): dynamic {
+  console.log(value)
+  return value
+}
+
+export function rejoin(values: dynamic[]): String {
+  return values.map((v) => String(v)).join("")
+}
+
+export function either(cond: bool, a: dynamic, b: dynamic): dynamic {
+  return cond ? a : b
+}
+
+export function all(values: dynamic[]): bool {
+  for (const v of values) if (!v) return false
+  return true
+}
+
+export function any(values: dynamic[]): bool {
+  for (const v of values) if (v) return true
+  return false
+}
+`;
+
+// Lib/cobol.trag
+var cobol_default = `export function picFormat(value: dynamic, width: int = 10, fill: String = "0"): String {
+  const s = String(value)
+  if (s.length >= width) return s.slice(0, width)
+  return fill.repeat(width - s.length) + s
+}
+
+export function displayBox(label: String, value: dynamic): String {
+  const body = label + ": " + String(value)
+  const line = "+" + "-".repeat(body.length + 2) + "+"
+  return line + "\\n| " + body + " |\\n" + line
+}
+
+export function computeTotal(values: double[]): double {
+  var total: double = 0
+  for (const v of values) total += v
+  return total
+}
+`;
+
+// Lib/speedcode.trag
+var speedcode_default = `export function sqrt(x: double): double { return Math.sqrt(x) }
+export function sin(x: double): double { return Math.sin(x) }
+export function cos(x: double): double { return Math.cos(x) }
+export function exp(x: double): double { return Math.exp(x) }
+export function log(x: double): double { return Math.log(x) }
+export function abs(x: double): double { return Math.abs(x) }
+
+export function evalPoly(coeffs: double[], x: double): double {
+  var total = 0
+  var i = 0
+  while (i < coeffs.length) {
+    total += coeffs[i] * Math.pow(x, i)
+    i += 1
+  }
+  return total
+}
+`;
+
+// Lib/contract.trag
+var contract_default = `export function require(cond: bool, msg: String = "Precondition failed"): void {
+  if (!cond) throw new Error(msg)
+}
+
+export function ensure(cond: bool, msg: String = "Postcondition failed"): void {
+  if (!cond) throw new Error(msg)
+}
+
+export function invariant(cond: bool, msg: String = "Invariant failed"): void {
+  if (!cond) throw new Error(msg)
+}
+
+export function dump(value: dynamic): dynamic {
+  console.log(value)
+  return value
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -182766,16 +183596,23 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["test", test_default],
   ["db", db_default],
   ["channel", channel_default],
-  ["env", env_default]
+  ["env", env_default],
+  ["r", r_default],
+  ["q", q_default],
+  ["quantum", quantum_default],
+  ["red", red_default],
+  ["cobol", cobol_default],
+  ["speedcode", speedcode_default],
+  ["contract", contract_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
 // src/modules.ts
-var MODULE_EXTENSIONS = [".trag", ".tragscript"];
+var MODULE_EXTENSIONS = [".tgs", ".trag", ".tragscript"];
 function hasModuleExtension(path) {
-  if (path.endsWith(".d.trag"))
+  if (path.endsWith(".d.trag") || path.endsWith(".d.tgs"))
     return false;
-  return path.endsWith(".trag") || path.endsWith(".tragscript");
+  return path.endsWith(".tgs") || path.endsWith(".trag") || path.endsWith(".tragscript");
 }
 function stripModuleExtension(path) {
   if (path.endsWith(".tragscript")) {
@@ -182783,6 +183620,12 @@ function stripModuleExtension(path) {
   }
   if (path.endsWith(".d.trag")) {
     return path.slice(0, -".d.trag".length);
+  }
+  if (path.endsWith(".d.tgs")) {
+    return path.slice(0, -".d.tgs".length);
+  }
+  if (path.endsWith(".tgs")) {
+    return path.slice(0, -".tgs".length);
   }
   if (path.endsWith(".trag")) {
     return path.slice(0, -".trag".length);
@@ -182949,7 +183792,7 @@ function rewriteGraphImports(code, imports, thisOutputPath, outputPathForId, opt
     const targetPath = outputPathForId(imp.targetId);
     if (!targetPath)
       continue;
-    const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier) : imp.specifier;
+    const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier, options.target) : imp.specifier;
     let rel = relativePosix(thisDir, targetPath).split("/").join("/");
     const isRelative = rel === "." || rel === ".." || rel.startsWith("./") || rel.startsWith("../");
     if (!isRelative)
@@ -183278,12 +184121,15 @@ function compileModuleGraph(source, fileName, options = {}) {
     }
     info.warnings = warnings;
     const wantMap = Boolean(options.sourceMap);
-    const generated = wantMap ? generateWithSourceMap(ast, info, {
+    const genOpts = {
       fileName: diagnosticName,
-      sourceMap: true,
+      sourceMap: wantMap,
       inlineSourceMap: options.inlineSourceMap !== false,
-      sourceContent: moduleSource
-    }) : { code: generate(ast, info, { fileName: diagnosticName }), sourceMap: undefined };
+      sourceContent: moduleSource,
+      target: options.target,
+      style: options.style
+    };
+    const generated = wantMap ? generateWithSourceMap(ast, info, genOpts) : { code: generate(ast, info, genOpts), sourceMap: undefined };
     const result = {
       code: generated.code,
       ...generated.sourceMap ? { sourceMap: generated.sourceMap } : {},
@@ -183326,24 +184172,504 @@ function simpleSourceMap(code, fileName, source) {
   const lines = code.split(`
 `).length;
   const mappings = Array.from({ length: lines }, () => "AAAA").join(";");
-  return JSON.stringify({ version: 3, file: fileName.replace(/\.tragscript$|\.trag$/, ".js"), sources: [fileName], sourcesContent: [source], names: [], mappings });
+  return JSON.stringify({ version: 3, file: fileName.replace(/\.tragscript$|\.tgs$|\.trag$/, ".js"), sources: [fileName], sourcesContent: [source], names: [], mappings });
+}
+function tokenizeForMinify(code) {
+  const out = [];
+  let i = 0;
+  const n = code.length;
+  const push = (t, v) => out.push({ t, v });
+  while (i < n) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === " " || ch === "\t" || ch === `
+` || ch === "\r" || ch === "\f" || ch === "\v") {
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < n && code[i] !== `
+`)
+        i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < n && !(code[i] === "*" && code[i + 1] === "/"))
+        i++;
+      i = Math.min(n, i + 2);
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      let j = i + 1;
+      let v = ch;
+      while (j < n) {
+        const c = code[j];
+        v += c;
+        if (c === "\\") {
+          j++;
+          if (j < n) {
+            v += code[j];
+            j++;
+            continue;
+          }
+        }
+        if (c === ch) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      push("str", v);
+      i = j;
+      continue;
+    }
+    if (ch === "`") {
+      let j = i + 1;
+      let v = "`";
+      let depth = 0;
+      while (j < n) {
+        const c = code[j];
+        v += c;
+        if (c === "\\") {
+          j++;
+          if (j < n) {
+            v += code[j];
+            j++;
+            continue;
+          }
+        }
+        if (c === "$" && code[j + 1] === "{") {
+          depth++;
+          v += "{";
+          j += 2;
+          continue;
+        }
+        if (depth > 0 && c === "{")
+          depth++;
+        if (depth > 0 && c === "}") {
+          depth--;
+          if (depth === 0) {
+            j++;
+            continue;
+          }
+        }
+        if (c === "`" && depth === 0) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      push("tmpl", v);
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || ch === "." && /[0-9]/.test(next ?? "")) {
+      let j = i;
+      if (ch === "0" && (next === "x" || next === "X" || next === "b" || next === "B" || next === "o" || next === "O")) {
+        j += 2;
+        while (j < n && /[0-9a-fA-F_]/.test(code[j]))
+          j++;
+      } else {
+        while (j < n && /[0-9_]/.test(code[j]))
+          j++;
+        if (code[j] === "." && /[0-9]/.test(code[j + 1] ?? "")) {
+          j++;
+          while (j < n && /[0-9_]/.test(code[j]))
+            j++;
+        }
+        if (code[j] === "e" || code[j] === "E") {
+          let k = j + 1;
+          if (code[k] === "+" || code[k] === "-")
+            k++;
+          if (/[0-9]/.test(code[k] ?? "")) {
+            j = k;
+            while (j < n && /[0-9_]/.test(code[j]))
+              j++;
+          }
+        }
+      }
+      if (code[j] === "n")
+        j++;
+      push("num", code.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(code[j]))
+        j++;
+      push("id", code.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch === "/") {
+      const prev = out[out.length - 1];
+      const prevVal = prev?.v ?? "";
+      const canRegex = !prev || prev.t === "punct" && /^(?:\(|\[|\{|,|;|:|=|!|\?|&|\||\^|%|<|>|\+|-|\*|\/|return|throw|case|of|in|typeof|void|delete|new|await|yield)$/.test(prevVal) || prev.t === "id" && /^(?:return|throw|case|of|in|typeof|void|delete|new|await|yield|else|do)$/.test(prevVal);
+      if (canRegex && next !== "/" && next !== "*") {
+        let j = i + 1;
+        let inClass = false;
+        let ok = true;
+        while (j < n) {
+          const c = code[j];
+          if (c === "\\") {
+            j += 2;
+            continue;
+          }
+          if (c === "[") {
+            inClass = true;
+            j++;
+            continue;
+          }
+          if (c === "]") {
+            inClass = false;
+            j++;
+            continue;
+          }
+          if (c === "/" && !inClass) {
+            j++;
+            break;
+          }
+          if (c === `
+`) {
+            ok = false;
+            break;
+          }
+          j++;
+        }
+        if (ok && j > i + 1) {
+          while (j < n && /[a-z]/.test(code[j]))
+            j++;
+          push("re", code.slice(i, j));
+          i = j;
+          continue;
+        }
+      }
+    }
+    const three = code.slice(i, i + 3);
+    const two = code.slice(i, i + 2);
+    const punct3 = ["===", "!==", ">>>", "...", "**=", "&&=", "||=", "??="];
+    const punct2 = ["=>", "==", "!=", "<=", ">=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&&", "||", "??", "?.", "<<", ">>", "&=", "|=", "^=", "**"];
+    if (punct3.includes(three)) {
+      push("punct", three);
+      i += 3;
+      continue;
+    }
+    if (punct2.includes(two)) {
+      push("punct", two);
+      i += 2;
+      continue;
+    }
+    push("punct", ch);
+    i++;
+  }
+  return out;
+}
+var JS_RESERVED = new Set(["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "let", "static", "yield", "await", "enum", "implements", "interface", "package", "private", "protected", "public", "as", "async", "from", "get", "set", "of", "target", "meta", "arguments", "eval", "undefined", "NaN", "Infinity"]);
+var JS_GLOBALS = new Set(["console", "globalThis", "window", "self", "process", "Buffer", "require", "module", "exports", "__dirname", "__filename", "Math", "JSON", "Date", "Array", "Object", "String", "Number", "Boolean", "Symbol", "BigInt", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Proxy", "Reflect", "Error", "TypeError", "RangeError", "RegExp", "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask", "atob", "btoa", "crypto", "Uint8Array", "ArrayBuffer", "Int8Array", "Int16Array", "Int32Array", "Float32Array", "Float64Array", "DataView", "parseInt", "parseFloat", "isNaN", "isFinite", "undefined", "NaN", "Infinity", "structuredClone", "Atomics", "SharedArrayBuffer", "Bun", "Deno"]);
+function canJoinNoSpace(a, b) {
+  if (!a || !b)
+    return true;
+  const aId = a.t === "id" || a.t === "num";
+  const bId = b.t === "id" || b.t === "num";
+  if (aId && bId)
+    return false;
+  if (a.t === "id" && b.t === "id")
+    return false;
+  if (a.t === "id" && b.t === "num")
+    return false;
+  if (a.t === "num" && b.t === "id")
+    return false;
+  if (a.t === "punct" && b.t === "punct") {
+    const pair = a.v + b.v;
+    if (a.v === "+" && b.v === "+" || a.v === "-" && b.v === "-" || a.v === "+" && b.v === "++" || a.v === "-" && b.v === "--")
+      return false;
+    if (a.v === "/" && b.v === "/" || a.v === "/" && b.v === "*")
+      return false;
+    return true;
+  }
+  return true;
+}
+function shortenName(index) {
+  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
+  let n = index;
+  let name = chars[n % chars.length];
+  n = Math.floor(n / chars.length);
+  const tail = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$0123456789";
+  while (n > 0) {
+    n--;
+    name += tail[n % tail.length];
+    n = Math.floor(n / tail.length);
+  }
+  return name;
+}
+function collectDeclaredNames(tokens) {
+  const propNames = new Set;
+  for (let i = 0;i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = tokens[i - 1];
+    if (t.t === "id" && prev && prev.t === "punct" && (prev.v === "." || prev.v === "?."))
+      propNames.add(t.v);
+    if (t.t === "id") {
+      const next = tokens[i + 1];
+      const p2 = tokens[i - 2];
+      if (next && next.t === "punct" && next.v === ":" && prev && prev.t === "punct" && (prev.v === "{" || prev.v === ","))
+        propNames.add(t.v);
+      if (next && next.t === "punct" && next.v === "(" && prev && prev.t === "punct" && (prev.v === "{" || prev.v === ";" || prev.v === "}"))
+        propNames.add(t.v);
+    }
+  }
+  return propNames;
+}
+function minifyBaremin(code) {
+  const tokens = tokenizeForMinify(code);
+  if (tokens.length === 0)
+    return "";
+  const propNames = collectDeclaredNames(tokens);
+  for (const k of ["constructor", "prototype", "toString", "valueOf", "then", "length"])
+    propNames.add(k);
+  const counts = new Map;
+  const declared = new Set;
+  const exported = new Set;
+  for (let i = 0;i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.t === "id")
+      counts.set(t.v, (counts.get(t.v) ?? 0) + 1);
+    const prev = tokens[i - 1];
+    const p2 = tokens[i - 2];
+    if (t.t === "id" && prev && prev.t === "id" && (prev.v === "const" || prev.v === "let" || prev.v === "var" || prev.v === "function" || prev.v === "class" || prev.v === "catch")) {
+      declared.add(t.v);
+    }
+    if (p2 && p2.t === "id" && p2.v === "export" && prev && prev.t === "id" && (prev.v === "const" || prev.v === "let" || prev.v === "var" || prev.v === "function" || prev.v === "class") && t.t === "id") {
+      exported.add(t.v);
+    }
+    if (i >= 3) {
+      const a = tokens[i - 3], b = tokens[i - 2], c = tokens[i - 1];
+      if (a?.t === "id" && a.v === "export" && b?.t === "id" && b.v === "async" && c?.t === "id" && c.v === "function" && t.t === "id")
+        exported.add(t.v);
+    }
+    if (i >= 3) {
+      const a = tokens[i - 3], b = tokens[i - 2], c = tokens[i - 1];
+      if (a?.t === "id" && a.v === "export" && b?.t === "id" && b.v === "default" && c?.t === "id" && c.v === "function" && t.t === "id")
+        exported.add(t.v);
+    }
+  }
+  for (let i = 0;i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+    if (t.t === "id" && prev && prev.t === "punct" && (prev.v === "(" || prev.v === ",")) {
+      if (next && next.t === "punct" && (next.v === "," || next.v === ")" || next.v === "=" || next.v === ":")) {
+        declared.add(t.v);
+      }
+    }
+  }
+  const eligible = [...declared].filter((name) => !JS_RESERVED.has(name) && !JS_GLOBALS.has(name) && !propNames.has(name) && !exported.has(name));
+  eligible.sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0) || a.localeCompare(b));
+  const used = new Set([...JS_RESERVED, ...JS_GLOBALS, ...propNames, ...exported, ...[...declared].filter((n) => !eligible.includes(n))]);
+  const rename = new Map;
+  let idx = 0;
+  for (const name of eligible) {
+    let candidate = "";
+    do {
+      candidate = shortenName(idx++);
+    } while (used.has(candidate));
+    used.add(candidate);
+    rename.set(name, candidate);
+  }
+  const out = [];
+  for (let i = 0;i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = out[out.length - 1];
+    const prevRaw = tokens[i - 1];
+    if (t.t === "id") {
+      const isProp = prevRaw && prevRaw.t === "punct" && (prevRaw.v === "." || prevRaw.v === "?.");
+      let isKey = false;
+      const next = tokens[i + 1];
+      if (!isProp && next && next.t === "punct" && next.v === ":") {
+        if (prevRaw && prevRaw.t === "punct" && (prevRaw.v === "{" || prevRaw.v === ","))
+          isKey = true;
+      }
+      if (!isProp && !isKey && rename.has(t.v)) {
+        out.push({ ...t, v: rename.get(t.v) });
+        continue;
+      }
+    }
+    out.push(t);
+  }
+  const golfed = [];
+  for (let i = 0;i < out.length; i++) {
+    const t = out[i];
+    if (t.t === "id" && t.v === "true") {
+      golfed.push({ t: "punct", v: "!" }, { t: "num", v: "0" });
+      continue;
+    }
+    if (t.t === "id" && t.v === "false") {
+      golfed.push({ t: "punct", v: "!" }, { t: "num", v: "1" });
+      continue;
+    }
+    if (t.t === "id" && t.v === "undefined") {
+      golfed.push({ t: "id", v: "void" }, { t: "num", v: "0" });
+      continue;
+    }
+    if (t.t === "num") {
+      let v = t.v;
+      if (/^0\.(\d+)$/.test(v))
+        v = v.slice(1);
+      const m = /^([1-9])([0]+)$/.exec(v);
+      if (m && m[2].length >= 2) {
+        const sci = `${m[1]}e${m[2].length}`;
+        if (sci.length < v.length)
+          v = sci;
+      }
+      golfed.push({ ...t, v });
+      continue;
+    }
+    golfed.push(t);
+  }
+  const simp = [];
+  for (let i = 0;i < golfed.length; i++) {
+    if (golfed[i]?.t === "punct" && golfed[i].v === "(") {
+      const a = golfed[i + 1], b = golfed[i + 2], c = golfed[i + 3], d = golfed[i + 4], e = golfed[i + 5];
+      if (a?.t === "id" && b?.t === "punct" && b.v === ")" && c?.t === "punct" && c.v === "=>" && d?.t === "punct" && d.v === "{" && e?.t === "id" && e.v === "return") {
+        let depth = 0;
+        let j = i + 4;
+        let end = -1;
+        for (;j < golfed.length; j++) {
+          if (golfed[j].t === "punct" && golfed[j].v === "{")
+            depth++;
+          else if (golfed[j].t === "punct" && golfed[j].v === "}") {
+            depth--;
+            if (depth === 0) {
+              end = j;
+              break;
+            }
+          }
+        }
+        if (end !== -1) {
+          const inside = golfed.slice(i + 6, end);
+          const trimmed = inside.length > 0 && inside[inside.length - 1].t === "punct" && inside[inside.length - 1].v === ";" ? inside.slice(0, -1) : inside;
+          const hasBrace = trimmed.some((x) => x.t === "punct" && (x.v === "{" || x.v === "}" || x.v === ";"));
+          if (!hasBrace) {
+            simp.push(a, c, ...trimmed);
+            i = end;
+            continue;
+          }
+        }
+      }
+    }
+    simp.push(golfed[i]);
+  }
+  const merged2 = [];
+  for (let i = 0;i < simp.length; i++) {
+    const t = simp[i];
+    if (t.t === "punct" && t.v === ";") {
+      const next = simp[i + 1];
+      const prevDecl = (() => {
+        let k = merged2.length - 1;
+        for (;k >= 0; k--) {
+          if (merged2[k].t === "punct" && (merged2[k].v === ";" || merged2[k].v === "{" || merged2[k].v === "}"))
+            break;
+        }
+        for (let m = k + 1;m < merged2.length; m++) {
+          if (merged2[m].t === "id" && (merged2[m].v === "const" || merged2[m].v === "let" || merged2[m].v === "var"))
+            return merged2[m].v;
+        }
+        return null;
+      })();
+      if (next && next.t === "id" && (next.v === "const" || next.v === "let" || next.v === "var") && prevDecl === next.v) {
+        merged2.push({ t: "punct", v: "," });
+        i++;
+        continue;
+      }
+    }
+    merged2.push(t);
+  }
+  let outStr = "";
+  for (let i = 0;i < merged2.length; i++) {
+    const t = merged2[i];
+    const prev = merged2[i - 1];
+    if (prev && !canJoinNoSpace(prev, t))
+      outStr += " ";
+    if (prev && prev.t === "id" && t.t === "re")
+      outStr += " ";
+    outStr += t.v;
+  }
+  outStr = outStr.replace(/;+(?=})/g, "");
+  outStr = outStr.replace(/;+\s*$/g, "");
+  return outStr;
+}
+function minifyCompressed(code) {
+  const tokens = tokenizeForMinify(code);
+  let outStr = "";
+  for (let i = 0;i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = tokens[i - 1];
+    if (prev && !canJoinNoSpace(prev, t))
+      outStr += " ";
+    if (prev && prev.t === "id" && t.t === "re")
+      outStr += " ";
+    outStr += t.v;
+  }
+  return outStr.trim();
+}
+function applyTargetPostprocess(code, target) {
+  if (target === "as" || target === "as3") {
+    const body = code.replace(/^export\s+/gm, "public ").replace(/^import\s+/gm, "import ");
+    if (/^\s*package\s*\{/.test(body))
+      return body;
+    return `package {
+${body.replace(/^/gm, "  ").replace(/^  $/gm, "")}
+}
+`;
+  }
+  if (target === "as2") {
+    return code.replace(/^export\s+/gm, "").replace(/\bpublic\s+var\b/g, "var").replace(/\bpublic\s+static\b/g, "static").replace(/\bpublic\s+function\b/g, "function").replace(/\bpublic\s+class\b/g, "class");
+  }
+  if (target === "ts" || target === "ts7.1.2") {
+    return code;
+  }
+  return code;
+}
+function applyOutputStyle(code, target = "es2022", style = "expanded") {
+  let out = applyTargetPostprocess(code, target);
+  if (style === "compressed")
+    out = minifyCompressed(out) + `
+`;
+  else if (style === "baremin")
+    out = minifyBaremin(out) + `
+`;
+  return out;
 }
 function compile3(source, options = {}) {
   const fileName = options.fileName ?? "<input>";
   const wantSourceMap = options.sourceMap !== false;
+  const target = options.target ?? "es2022";
+  const style = options.style ?? "expanded";
   const result = compileModuleGraph(source, fileName, {
     moduleHost: options.moduleHost,
     sourceMap: wantSourceMap,
-    inlineSourceMap: options.inlineSourceMap !== false
+    inlineSourceMap: options.inlineSourceMap !== false,
+    target,
+    style
   });
-  return {
-    code: result.code,
+  const modules = result.modules?.map((m) => ({
+    ...m,
+    code: applyOutputStyle(m.code, target, style)
+  }));
+  const code = applyOutputStyle(result.code, target, style);
+  const out = {
+    code,
     ast: result.ast,
     info: result.info,
     warnings: result.warnings,
-    ...result.modules ? { modules: result.modules, entryId: result.entryId } : {},
-    ...wantSourceMap ? { sourceMap: result.sourceMap ?? simpleSourceMap(result.code, fileName, source) } : {}
+    ...modules ? { modules, entryId: result.entryId } : {},
+    ...wantSourceMap ? { sourceMap: result.sourceMap ?? simpleSourceMap(code, fileName, source) } : {},
+    target,
+    style
   };
+  return out;
 }
 
 // src/build.ts
@@ -183356,10 +184682,23 @@ class BuildError extends Error {
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
+var VALID_TARGETS = new Set([
+  "es2022",
+  "es2023",
+  "es2024",
+  "es2025",
+  "es2026",
+  "ts",
+  "ts7.1.2",
+  "as",
+  "as3",
+  "as2"
+]);
+var VALID_STYLES = new Set(["expanded", "compressed", "baremin"]);
 function parseConfigObject(parsed, configPath, fieldName) {
   const prefix = fieldName !== undefined ? `invalid config '${configPath}' field '${fieldName}'` : `invalid config '${configPath}'`;
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new BuildError(`${prefix}: expected a JSON object`);
+    throw new BuildError(`${prefix}: expected an object`);
   }
   const record = parsed;
   const config = {};
@@ -183381,9 +184720,188 @@ function parseConfigObject(parsed, configPath, fieldName) {
     }
     config.exclude = record.exclude;
   }
+  if (record.target !== undefined) {
+    if (typeof record.target !== "string" || !VALID_TARGETS.has(record.target)) {
+      throw new BuildError(`${prefix}: 'target' must be one of ${[...VALID_TARGETS].join(", ")}`);
+    }
+    config.target = record.target;
+  }
+  if (record.style !== undefined) {
+    if (typeof record.style !== "string" || !VALID_STYLES.has(record.style)) {
+      throw new BuildError(`${prefix}: 'style' must be one of ${[...VALID_STYLES].join(", ")}`);
+    }
+    config.style = record.style;
+  }
+  if (record.main !== undefined) {
+    if (typeof record.main !== "string" || record.main.length === 0) {
+      throw new BuildError(`${prefix}: 'main' must be a non-empty string`);
+    }
+    config.main = record.main;
+  }
+  if (record.dependencies !== undefined) {
+    if (record.dependencies === null || typeof record.dependencies !== "object" || Array.isArray(record.dependencies) || Object.values(record.dependencies).some((v) => typeof v !== "string")) {
+      throw new BuildError(`${prefix}: 'dependencies' must be an object of string values`);
+    }
+    config.dependencies = record.dependencies;
+  }
   return config;
 }
+function stripConfigComments(source) {
+  let out = "";
+  let inString = null;
+  let escaped = false;
+  for (let i = 0;i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === inString)
+        inString = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== `
+`)
+        i++;
+      out += `
+`;
+      continue;
+    }
+    if (ch === "#") {
+      while (i < source.length && source[i] !== `
+`)
+        i++;
+      out += `
+`;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+function parseLooseValue(raw) {
+  const trimmed = raw.trim().replace(/,+\s*$/, "").trim();
+  if (trimmed === "")
+    return "";
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    try {
+      return JSON.parse(trimmed.startsWith("'") ? '"' + trimmed.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, "\\\"") + '"' : trimmed);
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed === "true")
+    return true;
+  if (trimmed === "false")
+    return false;
+  if (trimmed === "null")
+    return null;
+  if (/^-?(?:\d+\.?\d*|\d*\.?\d+)$/.test(trimmed))
+    return Number(trimmed);
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    const jsonish = trimmed.replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3').replace(/,\s*([}\]])/g, "$1");
+    try {
+      return JSON.parse(jsonish);
+    } catch {}
+  }
+  return trimmed;
+}
+function parseTragConfigText(source, configPath) {
+  const stripped = stripConfigComments(source).trim();
+  if (stripped.length === 0)
+    return {};
+  try {
+    return parseConfigObject(JSON.parse(stripped), configPath);
+  } catch (error) {
+    if (!(error instanceof SyntaxError))
+      throw error;
+  }
+  const jsonish = stripped.replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3').replace(/,\s*([}\]])/g, "$1");
+  try {
+    return parseConfigObject(JSON.parse(jsonish), configPath);
+  } catch {}
+  const record = {};
+  const lines = stripped.split(/\r?\n/);
+  for (let i = 0;i < lines.length; i++) {
+    let line = lines[i].trim();
+    if (!line || line === "{" || line === "}")
+      continue;
+    line = line.replace(/,+\s*$/, "");
+    if (!line)
+      continue;
+    const m = /^([A-Za-z_$][A-Za-z0-9_$-]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*:\s*(.*)$/.exec(line);
+    if (!m) {
+      throw new BuildError(`invalid config '${configPath}': cannot parse line ${i + 1}: ${lines[i].trim()}`);
+    }
+    let key = m[1];
+    if (key.startsWith('"') && key.endsWith('"') || key.startsWith("'") && key.endsWith("'")) {
+      key = key.slice(1, -1);
+    }
+    const rawValue = m[2].trim();
+    if (rawValue.startsWith("{") && !rawValue.endsWith("}") || rawValue.startsWith("[") && !rawValue.endsWith("]")) {
+      let combined = rawValue;
+      let depth = 0;
+      for (const ch of rawValue) {
+        if (ch === "{" || ch === "[")
+          depth++;
+        else if (ch === "}" || ch === "]")
+          depth--;
+      }
+      while (depth > 0 && i + 1 < lines.length) {
+        i++;
+        const next = lines[i].trim();
+        combined += `
+` + next;
+        for (const ch of stripConfigComments(next)) {
+          if (ch === "{" || ch === "[")
+            depth++;
+          else if (ch === "}" || ch === "]")
+            depth--;
+        }
+      }
+      record[key] = parseLooseValue(combined);
+    } else {
+      record[key] = parseLooseValue(rawValue);
+    }
+  }
+  return parseConfigObject(record, configPath);
+}
 function loadBuildConfig(cwd) {
+  for (const name of ["trag.config.tgs", "trag.config.trag"]) {
+    const configPath = join(cwd, name);
+    if (!existsSync(configPath))
+      continue;
+    try {
+      return parseTragConfigText(readFileSync(configPath, "utf8"), configPath);
+    } catch (error) {
+      if (error instanceof BuildError)
+        throw error;
+      throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
+    }
+  }
+  const configPath = join(cwd, "trag.config.json");
+  if (existsSync(configPath)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    } catch (error) {
+      throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
+    }
+    return parseConfigObject(parsed, configPath);
+  }
   const packagePath = join(cwd, "package.json");
   if (existsSync(packagePath)) {
     let pkg;
@@ -183400,16 +184918,7 @@ function loadBuildConfig(cwd) {
       }
     }
   }
-  const configPath = join(cwd, "trag.config.json");
-  if (!existsSync(configPath))
-    return {};
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(configPath, "utf8"));
-  } catch (error) {
-    throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
-  }
-  return parseConfigObject(parsed, configPath);
+  return {};
 }
 function stripFrontMatter(source) {
   const match = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(source);
@@ -183434,15 +184943,25 @@ function resolveBuildSettings(cwd, inputArg) {
   } else if (config.inputDir !== undefined) {
     inputDir = resolve(cwd, config.inputDir);
   } else {
+    const defaultSrcDir = join(cwd, "src");
     const defaultAssetsDir = join(cwd, "assets", "trag");
-    inputDir = existsSync(defaultAssetsDir) ? defaultAssetsDir : cwd;
+    if (existsSync(defaultSrcDir))
+      inputDir = defaultSrcDir;
+    else if (existsSync(defaultAssetsDir))
+      inputDir = defaultAssetsDir;
+    else
+      inputDir = cwd;
   }
   const outputDir = config.outputDir !== undefined ? resolve(cwd, config.outputDir) : undefined;
   return {
     cwd,
     inputDir,
     outputDir,
-    exclude: config.exclude ?? []
+    exclude: config.exclude ?? [],
+    target: config.target ?? "es2022",
+    style: config.style ?? "expanded",
+    ...config.main !== undefined ? { main: config.main } : {},
+    dependencies: config.dependencies ?? {}
   };
 }
 function escapeRegExp(text) {
@@ -183549,18 +185068,19 @@ function stripStyleExtension(path) {
     return path.slice(0, -".sass".length);
   return path;
 }
-function outputPathFor(filePath, inputDir, outputDir) {
+function outputPathFor(filePath, inputDir, outputDir, target = "es2022") {
   if (isStyleExtension(filePath)) {
     if (outputDir === undefined)
       return `${stripStyleExtension(filePath)}.css`;
     const relativePath = relative(inputDir, filePath);
     return join(outputDir, `${stripStyleExtension(relativePath)}.css`);
   }
+  const ext = outputExtensionForTarget(target);
   if (outputDir === undefined) {
-    return `${stripModuleExtension(filePath) ?? filePath}.js`;
+    return `${stripModuleExtension(filePath) ?? filePath}${ext}`;
   }
   const relativePath = relative(inputDir, filePath);
-  const relJs = `${stripModuleExtension(relativePath) ?? relativePath}.js`;
+  const relJs = `${stripModuleExtension(relativePath) ?? relativePath}${ext}`;
   return join(outputDir, relJs);
 }
 function moduleOutputPath(moduleFileName, entryFilePath, entryOutputPath, settings) {
@@ -183568,25 +185088,26 @@ function moduleOutputPath(moduleFileName, entryFilePath, entryOutputPath, settin
   const resolvedEntry = resolve(entryFilePath);
   if (resolvedMod === resolvedEntry)
     return entryOutputPath;
+  const ext = outputExtensionForTarget(settings.target);
   const inputDirPrefix = settings.inputDir.endsWith(sep) ? settings.inputDir : settings.inputDir + sep;
   if (resolvedMod === settings.inputDir || resolvedMod.startsWith(inputDirPrefix)) {
-    return outputPathFor(resolvedMod, settings.inputDir, settings.outputDir);
+    return outputPathFor(resolvedMod, settings.inputDir, settings.outputDir, settings.target);
   }
   const marker = `${sep}.trag_modules${sep}`;
   const idx = resolvedMod.lastIndexOf(marker);
   if (idx !== -1) {
     const relFromModules = resolvedMod.slice(idx + 1);
-    const relJs = relFromModules.replace(/\.tragscript$/, ".js").replace(/\.trag$/, ".js");
+    const relJs = relFromModules.replace(/\.tragscript$/, ext).replace(/\.tgs$/, ext).replace(/\.trag$/, ext);
     if (settings.outputDir)
       return join(settings.outputDir, relJs);
     return join(resolvedMod.slice(0, idx), relJs);
   }
   if (settings.outputDir) {
     const rel = relative(settings.inputDir, resolvedMod);
-    const relJs = `${stripModuleExtension(rel) ?? rel}.js`;
+    const relJs = `${stripModuleExtension(rel) ?? rel}${ext}`;
     return join(settings.outputDir, relJs);
   }
-  return `${stripModuleExtension(resolvedMod) ?? resolvedMod}.js`;
+  return `${stripModuleExtension(resolvedMod) ?? resolvedMod}${ext}`;
 }
 function buildProject(options) {
   const settings = resolveBuildSettings(options.cwd, options.inputArg);
@@ -183636,10 +185157,12 @@ function buildProject(options) {
       }
       const result = compile3(stripFrontMatter(sourceForFile), {
         fileName: filePath,
-        sourceMap: false
+        sourceMap: false,
+        target: settings.target,
+        style: settings.style
       });
       const graph = result.modules ?? [];
-      const entryOutput = outputPathFor(filePath, settings.inputDir, settings.outputDir);
+      const entryOutput = outputPathFor(filePath, settings.inputDir, settings.outputDir, settings.target);
       const outputById = new Map;
       const libraryModuleIds = new Set;
       for (const mod of graph) {
@@ -183656,7 +185179,7 @@ function buildProject(options) {
         const outPath = outputById.get(mod.id);
         if (!outPath)
           continue;
-        const rewritten = rewriteGraphImports(mod.code, mod.imports, outPath, (id) => outputById.get(id), { rewriteLibraryImports: false });
+        const rewritten = rewriteGraphImports(mod.code, mod.imports, outPath, (id) => outputById.get(id), { rewriteLibraryImports: false, target: settings.target });
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, rewritten, "utf8");
         if (!emittedOutputs.has(outPath)) {
@@ -185001,7 +186524,7 @@ function convertTsClassMembers(source) {
 `);
 }
 function rewriteRelativeImports(source) {
-  const toTrag = (specifier) => specifier.replace(/\.(?:tsx?|jsx?|mjs|cjs)$/i, ".trag");
+  const toTrag = (specifier) => specifier.replace(/\.(?:tsx?|jsx?|mjs|cjs)$/i, ".tgs");
   let out = source.replace(/(\bfrom\s*["'])(\.[^"']+)(["'])/g, (_m, before, spec, after) => `${before}${toTrag(spec)}${after}`);
   out = out.replace(/(\bimport\s*["'])(\.[^"']+)(["'])/g, (_m, before, spec, after) => `${before}${toTrag(spec)}${after}`);
   out = out.replace(/(\b(?:require|import)\s*\(\s*["'])(\.[^"']+)(["']\s*\))/g, (_m, before, spec, after) => `${before}${toTrag(spec)}${after}`);
@@ -185635,7 +187158,7 @@ function collectSourceFiles(root) {
 }
 function replaceWithTragExtension(path) {
   const ext = extname(path);
-  return ext.length > 0 ? `${path.slice(0, -ext.length)}.trag` : `${path}.trag`;
+  return ext.length > 0 ? `${path.slice(0, -ext.length)}.tgs` : `${path}.tgs`;
 }
 function switchPath(inputPath, options = {}) {
   const cwd = options.cwd ?? process.cwd();
@@ -185683,7 +187206,7 @@ function switchPath(inputPath, options = {}) {
       continue;
     let output;
     if (singleFile && outRoot) {
-      if (extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
+      if (extname(outRoot) === ".tgs" || extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
         output = outRoot;
       } else {
         output = join2(outRoot, `${basename(replaceWithTragExtension(file))}`);
@@ -185969,7 +187492,7 @@ function projectToZipEntries(project) {
     const normalizedName = name.startsWith("scripts/") ? name : `scripts/${name.replace(/^\/+/, "")}`;
     entries[normalizedName] = encoder.encode(normalized.scripts[name] ?? "");
   }
-  if (!entries["scripts/main.trag"])
+  if (!entries["scripts/main.trag"] && !entries["scripts/main.tgs"])
     entries["scripts/main.trag"] = encoder.encode(defaultMainScript());
   return entries;
 }
@@ -185985,7 +187508,7 @@ function unpackProject(buf) {
   const world = JSON.parse(decoder.decode(worldRaw));
   const scripts = {};
   for (const [name, data] of Object.entries(entries)) {
-    if (name.startsWith("scripts/") && name.endsWith(".trag")) {
+    if (name.startsWith("scripts/") && (name.endsWith(".tgs") || name.endsWith(".trag") || name.endsWith(".tragscript"))) {
       scripts[name] = decoder.decode(data);
     }
   }
@@ -186018,87 +187541,52 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.7.0";
-var USAGE = `Usage: tragc <input.trag|input.tragscript> [options]
-       tragc build [dir]
-       tragc serve [dir] [--port <number>]
-       tragc run <file.trag|file.tragscript|project.tgsproj> [--watch]
-       tragc app <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
-       tragc exe <file.trag|file.tragscript|project.tgsproj> [-o <outfile>] [--embed <file>]...
-       tragc repl
-       tragc -e <code> | tragc eval <code>
-       tragc fmt <file|dir> [--check] [--semicolons|--no-semicolons]
-       tragc switch <file|dir> [--out <dir>] [--overwrite]
-       tragc test [path] [--watch]
-       tragc lsp
+var VERSION = "1.8.0";
+var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
+       tragc <command> [options]
+
+Run & Edit:
+  run <file.tgs|.trag|.tragscript|project.tgsproj> [--watch]  Compile and run (tragc run <file.trag|file.tragscript|project.tgsproj>)
+  repl                                      Start interactive REPL
+  -e <code>, eval <code>                    Evaluate TRAGScript source
+  fmt <file|dir> [--check] [--semicolons|--no-semicolons]     Format source
+
+Build & Ship:
+  build [dir]                               Build a project directory (tragc build [dir])
+  serve [dir] [--port <number>]             Build/serve with live reload (tragc serve [dir] [--port <number>])
+  app <file|project.tgsproj> [-o <out>] [--embed <file>]...   Build native executable (tragc app)
+  exe ...                                   Alias for app (backwards-compatible alias)
+
+Test & Check:
+  test [path] [--watch]                     Run *.test.tgs/*.test.trag tests
+  check [path]                              Typecheck without emitting files
+  lsp                                       Start TRAGScript language server (stdio)
+
+Packages:
+  (use 'lav' for package/project management)
 
 Options:
-  -o, --output <file>  Write generated JavaScript to <file>
-  --stdout             Write generated JavaScript to stdout
-  --check              Type-check only; do not emit JavaScript
-  --sourcemap          Emit a .js.map file alongside generated JavaScript
+  -o, --output <file>  Write generated output to <file>
+  --stdout             Write generated output to stdout
+  --check              Type-check only; do not emit output
+  --sourcemap          Emit a source map alongside generated output
   -h, --help           Show this help
   -V, --version        Show version
 
-Build options:
-  [dir]                Input directory (default: ./assets/trag if present, otherwise .)
-  --sourcemap          Emit source maps for compiled .trag files
-  package.json         Optional "trag" / "tragscript" config, or trag.config.json
+Config:
+  trag.config.tgs      Primary clean config (recommended)
+  trag.config.trag     Clean config (also supported)
+  trag.config.json     JSON config (supported)
+  package.json         "trag" / "tragscript" field (supported)
 
-Serve options:
-  [dir]                Directory to serve (default: ./assets/trag if present, otherwise .)
-  -p, --port <number>  Port to listen on (default: 3000)
-  --sourcemap          Emit source maps for compiled .trag files
-  Compiles .trag/.tragscript to .js and .scss/.sass to .css, strips front matter,
-  and injects a live-reload client into HTML pages.
-
-Run options:
-  <file>               Compile and run a .trag/.tragscript file, or a .tgsproj
-                       (runs scripts/main.trag from the unpacked project)
-  -w, --watch          Re-run on .trag file changes
-
-App options:
-  <file>               Compile into a standalone native executable via Bun
-  -o, --output <file>  Output executable path (default: input without extension)
-      --embed <file>   Embed an asset file into the executable (repeatable)
-                       Accepts .trag/.tragscript or .tgsproj (bundles scripts/main.trag)
-                       'tragc exe' is a backwards-compatible alias for 'tragc app'.
-
-Eval options:
-  -e <code>            Evaluate TRAGScript source code
-  eval <code>          Evaluate TRAGScript source code (alias)
-
-REPL options:
-  .exit                Exit the REPL
-  .clear               Clear REPL state
-  :type <expr>         Show inferred type
-  :js <code...>        Show compiled JS
-
-Test options:
-  [path]               Test file or directory (default: .)
-  -w, --watch          Re-run tests on .trag file changes
-
-Fmt options:
-  <file|dir>           Format a .trag file or every .trag file in a directory
-  --check              Check formatting without writing files (CI mode)
-  --semicolons         Ensure statements end with semicolons
-  --no-semicolons      Strip trailing semicolons
-
-Switch options:
-  <file|dir>           Convert TypeScript/JS, Python, Ruby, or Lua sources
-  --out <dir>          Write converted .trag files to <dir>
-  --overwrite          Replace existing .trag output files
-
-Test options:
-  [path]               Run a test file, or discover *.test.trag and *_test.trag
-                       files recursively (defaults to the current directory)
-
-LSP options:
-  tragc lsp            Start the TRAGScript language server (JSON-RPC stdio)
+Notes:
+  .tgs is the recommended extension (.trag and .tragscript also supported).
+  For loops: use 'for (x of array)' for values, 'for (i in array)' for indexes.
 `;
-function defaultOutputPath(input) {
+function defaultOutputPath(input, target = "es2022") {
   const stripped = stripModuleExtension(input);
-  return stripped !== undefined ? `${stripped}.js` : `${input}.js`;
+  const ext = target === "ts" || target === "ts7.1.2" ? ".ts" : target === "as" || target === "as3" || target === "as2" ? ".as" : ".js";
+  return stripped !== undefined ? `${stripped}${ext}` : `${input}${ext}`;
 }
 function writeDiagnostics(diagnostics, stderr) {
   for (const message of diagnostics) {
@@ -186122,7 +187610,9 @@ function compileFileSource(input, source, stderr, options = {}) {
     let result = compile3(cleaned, {
       fileName: input,
       sourceMap: Boolean(options.sourceMap),
-      inlineSourceMap: options.inlineSourceMap === true
+      inlineSourceMap: options.inlineSourceMap === true,
+      ...options.target ? { target: options.target } : {},
+      ...options.style ? { style: options.style } : {}
     });
     writeWarnings(input, result.warnings, stderr);
     const hasSha1 = result.warnings.some((w) => w.code === "INSECURE_CRYPTO" && String(w.message).includes("SHA-1"));
@@ -186137,7 +187627,9 @@ function compileFileSource(input, source, stderr, options = {}) {
           result = compile3(cleaned, {
             fileName: input,
             sourceMap: Boolean(options.sourceMap),
-            inlineSourceMap: options.inlineSourceMap === true
+            inlineSourceMap: options.inlineSourceMap === true,
+            ...options.target ? { target: options.target } : {},
+            ...options.style ? { style: options.style } : {}
           });
           stderr(`Updated ${input} to use sha256.
 `);
@@ -186505,7 +187997,7 @@ function collectWatchFiles(root) {
       const full = join4(dir, entry.name);
       if (entry.isDirectory())
         walk(full);
-      else if (entry.isFile() && (full.endsWith(".trag") || full.endsWith(".tragscript")))
+      else if (entry.isFile() && (full.endsWith(".tgs") || full.endsWith(".trag") || full.endsWith(".tragscript")))
         out.push(full);
     }
   };
@@ -186569,7 +188061,7 @@ ${USAGE}`);
       return r.status ?? 1;
     };
     runOnce();
-    stderr(`Watching for .trag changes (Ctrl+C to stop)...
+    stderr(`Watching for .tgs/.trag changes (Ctrl+C to stop)...
 `);
     let fp = watchFingerprint(collectWatchFiles(watchRoot));
     for (;; ) {
@@ -186592,7 +188084,9 @@ ${USAGE}`);
     try {
       projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
       unpackProjectToDir(resolve4(cwd, input), projectTempDir);
-      effectiveInput = join4(projectTempDir, "scripts", "main.trag");
+      const mainTgs = join4(projectTempDir, "scripts", "main.tgs");
+      const mainTrag = join4(projectTempDir, "scripts", "main.trag");
+      effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr(`tragc: cannot open project '${input}': ${message}
@@ -186802,7 +188296,9 @@ ${USAGE}`);
     try {
       projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
       unpackProjectToDir(resolve4(cwd, input), projectTempDir);
-      effectiveInput = join4(projectTempDir, "scripts", "main.trag");
+      const mainTgs = join4(projectTempDir, "scripts", "main.tgs");
+      const mainTrag = join4(projectTempDir, "scripts", "main.trag");
+      effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
       effectiveCwd = projectTempDir;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -186931,6 +188427,12 @@ ${details}` : `
   }
 }
 var CLI_IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
+function isTragSourceFile(path) {
+  return path.endsWith(".tgs") || path.endsWith(".trag") || path.endsWith(".tragscript");
+}
+function isTragTestFile(path) {
+  return path.endsWith(".test.tgs") || path.endsWith("_test.tgs") || path.endsWith(".test.trag") || path.endsWith("_test.trag") || path.endsWith(".test.tragscript") || path.endsWith("_test.tragscript");
+}
 function collectTragFiles2(root, testOnly) {
   const files = [];
   const walk = (current) => {
@@ -186945,9 +188447,9 @@ function collectTragFiles2(root, testOnly) {
     }
     if (!stats.isFile())
       return;
-    if (!current.endsWith(".trag") && !current.endsWith(".tragscript"))
+    if (!isTragSourceFile(current))
       return;
-    if (testOnly && !current.endsWith(".test.trag") && !current.endsWith("_test.trag")) {
+    if (testOnly && !isTragTestFile(current)) {
       return;
     }
     files.push(current);
@@ -186995,7 +188497,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
   let files;
   if (stats.isDirectory()) {
     files = collectTragFiles2(root, false);
-  } else if (root.endsWith(".trag") || root.endsWith(".tragscript")) {
+  } else if (root.endsWith(".tgs") || root.endsWith(".trag") || root.endsWith(".tragscript")) {
     files = [root];
   } else {
     stderr(`tragc fmt: unsupported file '${target}'
@@ -187090,7 +188592,9 @@ ${USAGE}`);
       try {
         projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
         unpackProjectToDir(resolve4(cwd, input), projectTempDir);
-        effectiveInput = join4(projectTempDir, "scripts", "main.trag");
+        const mainTgs = join4(projectTempDir, "scripts", "main.tgs");
+        const mainTrag = join4(projectTempDir, "scripts", "main.trag");
+        effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
       } catch (e) {
         stderr(`tragc: cannot open project '${input}': ${e?.message ?? String(e)}
 `);
@@ -187139,7 +188643,7 @@ ${USAGE}`);
   try {
     fsWatch(watchTarget, { recursive: true }, (_event, filename) => {
       const name = String(filename ?? "");
-      if (name && !name.endsWith(".trag") && !name.endsWith(".tragscript") && !name.endsWith(".tgsproj"))
+      if (name && !name.endsWith(".tgs") && !name.endsWith(".trag") && !name.endsWith(".tragscript") && !name.endsWith(".tgsproj"))
         return;
       if (timer)
         clearTimeout(timer);
@@ -187163,6 +188667,115 @@ ${USAGE}`);
     cleanup();
     process.exit(0);
   });
+  return 0;
+}
+function runCheckCommand(argv, stdout, stderr, cwd) {
+  let target;
+  for (const arg of argv) {
+    if (arg === "-h" || arg === "--help") {
+      stdout(USAGE);
+      return 0;
+    }
+    if (arg.startsWith("-")) {
+      stderr(`tragc check: unknown option '${arg}'
+`);
+      return 1;
+    }
+    if (target !== undefined) {
+      stderr(`tragc check: multiple input paths are not supported
+`);
+      return 1;
+    }
+    target = arg;
+  }
+  const root = resolve4(cwd, target ?? ".");
+  if (!existsSync3(root)) {
+    stderr(`tragc check: cannot read '${target ?? root}': no such file or directory
+`);
+    return 1;
+  }
+  const stats = statSync3(root);
+  if (stats.isDirectory()) {
+    let settings;
+    try {
+      settings = resolveBuildSettings(cwd, target);
+    } catch (error) {
+      if (error instanceof BuildError) {
+        stderr(`tragc: ${error.message}
+`);
+        return 1;
+      }
+      throw error;
+    }
+    const { collectTragFiles: collectBuildFiles, isExcluded: isEx } = { collectTragFiles: null, isExcluded: null };
+    const files = [];
+    const walk = (dir) => {
+      for (const entry of readdirSync3(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".trag_modules")
+          continue;
+        const full = join4(dir, entry.name);
+        const rel = relative3(settings.inputDir, full).split(sep3).join("/");
+        if (entry.isDirectory()) {
+          if (settings.outputDir && resolve4(full) === resolve4(settings.outputDir))
+            continue;
+          walk(full);
+          continue;
+        }
+        if (!entry.isFile())
+          continue;
+        if (!isTragSourceFile(entry.name))
+          continue;
+        files.push(full);
+      }
+    };
+    walk(settings.inputDir);
+    if (files.length === 0) {
+      stdout(`No TRAGScript files found
+`);
+      return 0;
+    }
+    let failed = 0;
+    for (const file of files) {
+      let source;
+      try {
+        source = readFileSync4(file, "utf8");
+      } catch (e) {
+        stderr(`tragc check: cannot read '${file}': ${e?.message ?? String(e)}
+`);
+        failed++;
+        continue;
+      }
+      const compiled = compileFileSource(file, source, stderr, { sourceMap: false, inlineSourceMap: false, allowSha1Prompt: false });
+      if (!compiled.ok)
+        failed++;
+    }
+    if (failed > 0) {
+      stderr(`tragc check: ${failed} file(s) failed
+`);
+      return 1;
+    }
+    stdout(`Checked ${files.length} file(s)
+`);
+    return 0;
+  }
+  if (!isTragSourceFile(root)) {
+    stderr(`tragc check: unsupported file '${target ?? root}'
+`);
+    return 1;
+  }
+  let source;
+  try {
+    source = readFileSync4(root, "utf8");
+  } catch (e) {
+    stderr(`tragc check: cannot read '${root}': ${e?.message ?? String(e)}
+`);
+    return 1;
+  }
+  const compiled = compileFileSource(root, source, stderr, { sourceMap: false, inlineSourceMap: false, allowSha1Prompt: false });
+  if (!compiled.ok)
+    return 1;
+  stdout(`OK ${root}
+`);
   return 0;
 }
 function runTestCommand(argv, stdout, stderr, cwd) {
@@ -187201,7 +188814,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
       return r.status ?? 1;
     };
     runOnce();
-    stderr(`Watching for .trag changes (Ctrl+C to stop)...
+    stderr(`Watching for .tgs/.trag changes (Ctrl+C to stop)...
 `);
     let fp = watchFingerprint(collectWatchFiles(root));
     for (;; ) {
@@ -187333,7 +188946,7 @@ function runEvalCommand(argv, stdout, stderr, cwd, hasCustomIo = false) {
     return 1;
   }
   const dir = mkdtempSync(join4(tmpdir(), "tragc-eval-"));
-  const file = join4(dir, "eval.trag");
+  const file = join4(dir, "eval.tgs");
   try {
     writeFileSync4(file, code, "utf8");
     return runScriptCommand([file], stdout, stderr, cwd, hasCustomIo);
@@ -187553,6 +189166,9 @@ function main(argv, io = {}) {
   if (argv[0] === "test") {
     return runTestCommand(argv.slice(1), stdout, stderr, cwd);
   }
+  if (argv[0] === "check") {
+    return runCheckCommand(argv.slice(1), stdout, stderr, cwd);
+  }
   if (argv[0] === "lsp") {
     runLspServer();
     return 0;
@@ -187633,7 +189249,16 @@ ${USAGE}`);
 `);
     return 1;
   }
-  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap });
+  let configTarget = "es2022";
+  let configStyle = "expanded";
+  try {
+    const cfg = loadBuildConfig(cwd);
+    if (cfg.target)
+      configTarget = cfg.target;
+    if (cfg.style)
+      configStyle = cfg.style;
+  } catch {}
+  const compiled = compileFileSource(input, source, stderr, { allowSha1Prompt: true, sourceMap, target: configTarget, style: configStyle });
   if (!compiled.ok || !compiled.result)
     return 1;
   const result = compiled.result;
@@ -187647,7 +189272,7 @@ ${USAGE}`);
 `);
     return 0;
   }
-  const outputPath = output ?? defaultOutputPath(input);
+  const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
     mkdirSync4(dirname4(outputPath), { recursive: true });
     const code = sourceMap && result.sourceMap ? result.code + `

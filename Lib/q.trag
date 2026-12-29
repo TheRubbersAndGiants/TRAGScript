@@ -1,0 +1,64 @@
+export function til(n: int): int[] {
+  const out: int[] = []
+  var i = 0
+  while (i < n) { out.push(i); i += 1 }
+  return out
+}
+
+export function avg(values: double[]): double {
+  if (values.length == 0) return 0
+  var total: double = 0
+  for (const v of values) total += v
+  return total / values.length
+}
+
+export function med(values: double[]): double {
+  if (values.length == 0) return 0
+  const sorted = values.slice().sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 == 1) return sorted[mid]
+  return (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+export function dev(values: double[]): double {
+  if (values.length == 0) return 0
+  const m = avg(values)
+  var total: double = 0
+  for (const v of values) { const d = v - m; total += d * d }
+  return Math.sqrt(total / values.length)
+}
+
+export function prd(values: double[]): double {
+  var total: double = 1
+  for (const v of values) total *= v
+  return total
+}
+
+export function distinct(values: dynamic[]): dynamic[] {
+  const out: dynamic[] = []
+  for (const v of values) if (!out.includes(v)) out.push(v)
+  return out
+}
+
+export function sums(values: double[]): double[] {
+  const out: double[] = []
+  var total: double = 0
+  for (const v of values) { total += v; out.push(total) }
+  return out
+}
+
+export function deltas(values: double[]): double[] {
+  const out: double[] = []
+  var prev: dynamic = null
+  for (const v of values) {
+    if (prev == null) out.push(v)
+    else out.push(v - prev)
+    prev = v
+  }
+  return out
+}
+
+export function show(value: dynamic): dynamic {
+  console.log(value)
+  return value
+}

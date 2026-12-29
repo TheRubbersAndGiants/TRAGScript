@@ -303,7 +303,7 @@ export function projectToZipEntries(project: StudioProject): ZipEntries {
     const normalizedName = name.startsWith("scripts/") ? name : `scripts/${name.replace(/^\/+/, "")}`;
     entries[normalizedName] = encoder.encode(normalized.scripts[name] ?? "");
   }
-  if (!entries["scripts/main.trag"]) entries["scripts/main.trag"] = encoder.encode(defaultMainScript());
+  if (!entries["scripts/main.trag"] && !entries["scripts/main.tgs"]) entries["scripts/main.trag"] = encoder.encode(defaultMainScript());
   return entries;
 }
 
@@ -321,7 +321,7 @@ export function unpackProject(buf: Uint8Array): StudioProject {
   const world = JSON.parse(decoder.decode(worldRaw)) as Partial<WorldFile>;
   const scripts: Record<string, string> = {};
   for (const [name, data] of Object.entries(entries)) {
-    if (name.startsWith("scripts/") && name.endsWith(".trag")) {
+    if (name.startsWith("scripts/") && (name.endsWith(".tgs") || name.endsWith(".trag") || name.endsWith(".tragscript"))) {
       scripts[name] = decoder.decode(data);
     }
   }

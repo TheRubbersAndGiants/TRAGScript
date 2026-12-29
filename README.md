@@ -4,6 +4,18 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.8.0 (Part 2)
+
+- **Primary formats:** `.tgs` (recommended) and `trag.config.tgs` (clean JSON-inspired config). `.trag`/`.tragscript` and `trag.config.json`/`package.json` remain supported.
+- **Targets:** `es2022` (default), `es2023`, `es2024`, `es2025`, `es2026`, `ts`, `ts7.1.2`, `as`/`as3`, `as2`.
+- **Styles:** `expanded` (default), `compressed`, `baremin`.
+- **Primary idiomatic style:** `var x = 0` + `loop { x += 1; puts(x); break if x == 5 }` (other forms remain supported).
+- **7-Pillar Creed:** TIMTOWTDI, DRY, ELIW, KISS, POLA, DWIM, WIBNI.
+- **Standards compliance:** ECMA-262 (ES2022 default target), ISO 8601 (date/time), ISO/IEC 21778 (JSON).
+- **New stdlib modules:** `trag/r`, `trag/q`, `trag/quantum`, `trag/red`, `trag/cobol`, `trag/speedcode`, `trag/contract` (plus ISO 8601 `parseIso`/`toIsoDate` in `trag/time`).
+- **ELIW ergonomics (additive):** natural-English clauses (`equals`/`gains`/`loses`/`in a loop ... end of loop`), Go/Swift `defer`, Gleam/Elixir `|>`, Python/Jython comprehensions + `in`/`not in` + `from ... import ...` + `System.out.println`, S/R `<-` + `seq`/`.mean`/`.median`/`.sd`, COBOL `DISPLAY`/`MOVE`/`ADD TO`/`SUBTRACT FROM`, Speedcode `PRINT`/`STOP`/`SQRT`/`SIN`/`COS`/`EXP`/`LOG`/`ABS`, Red `probe`/`rejoin`/`either`, V `mut`/`assert`/`dump`/`or { ... }` fallback, Z++ `schema`/`require`/`ensure`, Q `til`/`avg`/`med`/`dev`/`prd`/`distinct`/`show`, Q# `operation`/`Message`/`Fact`/`measure`.
+- **ES2023–ES2026 built-in type support:** Array (`toSorted`/`toReversed`/`toSpliced`/`with`/`findLast`/`findLastIndex`), `Object.groupBy`/`Map.groupBy`, `Promise.withResolvers`/`Promise.try`, `RegExp.escape`, Set methods (`union`/`intersection`/`difference`/`symmetricDifference`/`isSubsetOf`/`isSupersetOf`/`isDisjointFrom`).
+
 ## Learn TRAGScript in 5 Minutes (Beginner's Guide)
 
 ### 1. Hello, world

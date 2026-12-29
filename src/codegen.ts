@@ -110,12 +110,25 @@ function optionalPropertyAccess(object: string, property: string): string {
 }
 
 /** Rewrites TRAGScript module extensions to emitted JavaScript extensions. */
-export function rewriteModuleSpecifier(specifier: string): string {
+export type CodeTarget = "es2022" | "es2023" | "es2024" | "es2025" | "es2026" | "ts" | "ts7.1.2" | "as" | "as3" | "as2";
+export type CodeStyle = "expanded" | "compressed" | "baremin";
+
+export function outputExtensionForTarget(target: CodeTarget | string | undefined): string {
+  if (target === "ts" || target === "ts7.1.2") return ".ts";
+  if (target === "as" || target === "as3" || target === "as2") return ".as";
+  return ".js";
+}
+
+export function rewriteModuleSpecifier(specifier: string, target?: CodeTarget | string): string {
+  const ext = outputExtensionForTarget(target);
   if (specifier.endsWith(".tragscript")) {
-    return `${specifier.slice(0, -".tragscript".length)}.js`;
+    return `${specifier.slice(0, -".tragscript".length)}${ext}`;
+  }
+  if (specifier.endsWith(".tgs")) {
+    return `${specifier.slice(0, -".tgs".length)}${ext}`;
   }
   if (specifier.endsWith(".trag")) {
-    return `${specifier.slice(0, -".trag".length)}.js`;
+    return `${specifier.slice(0, -".trag".length)}${ext}`;
   }
   return specifier;
 }
@@ -566,6 +579,10 @@ export interface CodeGeneratorOptions {
   inlineSourceMap?: boolean;
   /** Original TRAGScript source used for sourcesContent. */
   sourceContent?: string;
+  /** Output target. Defaults to es2022. */
+  target?: CodeTarget;
+  /** Output style. Defaults to expanded. */
+  style?: CodeStyle;
 }
 
 function escapeTemplateText(text: string): string {
@@ -709,12 +726,98 @@ export class CodeGenerator {
   private readonly helperNames = new Map<TragHelperName, string>();
   private readonly usedHelpers = new Set<TragHelperName>();
   private readonly options: CodeGeneratorOptions;
+  private readonly target: CodeTarget;
+  private readonly style: CodeStyle;
 
   constructor(info: SemanticInfo, options: CodeGeneratorOptions = {}) {
     this.info = info;
     this.indentUnit = options.indent ?? "  ";
     this.fileName = options.fileName ?? "<input>";
     this.options = options;
+    this.target = options.target ?? "es2022";
+    this.style = options.style ?? "expanded";
+  }
+
+  private isTs(): boolean { return this.target === "ts" || this.target === "ts7.1.2"; }
+  private isTs712(): boolean { return this.target === "ts7.1.2"; }
+  private isAs(): boolean { return this.target === "as" || this.target === "as3" || this.target === "as2"; }
+  private isAs2(): boolean { return this.target === "as2"; }
+  private isAs3(): boolean { return this.target === "as" || this.target === "as3"; }
+  private typeMode(): "ts" | "as" | "none" { if (this.isTs()) return "ts"; if (this.isAs()) return "as"; return "none"; }
+
+  private mapTypeName(name: string): string {
+    const mode = this.typeMode();
+    if (mode === "ts") {
+      if (name === "int" || name === "double" || name === "float" || name === "number") return "number";
+      if (name === "String" || name === "string") return "string";
+      if (name === "bool" || name === "boolean") return "boolean";
+      if (name === "*" || name === "dynamic" || name === "any") return "any";
+      if (name === "void" || name === "Void") return "void";
+      return name;
+    }
+    if (mode === "as") {
+      if (name === "int") return this.isAs2() ? "Number" : "int";
+      if (name === "double" || name === "float" || name === "number") return "Number";
+      if (name === "String" || name === "string") return "String";
+      if (name === "bool" || name === "boolean") return "Boolean";
+      if (name === "*" || name === "dynamic" || name === "any") return "*";
+      if (name === "void" || name === "Void") return this.isAs2() ? "Void" : "void";
+      return name;
+    }
+    return name;
+  }
+
+  private emitTypeAnnotation(node: any): string {
+    if (!node) return "";
+    const mode = this.typeMode();
+    if (mode === "none") return "";
+    const t = (n: any): string => {
+      if (!n) return mode === "ts" ? "any" : "*";
+      if (n.kind === "NamedType") {
+        const mapped = this.mapTypeName(String(n.name));
+        if (n.typeArguments && n.typeArguments.length > 0) {
+          if (mode === "as") return mapped; // AS3 generics limited
+          return `${mapped}<${n.typeArguments.map(t).join(", ")}>`;
+        }
+        return mapped;
+      }
+      if (n.kind === "StarType") return mode === "ts" ? "any" : "*";
+      if (n.kind === "ArrayType") {
+        const el = t(n.elementType);
+        return mode === "ts" ? `${el}[]` : "Array";
+      }
+      if (n.kind === "NullableType") {
+        const inner = t(n.inner ?? n.type ?? n.elementType);
+        return mode === "ts" ? `${inner} | null` : inner;
+      }
+      if (n.kind === "FunctionType") {
+        const params = (n.params ?? []).map((p: any, i: number) => `arg${i}: ${t(p)}`).join(", ");
+        const ret = t(n.returnType);
+        return mode === "ts" ? `(${params}) => ${ret}` : "Function";
+      }
+      if (n.kind === "ObjectType") return mode === "ts" ? "Record<string, any>" : "Object";
+      if (n.kind === "UnionType") {
+        if (mode === "as") return "*";
+        return (n.types ?? []).map(t).join(" | ");
+      }
+      return mode === "ts" ? "any" : "*";
+    };
+    // Handle nullable represented as `?` in name
+    if (node.kind === "NamedType" && typeof node.name === "string" && node.name.endsWith("?")) {
+      const inner = this.mapTypeName(node.name.slice(0, -1));
+      return mode === "ts" ? `${inner} | null` : inner;
+    }
+    return t(node);
+  }
+
+  private typeAnn(node: any, fallback?: string): string {
+    const mode = this.typeMode();
+    if (mode === "none") return "";
+    if (node) return `: ${this.emitTypeAnnotation(node)}`;
+    if (fallback) return `: ${fallback}`;
+    if (this.isTs712()) return ": any";
+    if (mode === "as") return ": *";
+    return "";
   }
 
   private lastGenerated: GeneratedOutput = { code: "" };
@@ -1169,12 +1272,15 @@ export class CodeGenerator {
     const clause = clauses.join(", ");
     const spec = isExternalModuleSpecifier(statement.specifier)
       ? statement.specifier
-      : rewriteModuleSpecifier(statement.specifier);
+      : rewriteModuleSpecifier(statement.specifier, this.target);
     return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
 
   private emitVarDecl(statement: VarDeclStatement, level: number): string {
-    const keyword = statement.declarationKind === "var" ? "let" : "const";
+    const isTs = this.isTs();
+    const isAs = this.isAs();
+    let keyword = statement.declarationKind === "var" ? "let" : "const";
+    if (isAs) keyword = statement.declarationKind === "var" ? "var" : "const";
     const prefix = statement.exported ? "export " : "";
     const parts = statement.bindings.map((binding) => {
       if (binding.pattern) {
@@ -1188,8 +1294,17 @@ export class CodeGenerator {
       const initializer = binding.initializer
         ? this.emitExpression(binding.initializer, 0, level)
         : this.defaultInitializer(binding);
-      return `${binding.name} = ${initializer}`;
+      let ann = "";
+      if (isTs || isAs) {
+        const t = (binding as any).typeAnnotation;
+        if (t) ann = this.typeAnn(t);
+        else if (this.isTs712()) ann = ": any";
+        else if (isAs) ann = ": *";
+      }
+      // readonly for ts7.1.2 consts? only meaningful on class fields; keep simple
+      return `${binding.name}${ann} = ${initializer}`;
     });
+    // in baremin/style contexts we keep semantics; semicolon handled later
     return `${this.indent(level)}${prefix}${keyword} ${parts.join(", ")};`;
   }
 
@@ -1233,12 +1348,25 @@ export class CodeGenerator {
   }
 
   private emitParameterList(params: Parameter[], level: number): string {
+    const typed = this.isTs() || this.isAs();
     return params
       .map((param) => {
-        const name = param.rest ? `...${safeName(param.name)}` : safeName(param.name);
-        if (!param.defaultValue) return name;
+        const base = param.rest ? `...${safeName(param.name)}` : safeName(param.name);
+        let ann = "";
+        if (typed) {
+          const t = (param as any).typeAnnotation;
+          if (param.rest) {
+            if (this.isTs()) ann = t ? `: ${this.emitTypeAnnotation(t)}[]` : (this.isTs712() ? ": any[]" : "");
+            else ann = t ? `: ${this.emitTypeAnnotation(t)}` : ": Array";
+          } else {
+            if (t) ann = this.typeAnn(t);
+            else if (this.isTs712()) ann = ": any";
+            else if (this.isAs()) ann = ": *";
+          }
+        }
+        if (!param.defaultValue) return `${base}${ann}`;
         const value = this.emitExpression(param.defaultValue, 0, level);
-        return `${name} = ${value}`;
+        return `${base}${ann} = ${value}`;
       })
       .join(", ");
   }
@@ -1318,10 +1446,20 @@ export class CodeGenerator {
 
   private emitFunctionDeclaration(declaration: FunctionDeclaration, level: number): string {
     const params = this.emitParameterList(declaration.params, level);
-    const prefix = declaration.exported ? "export " : "";
+    const isAs = this.isAs();
+    const isAs2 = this.isAs2();
+    let prefix = declaration.exported ? "export " : "";
+    if (isAs && declaration.exported) prefix = "public ";
     const asyncPrefix =
       this.info.asyncFunctions.has(declaration) || declaration.async ? "async " : "";
-    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${safeName(declaration.name)}(${params})`;
+    let ret = "";
+    if (this.isTs() || isAs) {
+      const rt = (declaration as any).returnType;
+      if (rt) ret = `: ${this.emitTypeAnnotation(rt)}`;
+      else if (this.isTs712()) ret = ": any";
+      else if (isAs) ret = isAs2 ? ": Void" : ": void";
+    }
+    const header = `${this.indent(level)}${prefix}${asyncPrefix}function ${safeName(declaration.name)}(${params})${ret}`;
     return `${header}${this.emitBodyAfterHeader(declaration.body, level)}`;
   }
 
@@ -1364,16 +1502,38 @@ export class CodeGenerator {
     const initializer = field.initializer
       ? this.emitExpression(field.initializer, 0, level)
       : this.defaultFieldInitializer(field);
-    const prefix = field.static ? "static " : "";
-    return `${this.indent(level)}${prefix}${propertyKey(field.name)} = ${initializer};`;
+    const staticPrefix = field.static ? "static " : "";
+    const isTs = this.isTs();
+    const isAs = this.isAs();
+    if (isTs || isAs) {
+      const ro = this.isTs712() && (field as any).readonly ? "readonly " : "";
+      const t = (field as any).typeAnnotation;
+      let ann = "";
+      if (t) ann = this.typeAnn(t);
+      else if (this.isTs712()) ann = ": any";
+      else if (isAs) ann = ": *";
+      const kw = isAs ? "var " : "";
+      const pub = isAs ? "public " : "";
+      return `${this.indent(level)}${pub}${staticPrefix}${ro}${kw}${propertyKey(field.name)}${ann} = ${initializer};`;
+    }
+    return `${this.indent(level)}${staticPrefix}${propertyKey(field.name)} = ${initializer};`;
   }
 
   private emitMethodDeclaration(method: MethodDeclaration, level: number): string {
     const params = this.emitParameterList(method.params, level);
-    const prefix = method.static ? "static " : "";
+    const staticPrefix = method.static ? "static " : "";
     const asyncPrefix =
       this.info.asyncFunctions.has(method) || method.async ? "async " : "";
-    const header = `${this.indent(level)}${prefix}${asyncPrefix}${propertyKey(method.name)}(${params})`;
+    const isAs = this.isAs();
+    const pub = isAs ? "public " : "";
+    let ret = "";
+    if (this.isTs() || isAs) {
+      const rt = (method as any).returnType;
+      if (rt) ret = `: ${this.emitTypeAnnotation(rt)}`;
+      else if (this.isTs712()) ret = ": any";
+      else if (isAs) ret = this.isAs2() ? ": Void" : ": void";
+    }
+    const header = `${this.indent(level)}${pub}${staticPrefix}${asyncPrefix}${propertyKey(method.name)}(${params})${ret}`;
     return `${header}${this.emitBodyAfterHeader(method.body, level)}`;
   }
 
@@ -1383,6 +1543,7 @@ export class CodeGenerator {
     level: number,
   ): string {
     const params = this.emitParameterList(constructor.params, level);
+    const ctorPrefix = this.isAs() ? "public " : "";
     const bodyLevel = level + 1;
     const lines: string[] = [];
     let remaining = constructor.body.statements;
@@ -1412,7 +1573,7 @@ export class CodeGenerator {
       if (code !== "") lines.push(code);
     }
 
-    const header = `${this.indent(level)}constructor(${params})`;
+    const header = `${this.indent(level)}${ctorPrefix}constructor(${params})`;
     if (lines.length === 0) return `${header} {}`;
     return `${header} {\n${lines.join("\n")}\n${this.indent(level)}}`;
   }
@@ -1571,6 +1732,11 @@ export class CodeGenerator {
 
       case "Identifier":
         if (expr.name === "None") return { code: `({ __tag: "None" })`, precedence: PRECEDENCE.PRIMARY };
+        {
+          const m: Record<string, string> = { SQRT: "Math.sqrt", SIN: "Math.sin", COS: "Math.cos", EXP: "Math.exp", LOG: "Math.log", ABS: "Math.abs" };
+          const mapped = m[expr.name];
+          if (mapped) return { code: mapped, precedence: PRECEDENCE.POSTFIX };
+        }
         return { code: safeName(expr.name), precedence: PRECEDENCE.PRIMARY };
 
       case "ThisExpression":
@@ -1927,11 +2093,14 @@ export class CodeGenerator {
     if (calleeName === "None") return { code: `({ __tag: "None" })`, precedence: PRECEDENCE.PRIMARY };
     if (calleeName === "Ok") return { code: `({ __tag: "Ok", value: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
     if (calleeName === "Err") return { code: `({ __tag: "Err", error: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
-    if (calleeName === "pp") return { code: `console.log((() => { const __v = ${argsArr[0] ?? "undefined"}; try { return JSON.stringify(__v, null, 2); } catch { return __v; } })())`, precedence: PRECEDENCE.POSTFIX };
+    if (calleeName === "__in") { const l=argsArr[0] ?? "undefined", r=argsArr[1] ?? "undefined"; return { code: `((__l,__r)=>Array.isArray(__r)||typeof __r==="string"?__r.includes(__l):(__r&&typeof __r==="object"?__l in __r:false))(${l}, ${r})`, precedence: PRECEDENCE.PRIMARY }; }
+    if (calleeName === "__not_in") { const l=argsArr[0] ?? "undefined", r=argsArr[1] ?? "undefined"; return { code: `!((__l,__r)=>Array.isArray(__r)||typeof __r==="string"?__r.includes(__l):(__r&&typeof __r==="object"?__l in __r:false))(${l}, ${r})`, precedence: PRECEDENCE.UNARY }; }
+    if (calleeName === "pp") { const logFn = this.isAs() ? "trace" : "console.log"; return { code: `${logFn}((() => { const __v = ${argsArr[0] ?? "undefined"}; try { return JSON.stringify(__v, null, 2); } catch { return __v; } })())`, precedence: PRECEDENCE.POSTFIX }; }
     if (calleeName === "dbg") {
       const raw = argsArr[0] ?? "undefined";
       const src = JSON.stringify((expr.args[0] as any)?.name ?? (expr.args[0] as any)?.raw ?? "expr");
-      return { code: `(() => { const __v = ${raw}; console.log(${JSON.stringify(`[${this.fileName}:${expr.span.start.line}] `)} + ${src} + " = ", __v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
+      const logFn = this.isAs() ? "trace" : "console.log";
+      return { code: `(() => { const __v = ${raw}; ${logFn}(${JSON.stringify(`[${this.fileName}:${expr.span.start.line}] `)} + ${src} + " = ", __v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
     }
     if (calleeName === "hex") return { code: this.ensureHelper("hexEncode") + `(${argsArr[0] ?? "\"\""})`, precedence: PRECEDENCE.POSTFIX };
     if (calleeName === "unhex") return { code: this.ensureHelper("hexDecode") + `(${argsArr[0] ?? "\"\""})`, precedence: PRECEDENCE.POSTFIX };
@@ -1962,8 +2131,31 @@ export class CodeGenerator {
           precedence: PRECEDENCE.POSTFIX,
         };
       }
+      const logFn = this.isAs() ? "trace" : "console.log";
+      if (target.name === "puts" || target.name === "print" || target.name === "trace" || target.name === "echo" || target.name === "say" || target.name === "Message") {
+        return { code: `${logFn}(${args})`, precedence: PRECEDENCE.POSTFIX };
+      }
+      if (target.name === "show" || target.name === "probe" || target.name === "dump") {
+        const a = argsArr[0] ?? "undefined";
+        return { code: `(() => { const __v = ${a}; ${logFn}(__v); return __v; })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (target.name === "rejoin") return { code: `(${argsArr[0] ?? "[]"}).map((v) => String(v)).join("")`, precedence: PRECEDENCE.POSTFIX };
+      if (target.name === "either") return { code: `((${argsArr[0] ?? "false"}) ? (${argsArr[1] ?? "undefined"}) : (${argsArr[2] ?? "undefined"}))`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "require" || target.name === "ensure" || target.name === "invariant" || target.name === "Fact") {
+        const cond = argsArr[0] ?? "false";
+        const msg = argsArr[1] ?? JSON.stringify(target.name === "Fact" ? "Quantum fact failed" : (target.name === "ensure" ? "Postcondition failed" : target.name === "invariant" ? "Invariant failed" : "Precondition failed"));
+        return { code: `(() => { if (!(${cond})) throw new Error(${msg}); })()`, precedence: PRECEDENCE.PRIMARY };
+      }
+      if (target.name === "measure") return { code: `(Math.random() < (${argsArr[0] ?? "0.5"}) ? 1 : 0)`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "seq") return { code: `(() => { const __from=${argsArr[0] ?? "0"}, __to=${argsArr[1] ?? "0"}, __by=${argsArr[2] ?? "1"}; const __out=[]; if (__by===0) return __out; if (__by>0){ for(let __i=__from; __i<=__to; __i+=__by) __out.push(__i);} else { for(let __i=__from; __i>=__to; __i+=__by) __out.push(__i);} return __out; })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "til") return { code: `Array.from({length: Math.max(0, ${argsArr[0] ?? "0"})}, (_, __i) => __i)`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "avg") return { code: `(() => { const __a=${argsArr[0] ?? "[]"}; return __a.length ? __a.reduce((__s,__v)=>__s+__v,0)/__a.length : 0; })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "med") return { code: `(() => { const __a=[...(${argsArr[0] ?? "[]"})].sort((a,b)=>a-b); if(!__a.length) return 0; const __m=Math.floor(__a.length/2); return __a.length%2?__a[__m]: (__a[__m-1]+__a[__m])/2; })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "dev") return { code: `(() => { const __a=${argsArr[0] ?? "[]"}; if(!__a.length) return 0; const __m=__a.reduce((s,v)=>s+v,0)/__a.length; return Math.sqrt(__a.reduce((s,v)=>{const d=v-__m; return s+d*d;},0)/__a.length); })()`, precedence: PRECEDENCE.PRIMARY };
+      if (target.name === "prd") return { code: `(${argsArr[0] ?? "[]"}).reduce((__s,__v)=>__s*__v,1)`, precedence: PRECEDENCE.POSTFIX };
+      if (target.name === "distinct") return { code: `[...new Set(${argsArr[0] ?? "[]"})]`, precedence: PRECEDENCE.PRIMARY };
       return {
-        code: `console.log(${args})`,
+        code: `${logFn}(${args})`,
         precedence: PRECEDENCE.POSTFIX,
       };
     }

@@ -5,6 +5,9 @@ import { dirname, join, resolve, basename } from "node:path";
 export type TragConfig = {
   inputDir?: string;
   outputDir?: string;
+  exclude?: string[];
+  target?: string;
+  style?: string;
   dependencies?: Record<string, string>;
   main?: string;
   [key: string]: unknown;
@@ -25,12 +28,86 @@ export function writeJsonFile(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value, null, 2) + "\n", "utf8");
 }
 
+function configPathFor(cwd: string): string {
+  for (const name of ["trag.config.tgs", "trag.config.trag", "trag.config.json"]) {
+    const p = join(cwd, name);
+    if (existsSync(p)) return p;
+  }
+  return join(cwd, "trag.config.tgs");
+}
+
+function parseSimpleConfig(source: string): TragConfig {
+  const stripped = source
+    .replace(/(^|\n)\s*\/\/[^\n]*/g, "$1")
+    .replace(/(^|\n)\s*#[^\n]*/g, "$1")
+    .trim();
+  if (!stripped) return {};
+  try { return JSON.parse(stripped) as TragConfig; } catch {}
+  const jsonish = stripped
+    .replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3')
+    .replace(/,\s*([}\]])/g, "$1");
+  try { return JSON.parse(jsonish) as TragConfig; } catch {}
+  const out: TragConfig = {};
+  for (const rawLine of stripped.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/,+$/, "");
+    if (!line || line === "{" || line === "}") continue;
+    const m = /^([A-Za-z_$][A-Za-z0-9_$-]*|"(?:[^"\\]|\\.)*")\s*:\s*(.*)$/.exec(line);
+    if (!m) continue;
+    let key = m[1]!;
+    if (key.startsWith('"') && key.endsWith('"')) key = key.slice(1, -1);
+    let v: any = m[2]!.trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    else if (v === "true") v = true;
+    else if (v === "false") v = false;
+    else if (v === "null") v = null;
+    else if (/^-?\d+(?:\.\d+)?$/.test(v)) v = Number(v);
+    else if (v.startsWith("{") || v.startsWith("[")) {
+      try { v = JSON.parse(v.replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$-]*)(\s*:)/g, '$1"$2"$3').replace(/,\s*([}\]])/g, "$1")); } catch {}
+    }
+    (out as any)[key] = v;
+  }
+  return out;
+}
+
 export function readTragConfig(cwd: string): TragConfig {
-  return readJsonFile<TragConfig>(join(cwd, "trag.config.json")) ?? {};
+  const p = configPathFor(cwd);
+  if (!existsSync(p)) return readJsonFile<TragConfig>(join(cwd, "trag.config.json")) ?? {};
+  const raw = readFileSync(p, "utf8");
+  if (p.endsWith(".json")) {
+    try { return JSON.parse(raw) as TragConfig; } catch { return {}; }
+  }
+  return parseSimpleConfig(raw);
+}
+
+export function formatTragConfig(config: TragConfig): string {
+  const lines: string[] = [];
+  const order = ["inputDir","outputDir","target","style","main","exclude","dependencies"];
+  const keys = [...order.filter(k => (config as any)[k] !== undefined), ...Object.keys(config).filter(k => !order.includes(k))];
+  for (const key of keys) {
+    const value = (config as any)[key];
+    if (value === undefined) continue;
+    if (typeof value === "string") lines.push(`${key}: ${JSON.stringify(value)}`);
+    else if (typeof value === "number" || typeof value === "boolean" || value === null) lines.push(`${key}: ${JSON.stringify(value)}`);
+    else lines.push(`${key}: ${JSON.stringify(value)}`);
+  }
+  return lines.join("\n") + "\n";
 }
 
 export function writeTragConfig(cwd: string, config: TragConfig): void {
-  writeJsonFile(join(cwd, "trag.config.json"), config);
+  const p = configPathFor(cwd);
+  mkdirSync(dirname(p), { recursive: true });
+  if (p.endsWith(".json")) writeJsonFile(p, config);
+  else writeFileSync(p, formatTragConfig(config), "utf8");
+}
+
+export function writeTragConfigAs(cwd: string, config: TragConfig, format: "tgs" | "json"): void {
+  if (format === "json") {
+    writeJsonFile(join(cwd, "trag.config.json"), config);
+    return;
+  }
+  const p = join(cwd, "trag.config.tgs");
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, formatTragConfig(config), "utf8");
 }
 
 export function readLock(cwd: string): LavLock {
@@ -98,17 +175,20 @@ function runCapture(cmd: string, args: string[], cwd: string): { status: number;
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-export function initProject(cwd: string, opts: { web?: boolean; force?: boolean; dir?: string } = {}): string[] {
+export function initProject(cwd: string, opts: { web?: boolean; force?: boolean; dir?: string; json?: boolean } = {}): string[] {
   const root = resolve(cwd, opts.dir ?? ".");
   ensureDir(root);
   const created: string[] = [];
 
-  const configPath = join(root, "trag.config.json");
-  if (opts.force || !existsSync(configPath)) {
+  const configName = opts.json ? "trag.config.json" : "trag.config.tgs";
+  const configPath = join(root, configName);
+  const hasAnyConfig = existsSync(join(root, "trag.config.tgs")) || existsSync(join(root, "trag.config.trag")) || existsSync(join(root, "trag.config.json"));
+  if (opts.force || !hasAnyConfig) {
     const config: TragConfig = opts.web
-      ? { inputDir: "assets/trag", outputDir: "dist", dependencies: {} }
-      : { inputDir: "src", outputDir: "dist", dependencies: {} };
-    writeTragConfig(root, config);
+      ? { inputDir: "assets/trag", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} }
+      : { inputDir: "src", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} };
+    if (opts.json) writeJsonFile(configPath, config);
+    else writeFileSync(configPath, formatTragConfig(config), "utf8");
     created.push(configPath);
   }
 
@@ -131,17 +211,17 @@ export function initProject(cwd: string, opts: { web?: boolean; force?: boolean;
 `, "utf8");
       created.push(htmlPath);
     }
-    const appPath = join(root, "assets", "trag", "app.trag");
+    const appPath = join(root, "assets", "trag", "app.tgs");
     if (opts.force || !existsSync(appPath)) {
       ensureDir(dirname(appPath));
       writeFileSync(appPath, `export function main(): void {\n  console.log("Hello from TRAGScript")\n}\n\nmain()\n`, "utf8");
       created.push(appPath);
     }
   } else {
-    const mainPath = join(root, "src", "main.trag");
+    const mainPath = join(root, "src", "main.tgs");
     if (opts.force || !existsSync(mainPath)) {
       ensureDir(dirname(mainPath));
-      writeFileSync(mainPath, `export function main(): void {\n  println("Hello from TRAGScript")\n}\n\nmain()\n`, "utf8");
+      writeFileSync(mainPath, `var x = 0\nloop {\n  x += 1\n  puts(x)\n  break if x == 5\n}\n`, "utf8");
       created.push(mainPath);
     }
   }

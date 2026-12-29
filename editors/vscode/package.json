@@ -1,8 +1,8 @@
 {
   "name": "tragscript-language",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "displayName": "TRAGScript",
-  "description": "Syntax highlighting, language configuration, and LSP support for TRAGScript (.trag, .tragscript).",
+  "description": "Syntax highlighting, language configuration, and LSP support for TRAGScript (.tgs, .trag, .tragscript).",
   "icon": "./icon.png",
   "publisher": "SunlitGold",
   "license": "MIT",
@@ -33,6 +33,7 @@
           "tragscript"
         ],
         "extensions": [
+          ".tgs",
           ".trag",
           ".tragscript"
         ],
