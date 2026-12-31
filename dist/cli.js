@@ -172873,6 +172873,20 @@ class TypeChecker {
           return joined;
         return fail();
       }
+      case "**": {
+        if (leftDynamic || rightDynamic) {
+          const other = leftDynamic ? right : left;
+          if (other.kind === "dynamic" || isNumeric(other))
+            return DYNAMIC;
+          return fail();
+        }
+        if (isNumeric(left) && isNumeric(right)) {
+          if (left.name === "int" && right.name === "int")
+            return INT;
+          return DOUBLE;
+        }
+        return fail();
+      }
       case "*": {
         if (left.kind === "string") {
           if (right.kind === "dynamic" || right.kind === "primitive" && isIntegral(right)) {
@@ -175200,6 +175214,7 @@ var BINARY_PRECEDENCE = {
   ">>>": PRECEDENCE.SHIFT,
   "+": PRECEDENCE.ADDITIVE,
   "-": PRECEDENCE.ADDITIVE,
+  "**": PRECEDENCE.UNARY,
   "*": PRECEDENCE.MULTIPLICATIVE,
   "/": PRECEDENCE.MULTIPLICATIVE,
   "%": PRECEDENCE.MULTIPLICATIVE,
@@ -176670,6 +176685,9 @@ ${this.indent(level)}}`;
     if (statement.operator === "*=" && this.info.expressionTypes.get(statement.target)?.kind === "string") {
       return `${this.indent(level)}${target} = ${target}.repeat(${value});`;
     }
+    if (statement.operator === "**=" && this.isAs()) {
+      return `${this.indent(level)}${target} = Math.pow(${target}, ${value});`;
+    }
     return `${this.indent(level)}${target} ${statement.operator} ${value};`;
   }
   emitExpression(expr, minPrecedence, level = 0) {
@@ -176830,7 +176848,16 @@ ${this.indent(level)}}`;
       case "FunctionExpression":
         return this.emitFunctionExpression(expr, level);
       case "UnaryExpression": {
-        let operand = this.emitExpression(expr.operand, PRECEDENCE.UNARY, level);
+        let operand;
+        if ((expr.operator === "-" || expr.operator === "+" || expr.operator === "~") && expr.operand.kind === "BinaryExpression" && expr.operand.operator === "**") {
+          const inner = this.emitExpression(expr.operand, 0, level);
+          if (this.isAs()) {
+            return { code: `${expr.operator}${inner}`, precedence: PRECEDENCE.UNARY };
+          }
+          return { code: `${expr.operator}(${inner})`, precedence: PRECEDENCE.UNARY };
+        } else {
+          operand = this.emitExpression(expr.operand, PRECEDENCE.UNARY, level);
+        }
         if (expr.operator === "-" && operand.startsWith("-") || expr.operator === "+" && operand.startsWith("+")) {
           operand = `(${operand})`;
         }
@@ -176926,6 +176953,19 @@ ${this.indent(level + 1)}})()`;
 `), precedence: PRECEDENCE.PRIMARY };
       }
       case "BinaryExpression": {
+        if (expr.operator === "**") {
+          const precedence = BINARY_PRECEDENCE[expr.operator] ?? PRECEDENCE.UNARY;
+          const left = this.emitExpression(expr.left, precedence + 1, level);
+          let right = this.emitExpression(expr.right, precedence, level);
+          if (this.isAs()) {
+            return { code: `Math.pow(${left}, ${right})`, precedence: PRECEDENCE.POSTFIX };
+          }
+          if (expr.right.kind === "UnaryExpression" && (expr.right.operator === "-" || expr.right.operator === "+" || expr.right.operator === "~")) {
+            if (!right.startsWith("("))
+              right = `(${right})`;
+          }
+          return { code: `${left} ** ${right}`, precedence };
+        }
         if (expr.operator === "*" && (this.info.expressionTypes.get(expr.left)?.kind === "string" || expr.left.kind === "StringLiteral" || expr.left.kind === "InterpolatedString")) {
           const left = this.emitExpression(expr.left, PRECEDENCE.POSTFIX, level);
           const right = this.emitExpression(expr.right, PRECEDENCE.MULTIPLICATIVE + 1, level);
@@ -177376,12 +177416,14 @@ var PUNCTUATORS = [
   "@",
   "+",
   "-",
+  "**",
   "*",
   "/",
   "%",
   "=",
   "+=",
   "-=",
+  "**=",
   "*=",
   "/=",
   "%=",
@@ -178635,6 +178677,7 @@ var ASSIGNMENT_OPERATORS = new Set([
   "*=",
   "/=",
   "%=",
+  "**=",
   "<<=",
   ">>=",
   "&=",
@@ -181278,7 +181321,22 @@ class Parser {
       };
       return node;
     }
-    return this.parsePostfix();
+    return this.parseExponentiation();
+  }
+  parseExponentiation() {
+    let left = this.parsePostfix();
+    if (this.check("**")) {
+      const op = this.advance();
+      const right = this.parseUnary();
+      left = {
+        kind: "BinaryExpression",
+        operator: "**",
+        left,
+        right,
+        span: { start: left.span.start, end: right.span.end }
+      };
+    }
+    return left;
   }
   questionCallAhead() {
     let depth = 0;
@@ -188175,7 +188233,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.8.3";
+var VERSION = "1.8.4";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 

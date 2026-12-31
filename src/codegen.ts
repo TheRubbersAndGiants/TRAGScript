@@ -70,6 +70,7 @@ const BINARY_PRECEDENCE: Readonly<Record<BinaryOperator, number>> = {
   ">>>": PRECEDENCE.SHIFT,
   "+": PRECEDENCE.ADDITIVE,
   "-": PRECEDENCE.ADDITIVE,
+  "**": PRECEDENCE.UNARY,
   "*": PRECEDENCE.MULTIPLICATIVE,
   "/": PRECEDENCE.MULTIPLICATIVE,
   "%": PRECEDENCE.MULTIPLICATIVE,
@@ -1670,6 +1671,9 @@ export class CodeGenerator {
     ) {
       return `${this.indent(level)}${target} = ${target}.repeat(${value});`;
     }
+    if (statement.operator === "**=" && this.isAs()) {
+      return `${this.indent(level)}${target} = Math.pow(${target}, ${value});`;
+    }
     return `${this.indent(level)}${target} ${statement.operator} ${value};`;
   }
 
@@ -1866,7 +1870,22 @@ export class CodeGenerator {
         return this.emitFunctionExpression(expr, level);
 
       case "UnaryExpression": {
-        let operand = this.emitExpression(expr.operand, PRECEDENCE.UNARY, level);
+        let operand: string;
+        // JS forbids unary -/+ before ** without parens (e.g. -2**2). When our parser
+        // wraps an exponentiation in a unary, emit the exponentiation in parens.
+        if (
+          (expr.operator === "-" || expr.operator === "+" || expr.operator === "~") &&
+          expr.operand.kind === "BinaryExpression" &&
+          (expr.operand as any).operator === "**"
+        ) {
+          const inner = this.emitExpression(expr.operand, 0, level);
+          if (this.isAs()) {
+            return { code: `${expr.operator}${inner}`, precedence: PRECEDENCE.UNARY };
+          }
+          return { code: `${expr.operator}(${inner})`, precedence: PRECEDENCE.UNARY };
+        } else {
+          operand = this.emitExpression(expr.operand, PRECEDENCE.UNARY, level);
+        }
         if (
           (expr.operator === "-" && operand.startsWith("-")) ||
           (expr.operator === "+" && operand.startsWith("+"))
@@ -1963,6 +1982,22 @@ export class CodeGenerator {
         return { code: lines.join("\n"), precedence: PRECEDENCE.PRIMARY };
       }
       case "BinaryExpression": {
+        if (expr.operator === "**") {
+          const precedence = BINARY_PRECEDENCE[expr.operator] ?? PRECEDENCE.UNARY;
+          const left = this.emitExpression(expr.left, precedence + 1, level);
+          let right = this.emitExpression(expr.right, precedence, level);
+          if (this.isAs()) {
+            return { code: `Math.pow(${left}, ${right})`, precedence: PRECEDENCE.POSTFIX };
+          }
+          // JS disallows unary on the right side of ** without parens (e.g. 2**-1).
+          if (
+            expr.right.kind === "UnaryExpression" &&
+            ((expr.right as any).operator === "-" || (expr.right as any).operator === "+" || (expr.right as any).operator === "~")
+          ) {
+            if (!right.startsWith("(")) right = `(${right})`;
+          }
+          return { code: `${left} ** ${right}`, precedence };
+        }
         if (
           expr.operator === "*" &&
           (this.info.expressionTypes.get(expr.left)?.kind === "string" ||

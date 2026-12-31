@@ -100,6 +100,7 @@ const ASSIGNMENT_OPERATORS = new Set<TokenKind>([
   "*=",
   "/=",
   "%=",
+  "**=",
   "<<=",
   ">>=",
   "&=",
@@ -3050,7 +3051,23 @@ export class Parser {
       };
       return node;
     }
-    return this.parsePostfix();
+    return this.parseExponentiation();
+  }
+
+  private parseExponentiation(): Expression {
+    let left = this.parsePostfix();
+    if (this.check("**")) {
+      const op = this.advance();
+      const right = this.parseUnary();
+      left = {
+        kind: "BinaryExpression",
+        operator: "**",
+        left,
+        right,
+        span: { start: left.span.start, end: right.span.end },
+      };
+    }
+    return left;
   }
 
   private questionCallAhead(): boolean {

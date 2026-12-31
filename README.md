@@ -4,6 +4,10 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.8.4
+
+- **Exponentiation operators:** `**` (right-associative, higher precedence than unary `-` / `*` / `/` / `%`, matching JavaScript `a ** b ** c` -> `a ** (b ** c)`) and compound assignment `**=`. Type-checks on numeric types (`int`, `uint`, `long`, `ulong`, `float`, `double`, `byte`, `dynamic`) returning `double` (or `int` when both operands are `int`). Emits `**`/`**=` for JS/TS targets and `Math.pow(...)` / `x = Math.pow(x, b)` for ActionScript (`as2`/`as3`) targets.
+
 ## v1.8.3
 
 - **DOM selector shorthands:** `$("#id")` / `$(".btn")` lower to `document.querySelector(...)` (typed as `HTMLElement?` / `HTMLElement | null`) and work with optional chaining like `$("#btn")?.addEventListener("click", handler)`. `$$(".item")` lowers to `Array.from(document.querySelectorAll(...))` (typed as `HTMLElement[]`).

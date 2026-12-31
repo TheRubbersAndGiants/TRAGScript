@@ -10,6 +10,12 @@
 - `src/tgsproj.ts` — pure-TypeScript `.tgsproj` ZIP (store + CRC32) reader/writer.
 - `src/stdlib.ts` — embedded `trag/*` stdlib sources (keep in sync with `Lib/*.trag`).
 
+## v1.8.4 notes
+- `**` exponentiation and `**=` compound assignment: right-associative, higher precedence than unary `-` / `*` / `/` / `%` (JS-like `a ** b ** c` -> `a ** (b ** c)`).
+- Type-check: numeric types (`int`, `uint`, `long`, `ulong`, `float`, `double`, `byte`, `dynamic`) -> `double` (or `int` when both operands are `int`).
+- Codegen: emits `**` / `**=` for JS/TS targets; emits `Math.pow(a, b)` / `x = Math.pow(x, b)` for `as2`/`as3` targets.
+- Version bump: `1.8.3` -> `1.8.4`.
+
 ## v1.8.3 notes
 - Built-in DOM selector shorthands: `$("#id")` / `$(".btn")` lowers to `document.querySelector(...)` (typed `HTMLElement?`), `$$(".item")` lowers to `Array.from(document.querySelectorAll(...))` (typed `HTMLElement[]`).
 - Selector string prefix: `$"#id"`, `$".btn"`, `$'...'` (including `#{...}` interpolation in `$"..."`) lower to `document.querySelector(...)`.

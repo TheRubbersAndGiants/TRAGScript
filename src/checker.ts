@@ -6403,6 +6403,19 @@ export class TypeChecker {
         return fail();
       }
 
+      case "**": {
+        if (leftDynamic || rightDynamic) {
+          const other = leftDynamic ? right : left;
+          if (other.kind === "dynamic" || isNumeric(other)) return DYNAMIC;
+          return fail();
+        }
+        if (isNumeric(left) && isNumeric(right)) {
+          if (left.name === "int" && right.name === "int") return INT;
+          return DOUBLE;
+        }
+        return fail();
+      }
+
       case "*": {
         // String repetition: `"ha" * 3` compiles to `"ha".repeat(3)`.
         if (left.kind === "string") {

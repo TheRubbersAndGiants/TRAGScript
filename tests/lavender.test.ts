@@ -34,7 +34,7 @@ describe("lavender (lav) package manager", () => {
   it("reports version and help", () => {
     const v = runLav(["--version"], process.cwd());
     expect(v.code).toBe(0);
-    expect(v.stdout).toContain("lav 1.8.3");
+    expect(v.stdout).toContain("lav 1.8.4");
 
     const h = runLav(["--help"], process.cwd());
     expect(h.code).toBe(0);

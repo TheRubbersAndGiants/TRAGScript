@@ -321,7 +321,7 @@ function removeDependency(cwd, name) {
 }
 
 // src/lavender.ts
-var VERSION = "1.8.3";
+var VERSION = "1.8.4";
 var USAGE = `Usage: lav <command> [options]
        lavender <command> [options]
 
