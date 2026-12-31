@@ -4,6 +4,13 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.8.6
+
+- **Ambient typed arrays & `DataView`:** `ArrayBuffer`, `DataView`, `Uint8Array`, `Int8Array`, `Uint16Array`, `Int16Array`, `Uint32Array`, `Int32Array`, `Float32Array`, and `Float64Array` are pre-registered as ambient globals/types in the checker. Supports `new Uint8Array(len)`, `new Int16Array(len)`, `new Float32Array(len)`, `new DataView(buf.buffer)`, numeric indexing `arr[i]` (read & write), `.length`, `.buffer`, `.set(...)`, `.subarray(...)`, `.slice(...)`, and `DataView` methods (`setUint32`, `setInt16`, `setUint16`, `getUint32`, `getInt16`, `getUint16`).
+- **Polyglot `#` string/comment safety:** `#` inside string literals (e.g. `"G#5"`, `'#ff0000'`) inside `jscode` / `tscode` / `ascode` / `csharpcode` / `swiftcode` / `kotlincode` / `dartcode` blocks is preserved and never treated as a line comment. (`#` line-comment skipping remains for Python/Ruby/Coffee polyglot blocks, where it is valid.)
+- **Pure-TRAGScript `renderKeygenWav`:** `trag/synth`'s `renderKeygenWav(bpm: double = 150.0, sampleRate: int = 44100): Uint8Array` is rewritten in 100% pure TRAGScript (no `jscode`), implementing the 4-channel ProTracker `.MOD`-style stereo chiptune generator (12.5% pulse lead pluck, 3-note chord arp, octave triangle bass, and 8-bit noise percussion) with a valid stereo 16-bit PCM WAV (`RIFF`/`WAVE`).
+- **`parseScore` fraction durations:** `trag/synth` `parseScore` supports musical fraction durations alongside `:beats` (e.g. `"C5/16"` = 0.25 beats, `"E5/8"` = 0.5 beats, `"G5/4"` = 1.0 beat).
+
 ## v1.8.5
 
 - **`lav init` defaults to `.tgs`:** `lav init [dir] [--web] [--force]` now scaffolds `trag.config.tgs` and `src/main.tgs` by default (with `--web`: `index.html` + `assets/trag/app.tgs` referencing `<script type="module" src="./assets/trag/app.js"></script>`). Use `--json` for legacy `trag.config.json` + `src/main.trag` (or `assets/trag/app.trag` with `--web`).

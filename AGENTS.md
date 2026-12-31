@@ -10,6 +10,12 @@
 - `src/tgsproj.ts` — pure-TypeScript `.tgsproj` ZIP (store + CRC32) reader/writer.
 - `src/stdlib.ts` — embedded `trag/*` stdlib sources (keep in sync with `Lib/*.trag`).
 
+## v1.8.6 notes
+- Ambient typed-array/buffer globals: `ArrayBuffer`, `DataView`, `Uint8Array`, `Int8Array`, `Uint16Array`, `Int16Array`, `Uint32Array`, `Int32Array`, `Float32Array`, `Float64Array` pre-registered in checker as ambient types/globals (type annotations resolve; `new ...(...)` works; numeric indexing/member access works as dynamic).
+- Polyglot lexer: `#` is treated as a line comment only for Python/Ruby/Coffee polyglot blocks; for JS/TS/AS/C#/Swift/Kotlin/Dart blocks it is not a comment (strings are scanned before `#`), preventing brace-matching breakage.
+- `trag/synth` (`Lib/synth.trag`, embedded via `src/stdlib.ts`): `renderKeygenWav(bpm=150.0, sampleRate=44100): Uint8Array` rewritten in pure TRAGScript (no `jscode`) generating a stereo 16-bit PCM WAV (4-channel ProTracker-style chiptune). `parseScore` supports fraction durations (`C5/16` = 0.25, `E5/8` = 0.5, `G5/4` = 1.0 beats) in addition to `:beats`.
+- Version bump: `1.8.5` -> `1.8.6`.
+
 ## v1.8.5 notes
 - `lav init [dir] [--web] [--json] [--force]` defaults to `.tgs`: scaffolds `trag.config.tgs` + `src/main.tgs` (or `index.html` + `assets/trag/app.tgs` with `--web`). `--json` scaffolds legacy `trag.config.json` + `src/main.trag` (or `assets/trag/app.trag`).
 - `trag/synth` (`Lib/synth.trag`, embedded in `src/stdlib.ts`): browser-safe, zero-dependency chiptune/Web Audio synth. Exports `noteToFreq`, `parseScore`, `renderWav` (16-bit mono PCM WAV `Uint8Array`), `playChiptune` (AudioContext/`webkitAudioContext`, graceful headless fallback), `DEMO_ARPEGGIO`.

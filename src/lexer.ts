@@ -520,8 +520,17 @@ export class Lexer {
         continue;
       }
       if (ch === "#") {
-        while (!this.atEnd() && !isLineTerminator(this.peek())) this.advance();
-        continue;
+        // '#' starts a line comment in Python, Ruby, and Coffee. In JS/TS/AS/C#/
+        // Swift/Kotlin/Dart it is not a line comment (e.g. JS private fields like
+        // #name, or '#' characters inside string literals). Treating it as a comment
+        // would skip brace-matching over the rest of the line and can break blocks
+        // when '}' appears after '#'. Strings are scanned before this point, so a
+        // '#' inside a string literal never reaches here.
+        if (language === "python" || language === "ruby" || language === "coffee") {
+          while (!this.atEnd() && !isLineTerminator(this.peek())) this.advance();
+          continue;
+        }
+        // Not a comment in this language: fall through to normal char handling.
       }
       if (
         language === "coffee" &&

@@ -109,6 +109,17 @@ export const NAMED_TYPES: Readonly<Record<string, Type>> = {
   float: FLOAT,
   double: DOUBLE,
   String: STRING,
+  // Ambient typed-array / binary buffer types (browser/JS runtime globals).
+  ArrayBuffer: DYNAMIC,
+  DataView: DYNAMIC,
+  Uint8Array: DYNAMIC,
+  Int8Array: DYNAMIC,
+  Uint16Array: DYNAMIC,
+  Int16Array: DYNAMIC,
+  Uint32Array: DYNAMIC,
+  Int32Array: DYNAMIC,
+  Float32Array: DYNAMIC,
+  Float64Array: DYNAMIC,
 };
 
 export function arrayType(element: Type): ArrayType {

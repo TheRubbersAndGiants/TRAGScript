@@ -383,11 +383,11 @@ describe("v1.5.0 metadata and browser safety", () => {
   it("bumps package and VS Code versions", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
     const vscode = JSON.parse(readFileSync(join(REPO_ROOT, "editors/vscode/package.json"), "utf8")) as { version: string };
-    expect(pkg.version).toBe("1.8.5");
-    expect(vscode.version).toBe("1.8.5");
+    expect(pkg.version).toBe("1.8.6");
+    expect(vscode.version).toBe("1.8.6");
     const version = runCliProcess(["--version"]);
     expect(version.status).toBe(0);
-    expect(version.stdout.trim()).toBe("tragc 1.8.5");
+    expect(version.stdout.trim()).toBe("tragc 1.8.6");
   });
 
   it("bundles the compiler for browsers", () => {

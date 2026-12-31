@@ -95,6 +95,15 @@ export function parseScore(score: String, defaultOctave: int = 4): dynamic[] {
       var durStr = token.substring(colon + 1, token.length)
       var parsedDur = parseFloat(durStr)
       if (!isNaN(parsedDur) && parsedDur > 0) beats = parsedDur
+    } else {
+      // Musical fraction duration: C5/16 = 0.25 beats, E5/8 = 0.5, G5/4 = 1.0 (4/denom).
+      var slash = indexOfStr(token, "/")
+      if (slash > 0) {
+        notePart = token.substring(0, slash)
+        var denomStr = token.substring(slash + 1, token.length)
+        var denom = parseFloat(denomStr)
+        if (!isNaN(denom) && denom > 0) beats = 4.0 / denom
+      }
     }
 
     var isRest = notePart == "R" || notePart == "r" || notePart == "-" || notePart == "N" || notePart == "n"
@@ -322,4 +331,177 @@ export function playChiptune(score: String, options: dynamic = {}): dynamic {
     try { msg = String(e.message ?? e) } catch (e2) { msg = "AudioContext unavailable" }
     return { ok: false, reason: msg }
   }
+}
+
+export function renderKeygenWav(bpm: double = 150.0, sampleRate: int = 44100): Uint8Array {
+  const stepSec: double = (60.0 / bpm) / 4.0
+  const m2f = (m: int): double => {
+    if (m <= 0) return 0.0
+    return 440.0 * Math.pow(2.0, (m - 69.0) / 12.0)
+  }
+
+  // Classic Harmonic Minor Question & Answer hooks (punchy, rhythmic, zero filler!)
+  // Question 1 -> Answer 1 -> Lift -> Resolution (A harmonic minor: A B C D E F G#)
+  const hookMain: int[] = [
+    // Bar 1 (Question): A4 . E5 . | D5 C5 B4 C5 | B4 . G#4 . | E4 - - 0
+    69, 0,76, 0,  74,72,71,72,  71, 0,68, 0,  64,-1,-1, 0,
+    // Bar 2 (Answer):   A4 . E5 . | F5 E5 D5 C5 | B4 . C5 D5 | E5 - - 0
+    69, 0,76, 0,  77,76,74,72,  71, 0,72,74,  76,-1,-1, 0,
+    // Bar 3 (Lift):     A5 . E5 . | F5 . D5 .   | G5 . D5 .  | E5 . C5 .
+    81, 0,76, 0,  77, 0,74, 0,  79, 0,74, 0,  76, 0,72, 0,
+    // Bar 4 (Resolve):  D5 . F5 E5 | D5 C5 B4 G#4 | A4 - - -  | - - - 0
+    74, 0,77,76,  74,72,71,68,  69,-1,-1,-1, -1,-1,-1, 0
+  ]
+
+  // Second Variation (Octave-jumping counter-hook for Bar 5-8)
+  const hookVar: int[] = [
+    81,76,72,76,  81,83,84,83,  81,76,72,76,  80,-1,76,-1,
+    77,72,69,72,  77,79,81,79,  76,72,69,72,  76,-1,79,-1,
+    81,76,72,76,  84,83,81,79,  77,74,71,74,  83,81,79,77,
+    76,80,83,88,  86,84,83,80,  81,-1,-1,-1, -1,-1,-1, 0
+  ]
+
+  // Chords: Am -> E7/G# -> F -> E7 (classic demoscene harmonic minor tension)
+  const chords: int[][] = [
+    [57, 60, 64],
+    [56, 59, 64],
+    [53, 57, 60],
+    [52, 56, 59]
+  ]
+  const bassRoot: int[] = [33, 32, 29, 28]
+  const bassOct: int[] = [45, 44, 41, 40]
+
+  // 128 steps = 8-bar tight, high-energy loop (~12.8s — built to replay endlessly!)
+  const totalSteps: int = 128
+  const totalSamples: int = Math.floor(totalSteps * stepSec * sampleRate)
+  const samplesL: Float32Array = new Float32Array(totalSamples)
+  const samplesR: Float32Array = new Float32Array(totalSamples)
+
+  const delaySamples: int = Math.floor(stepSec * 3.0 * sampleRate)
+  const delayBuf: Float32Array = new Float32Array(delaySamples)
+  var delayIdx: int = 0
+
+  var seed: int = 1337
+  var leadP: double = 0.0
+  var subLeadP: double = 0.0
+  var arpP: double = 0.0
+  var bassP: double = 0.0
+  var activeMidi: int = 69
+  var noteAge: double = 0.0
+
+  var s: int = 0
+  while (s < totalSteps) {
+    const bar: int = Math.floor(s / 16) % 4
+    const stepInBar: int = s % 16
+    const token: int = s < 64 ? hookMain[s] : hookVar[s - 64]
+
+    if (token > 0) {
+      activeMidi = token
+      noteAge = 0.0
+    } else if (token == 0) {
+      activeMidi = 0
+    }
+
+    const leadFreq: double = activeMidi > 0 ? m2f(activeMidi) : 0.0
+    const bassFreq: double = m2f((stepInBar % 2 == 1) ? bassOct[bar] : bassRoot[bar])
+
+    const isKick: bool = (stepInBar % 4 == 0)
+    const isSnare: bool = (stepInBar % 8 == 4 || (s >= 60 && s < 64) || (s >= 124))
+    const isHat: bool = (stepInBar % 2 == 1)
+
+    const startIdx: int = Math.floor(s * stepSec * sampleRate)
+    const endIdx: int = Math.min(totalSamples, Math.floor((s + 1) * stepSec * sampleRate))
+    const stepLen: int = Math.max(1, endIdx - startIdx)
+
+    var i: int = startIdx
+    while (i < endIdx) {
+      const localT: double = (i - startIdx) / stepLen
+      const t: double = i / sampleRate
+      noteAge += 1.0 / sampleRate
+
+      // 1. Razor-sharp C64/NES 12.5% Pulse Lead + Octave Sub-Pulse (instant attack, classic vibrato)
+      var lead: double = 0.0
+      if (leadFreq > 0.0) {
+        var vib: double = 1.0
+        if (noteAge > 0.09) {
+          vib = 1.0 + Math.sin(2.0 * Math.PI * 7.5 * t) * 0.009
+        }
+        const f: double = leadFreq * vib
+        leadP = (leadP + f / sampleRate) % 1.0
+        subLeadP = (subLeadP + (f * 0.5) / sampleRate) % 1.0
+        const duty: double = 0.125 + 0.125 * Math.sin(2.0 * Math.PI * 2.2 * t) // Classic PWM sweep!
+        const mainOsc: double = leadP < duty ? 1.0 : -1.0
+        const subOsc: double = subLeadP < 0.5 ? 1.0 : -1.0
+        const env: double = 0.55 + 0.45 * Math.exp(-noteAge * 6.0)
+        lead = (mainOsc * 0.72 + subOsc * 0.28) * env * 0.30
+      }
+
+      // 2. Rapid 3-note C64 chord arpeggio (classic 50Hz tracker speed!)
+      const chord: int[] = chords[bar]
+      const arpIdx: int = Math.floor(t * 50.0) % 3
+      arpP = (arpP + m2f(chord[arpIdx]) / sampleRate) % 1.0
+      const arp: double = (arpP < 0.25 ? 1.0 : -1.0) * 0.11
+
+      // 3. Punchy NES-style Triangle + Saw Octave Bass
+      bassP = (bassP + bassFreq / sampleRate) % 1.0
+      const bTri: double = 4.0 * Math.abs(bassP - 0.5) - 1.0
+      const bSaw: double = 2.0 * bassP - 1.0
+      const bEnv: double = Math.pow(1.0 - localT, 0.45)
+      const bass: double = (bTri * 0.65 + bSaw * 0.35) * bEnv * 0.42
+
+      // 4. Crunchy 8-bit LFSR Noise Drums
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      const noise: double = (seed / 1073741824.0) - 1.0
+      var drum: double = 0.0
+      if (isKick) {
+        const kFreq: double = 180.0 * Math.pow(0.12, localT) + 48.0
+        drum += Math.tanh(Math.sin(2.0 * Math.PI * kFreq * (localT * stepSec)) * 2.8) * Math.pow(1.0 - localT, 1.5) * 0.48
+      }
+      if (isSnare) {
+        drum += noise * Math.pow(1.0 - localT, 1.7) * 0.36
+      }
+      if (isHat) {
+        drum += noise * Math.pow(1.0 - localT, 6.5) * 0.14
+      }
+
+      // Subtle tracker echo + 10-bit quantization crunch for authentic demoscene grit
+      const d: double = delayBuf[delayIdx]
+      delayBuf[delayIdx] = lead * 0.5 + d * 0.28
+      delayIdx = (delayIdx + 1) % delaySamples
+
+      const rawL: double = Math.tanh((lead + arp * 0.8 + d * 0.35 + bass + drum) * 1.15)
+      const rawR: double = Math.tanh((lead + arp * 1.2 + d * 0.15 + bass + drum) * 1.15)
+
+      // Authentic 10-bit DAC warmth
+      samplesL[i] = Math.round(rawL * 512.0) / 512.0
+      samplesR[i] = Math.round(rawR * 512.0) / 512.0
+      i += 1
+    }
+    s += 1
+  }
+
+  const numChannels: int = 2
+  const dataBytes: int = totalSamples * numChannels * 2
+  const buf: Uint8Array = new Uint8Array(44 + dataBytes)
+  const view: DataView = new DataView(buf.buffer)
+  buf.set([82, 73, 70, 70], 0)
+  view.setUint32(4, 36 + dataBytes, true)
+  buf.set([87, 65, 86, 69, 102, 109, 116, 32], 8)
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, numChannels, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * numChannels * 2, true)
+  view.setUint16(32, numChannels * 2, true)
+  view.setUint16(34, 16, true)
+  buf.set([100, 97, 116, 97], 36)
+  view.setUint32(40, dataBytes, true)
+  var wi: int = 0
+  while (wi < totalSamples) {
+    const offset: int = 44 + wi * 4
+    view.setInt16(offset, Math.floor(samplesL[wi] * 32767), true)
+    view.setInt16(offset + 2, Math.floor(samplesR[wi] * 32767), true)
+    wi += 1
+  }
+  return buf
 }
