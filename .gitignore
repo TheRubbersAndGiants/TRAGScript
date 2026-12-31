@@ -39,3 +39,4 @@ editors/vscode/tragscript-language-0.5.0.vsix
 Makefile
 RELEASE_SCHEDULE.json
 scripts/
+*.vsix
