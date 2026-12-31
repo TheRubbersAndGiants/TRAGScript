@@ -34,7 +34,7 @@ describe("lavender (lav) package manager", () => {
   it("reports version and help", () => {
     const v = runLav(["--version"], process.cwd());
     expect(v.code).toBe(0);
-    expect(v.stdout).toContain("lav 1.8.4");
+    expect(v.stdout).toContain("lav 1.8.5");
 
     const h = runLav(["--help"], process.cwd());
     expect(h.code).toBe(0);
@@ -69,8 +69,30 @@ describe("lavender (lav) package manager", () => {
     expect(r.code).toBe(0);
     expect(existsSync(join(dir, "index.html"))).toBe(true);
     expect(existsSync(join(dir, "assets", "trag", "app.tgs"))).toBe(true);
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    expect(html).toContain('src="./assets/trag/app.js"');
     const config = readFileSync(join(dir, "trag.config.tgs"), "utf8");
     expect(config).toContain('inputDir: "assets/trag"');
+  });
+
+  it("lav init --json scaffolds legacy json project (and --web uses .trag)", () => {
+    const dir = makeTempDir();
+    const r = runLav(["init", "--json"], dir);
+    expect(r.code).toBe(0);
+    expect(existsSync(join(dir, "trag.config.json"))).toBe(true);
+    expect(existsSync(join(dir, "src", "main.trag"))).toBe(true);
+    expect(existsSync(join(dir, "trag.config.tgs"))).toBe(false);
+    const config = JSON.parse(readFileSync(join(dir, "trag.config.json"), "utf8"));
+    expect(config.inputDir).toBe("src");
+    expect(config.outputDir).toBe("dist");
+    expect(config.dependencies).toEqual({});
+
+    const webDir = makeTempDir();
+    const w = runLav(["init", "--web", "--json"], webDir);
+    expect(w.code).toBe(0);
+    expect(existsSync(join(webDir, "index.html"))).toBe(true);
+    expect(existsSync(join(webDir, "assets", "trag", "app.trag"))).toBe(true);
+    expect(existsSync(join(webDir, "trag.config.json"))).toBe(true);
   });
 
   it("supports local lav add / lav install / lav remove and lav.lock.json", () => {

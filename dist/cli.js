@@ -172953,6 +172953,12 @@ class TypeChecker {
       case "&":
       case "|":
       case "^": {
+        if (operator === "^") {
+          const isIntLike = (t) => t.kind === "dynamic" || isIntegral(t);
+          if (isIntLike(left) && isIntLike(right)) {
+            this.addWarning(span.start, "BITWISE_XOR_HINT", "Note: '^' is bitwise XOR in TRAGScript (and JavaScript); use '**' or '**=' for exponentiation.");
+          }
+        }
         if (leftDynamic || rightDynamic) {
           const other = leftDynamic ? right : left;
           if (other.kind === "dynamic" || isIntegral(other))
@@ -184171,6 +184177,334 @@ export function compileFla(flaPath: String, outTvecPath: String): dynamic {
 }
 `;
 
+// Lib/synth.trag
+var synth_default = `// trag/synth - tiny browser-safe chiptune / Web Audio synth helpers (MIT).
+// Zero external dependencies. Works in browsers; degrades gracefully in headless runtimes.
+
+export const DEMO_ARPEGGIO: String = "C4:1 E4:1 G4:1 C5:1 G4:1 E4:1 C4:1 E4:1 | D4:1 F4:1 A4:1 D5:1 A4:1 F4:1 D4:1 F4:1 | G3:1 B3:1 D4:1 G4:1 D4:1 B3:1 G3:1 B3:1 | C4:1 E4:1 G4:1 C5:2 R:1 C5:1 R:1"
+
+function clamp01(x: double): double {
+  if (x < 0) return 0.0
+  if (x > 1) return 1.0
+  return x
+}
+
+function indexOfStr(s: String, needle: String): int {
+  var i = 0
+  while (i < s.length) {
+    if (s.charAt(i) == needle) return i
+    i += 1
+  }
+  return -1
+}
+
+function midiFromNote(note: String, defaultOctave: int = 4): int {
+  var s: dynamic = note.trim()
+  if (s == "" || s == "R" || s == "r" || s == "-" || s == "N" || s == "n") return -1
+
+  var i = 0
+  var c = s.charAt(i).toUpperCase()
+  var semitone = -999
+  if (c == "C") semitone = 0
+  else if (c == "D") semitone = 2
+  else if (c == "E") semitone = 4
+  else if (c == "F") semitone = 5
+  else if (c == "G") semitone = 7
+  else if (c == "A") semitone = 9
+  else if (c == "B") semitone = 11
+  else return -1
+  i += 1
+
+  if (i < s.length) {
+    var acc = s.charAt(i)
+    if (acc == "#") { semitone += 1; i += 1 }
+    else if (acc == "b" || acc == "B") {
+      // flat (but avoid confusing with note name B at position 0; i>0 here)
+      semitone -= 1
+      i += 1
+    }
+  }
+
+  var octave = defaultOctave
+  if (i < s.length) {
+    var rest = s.substring(i, s.length)
+    // allow negative octaves like C-1
+    var parsed = parseInt(rest, 10)
+    if (!isNaN(parsed)) octave = parsed
+  }
+
+  var midi = (octave + 1) * 12 + semitone
+  if (midi < 0) midi = 0
+  if (midi > 127) midi = 127
+  return midi
+}
+
+export function noteToFreq(note: String): double {
+  var s = String(note ?? "").trim()
+  // If it's a bare note name with no octave (e.g. "C#", "Bb"), assume octave 4.
+  var hasOctave = false
+  var i = 0
+  while (i < s.length) {
+    var ch = s.charAt(i)
+    var isDigit = ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9"
+    var isMinus = (ch == "-") && i > 0
+    if (isDigit || isMinus) { hasOctave = true; break }
+    i += 1
+  }
+  var midi = midiFromNote(s, 4)
+  if (midi < 0) return 0.0
+  // if no octave was specified, midiFromNote already assumed 4 which is what we want.
+  // A4 = 440Hz (midi 69)
+  return 440.0 * Number(Math.pow(2.0, (midi - 69.0) / 12.0))
+}
+
+export function parseScore(score: String, defaultOctave: int = 4): dynamic[] {
+  var src = String(score ?? "")
+  // normalize bars/newlines to spaces
+  var cleaned: dynamic = src.replace(/\\|/g, " ").replace(/\\n/g, " ").replace(/\\r/g, " ").replace(/\\t/g, " ")
+  var parts: dynamic = cleaned.split(" ")
+  var out: dynamic[] = []
+  for (var p of parts) {
+    var token: dynamic = String(p).trim()
+    if (token == "") continue
+    var beats = 1.0
+    var notePart = token
+    var colon = indexOfStr(token, ":")
+    if (colon >= 0) {
+      notePart = token.substring(0, colon)
+      var durStr = token.substring(colon + 1, token.length)
+      var parsedDur = parseFloat(durStr)
+      if (!isNaN(parsedDur) && parsedDur > 0) beats = parsedDur
+    }
+
+    var isRest = notePart == "R" || notePart == "r" || notePart == "-" || notePart == "N" || notePart == "n"
+    var freq = 0.0
+    var midi = -1
+    if (!isRest) {
+      midi = midiFromNote(notePart, defaultOctave)
+      if (midi >= 0) freq = 440.0 * Math.pow(2.0, (midi - 69.0) / 12.0)
+      else { freq = 0.0; isRest = true; notePart = "R" }
+    }
+    out.push({ note: isRest ? "R" : notePart, freq: freq, beats: beats })
+  }
+  return out
+}
+
+function writeAscii4(view: dynamic, offset: int, a: int, b: int, c: int, d: int): void {
+  view.setUint8(offset, a)
+  view.setUint8(offset + 1, b)
+  view.setUint8(offset + 2, c)
+  view.setUint8(offset + 3, d)
+}
+
+function sampleWave(phase: double, waveform: String): double {
+  // phase in [0, 1)
+  var wf = String(waveform ?? "square").toLowerCase()
+  if (wf == "square") {
+    return phase < 0.5 ? 1.0 : -1.0
+  }
+  if (wf == "triangle") {
+    // 0..1..-1..0
+    if (phase < 0.25) return phase * 4.0
+    if (phase < 0.75) return 2.0 - phase * 4.0
+    return phase * 4.0 - 4.0
+  }
+  if (wf == "sawtooth" || wf == "saw") {
+    return 2.0 * phase - 1.0
+  }
+  if (wf == "noise") {
+    return Number(Math.random()) * 2.0 - 1.0
+  }
+  // sine (default fallback)
+  return Number(Math.sin(2.0 * Number(Math.PI) * phase))
+}
+
+export function renderWav(score: String, options: dynamic = {}): dynamic {
+  var g: dynamic = globalThis
+  var opts: dynamic = options ?? {}
+  var waveform = String(opts.waveform ?? "square")
+  var bpm = Number(opts.bpm ?? 140)
+  if (!isFinite(bpm) || bpm <= 0) bpm = 140
+  var sampleRate = Number(Math.floor(Number(opts.sampleRate ?? 22050)))
+  if (!isFinite(sampleRate) || sampleRate < 8000) sampleRate = 22050
+  if (sampleRate > 48000) sampleRate = 48000
+  var volume = Number(opts.volume ?? 0.6)
+  if (!isFinite(volume)) volume = 0.6
+  volume = clamp01(volume)
+  var defaultOctave = Number(Math.floor(Number(opts.defaultOctave ?? 4)))
+  if (!isFinite(defaultOctave)) defaultOctave = 4
+  var attackSec = Number(opts.attack ?? 0.005)
+  var releaseSec = Number(opts.release ?? 0.03)
+  var decayFactor = Number(opts.decay ?? 0.9992)
+  if (!isFinite(decayFactor) || decayFactor <= 0 || decayFactor > 1) decayFactor = 0.9992
+
+  var notes = parseScore(score, defaultOctave)
+  var totalSamples = 0
+  var samplesPerBeat = (60.0 / bpm) * sampleRate
+  for (var n of notes) {
+    var beats = Number(n.beats ?? 1)
+    if (!isFinite(beats) || beats < 0) beats = 0
+    totalSamples += Number(Math.max(1, Math.floor(beats * samplesPerBeat)))
+  }
+  if (totalSamples < 1) totalSamples = 1
+
+  var bytesPerSample = 2
+  var dataSize = totalSamples * bytesPerSample
+  var AB: dynamic = g.ArrayBuffer
+  var DV: dynamic = g.DataView
+  var U8: dynamic = g.Uint8Array
+  var buffer: dynamic = new AB(44 + dataSize)
+  var view: dynamic = new DV(buffer)
+
+  // RIFF header
+  writeAscii4(view, 0, 82, 73, 70, 70)
+  view.setUint32(4, 36 + dataSize, true)
+  writeAscii4(view, 8, 87, 65, 86, 69)
+  writeAscii4(view, 12, 102, 109, 116, 32)
+  view.setUint32(16, 16, true) // PCM fmt chunk size
+  view.setUint16(20, 1, true)  // PCM
+  view.setUint16(22, 1, true)  // mono
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * bytesPerSample, true) // byte rate
+  view.setUint16(32, bytesPerSample, true) // block align
+  view.setUint16(34, 16, true) // bits per sample
+  writeAscii4(view, 36, 100, 97, 116, 97)
+  view.setUint32(40, dataSize, true)
+
+  var pos = 44
+  var phase = 0.0
+  for (var n of notes) {
+    var freq = Number(n.freq ?? 0)
+    var beats = Number(n.beats ?? 1)
+    if (!isFinite(freq) || freq < 0) freq = 0
+    if (!isFinite(beats) || beats < 0) beats = 0
+    var noteSamples = Number(Math.max(1, Math.floor(beats * samplesPerBeat)))
+    var attackSamples = Number(Math.floor(attackSec * sampleRate))
+    var releaseSamples = Number(Math.floor(releaseSec * sampleRate))
+    if (attackSamples < 1) attackSamples = 1
+    if (releaseSamples < 1) releaseSamples = 1
+    var env = 1.0
+    var i = 0
+    while (i < noteSamples) {
+      var amp = volume
+      // attack
+      if (i < attackSamples) amp *= (i / attackSamples)
+      // release
+      var tail = noteSamples - i
+      if (tail < releaseSamples) amp *= (tail / releaseSamples)
+      // decay
+      if (freq > 0) {
+        env *= decayFactor
+        amp *= env
+      } else {
+        amp = 0.0
+      }
+      var sample = 0.0
+      if (freq > 0 && amp > 0.00001) {
+        sample = sampleWave(phase, waveform) * amp
+        phase += freq / sampleRate
+        phase = phase - Number(Math.floor(phase))
+        if (phase < 0) phase = 0
+      } else {
+        // rest: keep phase continuous but silent
+        sample = 0.0
+      }
+      if (sample > 1) sample = 1
+      if (sample < -1) sample = -1
+      var intSample = Number(Math.floor(sample * 32767))
+      if (intSample > 32767) intSample = 32767
+      if (intSample < -32768) intSample = -32768
+      view.setInt16(pos, intSample, true)
+      pos += 2
+      i += 1
+    }
+  }
+
+  // If rounding left any trailing bytes, zero them (shouldn't happen).
+  while (pos < 44 + dataSize) {
+    view.setInt16(pos, 0, true)
+    pos += 2
+  }
+
+  return new U8(buffer)
+}
+
+export function playChiptune(score: String, options: dynamic = {}): dynamic {
+  var g: dynamic = globalThis
+  var Ctor: dynamic = g.AudioContext
+  if (Ctor == null) Ctor = g.webkitAudioContext
+  if (Ctor == null) {
+    return { ok: false, reason: "AudioContext unavailable" }
+  }
+
+  try {
+    var ctx: dynamic = new Ctor()
+    var opts: dynamic = options ?? {}
+    var waveform = String(opts.waveform ?? "square")
+    var bpm = Number(opts.bpm ?? 140)
+    if (!isFinite(bpm) || bpm <= 0) bpm = 140
+    var volume = Number(opts.volume ?? 0.2)
+    if (!isFinite(volume)) volume = 0.2
+    volume = clamp01(volume)
+    var defaultOctave = Number(Math.floor(Number(opts.defaultOctave ?? 4)))
+    if (!isFinite(defaultOctave)) defaultOctave = 4
+
+    var notes = parseScore(score, defaultOctave)
+    var t = ctx.currentTime + 0.02
+    var secondsPerBeat = 60.0 / bpm
+
+    for (var n of notes) {
+      var freq = Number(n.freq ?? 0)
+      var beats = Number(n.beats ?? 1)
+      if (!isFinite(freq) || freq < 0) freq = 0
+      if (!isFinite(beats) || beats <= 0) beats = 1
+      var dur = beats * secondsPerBeat
+      if (freq > 0) {
+        var osc: dynamic = ctx.createOscillator()
+        var gain: dynamic = ctx.createGain()
+        var wf = String(waveform).toLowerCase()
+        if (wf == "noise") {
+          // Approximate noise via a detuned square fallback in WebAudio mode.
+          osc.type = "square"
+        } else if (wf == "saw" || wf == "sawtooth") {
+          osc.type = "sawtooth"
+        } else if (wf == "triangle") {
+          osc.type = "triangle"
+        } else if (wf == "sine") {
+          osc.type = "sine"
+        } else {
+          osc.type = "square"
+        }
+        osc.frequency.value = freq
+        gain.gain.setValueAtTime(0.0001, t)
+        gain.gain.linearRampToValueAtTime(volume, t + 0.01)
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.02, dur - 0.01))
+        osc.connect(gain)
+        gain.connect(ctx.destination)
+        osc.start(t)
+        osc.stop(t + dur)
+      }
+      t += dur
+    }
+
+    // best-effort close after playback
+    var totalMs = Number(Math.floor((Number(t) - Number(ctx.currentTime)) * 1000)) + 100
+    var hasSetTimeout = (g.setTimeout != null)
+    if (hasSetTimeout && ctx.close != null) {
+      g.setTimeout(() => {
+        try { ctx.close() } catch (e) { /* ignore */ }
+      }, totalMs)
+    }
+
+    return { ok: true, reason: "playing", durationMs: totalMs }
+  } catch (e) {
+    var msg = "AudioContext unavailable"
+    try { msg = String(e.message ?? e) } catch (e2) { msg = "AudioContext unavailable" }
+    return { ok: false, reason: msg }
+  }
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -184202,7 +184536,8 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["speedcode", speedcode_default],
   ["contract", contract_default],
   ["sbm", sbm_default],
-  ["vector", vector_default]
+  ["vector", vector_default],
+  ["synth", synth_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -188233,7 +188568,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.8.4";
+var VERSION = "1.8.5";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 

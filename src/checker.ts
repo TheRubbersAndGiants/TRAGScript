@@ -255,7 +255,7 @@ export interface CompileWarning {
   line: number;
   column: number;
   message: string;
-  code: "INFINITE_LOOP" | "POTENTIALLY_MALICIOUS";
+  code: "INFINITE_LOOP" | "POTENTIALLY_MALICIOUS" | "INSECURE_CRYPTO" | "BITWISE_XOR_HINT";
 }
 
 export type AsyncFunctionNode =
@@ -6488,6 +6488,16 @@ export class TypeChecker {
       case "&":
       case "|":
       case "^": {
+        if (operator === "^") {
+          const isIntLike = (t: Type) => t.kind === "dynamic" || isIntegral(t);
+          if (isIntLike(left) && isIntLike(right)) {
+            this.addWarning(
+              span.start,
+              "BITWISE_XOR_HINT",
+              "Note: '^' is bitwise XOR in TRAGScript (and JavaScript); use '**' or '**=' for exponentiation.",
+            );
+          }
+        }
         if (leftDynamic || rightDynamic) {
           const other = leftDynamic ? right : left;
           if (other.kind === "dynamic" || isIntegral(other)) return DYNAMIC;

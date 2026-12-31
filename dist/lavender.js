@@ -164,6 +164,7 @@ function initProject(cwd, opts = {}) {
   const root = resolve(cwd, opts.dir ?? ".");
   ensureDir(root);
   const created = [];
+  const ext = opts.json ? "trag" : "tgs";
   const configName = opts.json ? "trag.config.json" : "trag.config.tgs";
   const configPath = join(root, configName);
   const hasAnyConfig = existsSync(join(root, "trag.config.tgs")) || existsSync(join(root, "trag.config.trag")) || existsSync(join(root, "trag.config.json"));
@@ -194,7 +195,7 @@ function initProject(cwd, opts = {}) {
 `, "utf8");
       created.push(htmlPath);
     }
-    const appPath = join(root, "assets", "trag", "app.tgs");
+    const appPath = join(root, "assets", "trag", `app.${ext}`);
     if (opts.force || !existsSync(appPath)) {
       ensureDir(dirname(appPath));
       writeFileSync(appPath, `export function main(): void {
@@ -206,7 +207,7 @@ main()
       created.push(appPath);
     }
   } else {
-    const mainPath = join(root, "src", "main.tgs");
+    const mainPath = join(root, "src", `main.${ext}`);
     if (opts.force || !existsSync(mainPath)) {
       ensureDir(dirname(mainPath));
       writeFileSync(mainPath, `var x = 0
@@ -321,7 +322,7 @@ function removeDependency(cwd, name) {
 }
 
 // src/lavender.ts
-var VERSION = "1.8.4";
+var VERSION = "1.8.5";
 var USAGE = `Usage: lav <command> [options]
        lavender <command> [options]
 

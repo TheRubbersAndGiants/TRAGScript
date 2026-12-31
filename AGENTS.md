@@ -10,6 +10,12 @@
 - `src/tgsproj.ts` — pure-TypeScript `.tgsproj` ZIP (store + CRC32) reader/writer.
 - `src/stdlib.ts` — embedded `trag/*` stdlib sources (keep in sync with `Lib/*.trag`).
 
+## v1.8.5 notes
+- `lav init [dir] [--web] [--json] [--force]` defaults to `.tgs`: scaffolds `trag.config.tgs` + `src/main.tgs` (or `index.html` + `assets/trag/app.tgs` with `--web`). `--json` scaffolds legacy `trag.config.json` + `src/main.trag` (or `assets/trag/app.trag`).
+- `trag/synth` (`Lib/synth.trag`, embedded in `src/stdlib.ts`): browser-safe, zero-dependency chiptune/Web Audio synth. Exports `noteToFreq`, `parseScore`, `renderWav` (16-bit mono PCM WAV `Uint8Array`), `playChiptune` (AudioContext/`webkitAudioContext`, graceful headless fallback), `DEMO_ARPEGGIO`.
+- Type-checker emits non-fatal warning `BITWISE_XOR_HINT` when `^` / `^=` is used on integer/dynamic-integral expressions: `"Note: '^' is bitwise XOR in TRAGScript (and JavaScript); use '**' or '**=' for exponentiation."`
+- Version bump: `1.8.4` -> `1.8.5`.
+
 ## v1.8.4 notes
 - `**` exponentiation and `**=` compound assignment: right-associative, higher precedence than unary `-` / `*` / `/` / `%` (JS-like `a ** b ** c` -> `a ** (b ** c)`).
 - Type-check: numeric types (`int`, `uint`, `long`, `ulong`, `float`, `double`, `byte`, `dynamic`) -> `double` (or `int` when both operands are `int`).

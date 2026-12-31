@@ -4,6 +4,12 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.8.5
+
+- **`lav init` defaults to `.tgs`:** `lav init [dir] [--web] [--force]` now scaffolds `trag.config.tgs` and `src/main.tgs` by default (with `--web`: `index.html` + `assets/trag/app.tgs` referencing `<script type="module" src="./assets/trag/app.js"></script>`). Use `--json` for legacy `trag.config.json` + `src/main.trag` (or `assets/trag/app.trag` with `--web`).
+- **`trag/synth` (chiptune & Web Audio, browser-safe):** `Lib/synth.trag` + embedded stdlib module for zero-dependency chiptune synthesis. Exports `noteToFreq(note)`, `parseScore(score, defaultOctave=4)`, `renderWav(score, options={})` (16-bit mono PCM WAV bytes as `Uint8Array`; `square`/`triangle`/`sawtooth`/`sine`/`noise`, configurable `bpm`/`sampleRate`/`volume`/decay envelope), `playChiptune(score, options={})` (browser `AudioContext` / `webkitAudioContext`, graceful fallback in headless environments), and `DEMO_ARPEGGIO` (original royalty-free fast square-wave keygen-style arpeggio).
+- **Helpful exponentiation hint:** using `^` / `^=` on integer expressions emits a non-fatal `BITWISE_XOR_HINT` warning: `'^'` is bitwise XOR in TRAGScript (and JavaScript); use `**` / `**=` for exponentiation.
+
 ## v1.8.4
 
 - **Exponentiation operators:** `**` (right-associative, higher precedence than unary `-` / `*` / `/` / `%`, matching JavaScript `a ** b ** c` -> `a ** (b ** c)`) and compound assignment `**=`. Type-checks on numeric types (`int`, `uint`, `long`, `ulong`, `float`, `double`, `byte`, `dynamic`) returning `double` (or `int` when both operands are `int`). Emits `**`/`**=` for JS/TS targets and `Math.pow(...)` / `x = Math.pow(x, b)` for ActionScript (`as2`/`as3`) targets.
@@ -375,22 +381,24 @@ v1.4.0 focuses on standalone desktop/CLI workflows, better diagnostics, and a la
   - `trag/color` — `rgbToHex`, `hexToRgb`, `blendHex`.
   - `trag/collections` — `Stack`, `Queue`, `Counter`, `chunk`, `zip`, `rangeList`.
   - `trag/gui` — Tcl/Tk `wish`-backed `Window(title, width, height)` with `.label`, `.button`, `.input`, `.checkbox`, `.canvas(width, height)` (`.rect`, `.oval`, `.line`, `.text`, `.clear`), `.alert`, `.setTitle`, `.close`, and `.run`. Install Tk (`brew install tcl-tk` on macOS or `apt install tk` on Debian/Ubuntu); a missing `wish` produces a clear install hint.
+  - `trag/synth` — browser-safe zero-dependency chiptune/Web Audio synth: `noteToFreq`, `parseScore`, `renderWav` (16-bit mono PCM WAV), `playChiptune` (AudioContext with graceful headless fallback), and `DEMO_ARPEGGIO`.
 - **Browser safety retained:** Runtime-only Node modules use dynamic built-in lookups, so `src/compiler.ts` still bundles for browsers without static Node imports, and all library sources are embedded for offline/browser resolution.
 
 ## v1.3.0
 
 v1.3.0 adds the **Lavender** package manager / project scaffolder (`lav`, alias `lavender`) and ambient `.d.trag` declaration files:
 
-- **`lav init [dir] [--web] [--force]`:** scaffolds `trag.config.json` (`{ "inputDir": "src", "outputDir": "dist", "dependencies": {} }`) and a starter `src/main.trag`. With `--web`, it creates `index.html` and `assets/trag/app.trag` instead. Existing files are preserved unless `--force` is passed.
-- **`lav add <spec>`:** adds a dependency. Supports GitHub shorthands (`owner/repo`, `owner/repo#ref`, `https://github.com/TheRubbersAndGiants/sbm/...`) and local path packages (`file:../my-lib`) by vendoring into `.trag_modules/<name>/`, recording the dependency in `trag.config.json`, and writing `lav.lock.json`. Supports npm packages with `--npm` (or npm fallback) via `bun add` / `npm install`.
-- **`lav install` / `lav i`:** installs all dependencies listed in `trag.config.json` into `.trag_modules/`.
-- **`lav remove <name>` / `lav rm <name>`:** removes `.trag_modules/<name>` and updates `trag.config.json` and `lav.lock.json`.
-- **`.trag_modules` resolution:** non-relative imports like `import { x } from "pkg-name"` resolve to `.trag_modules/<pkg-name>/index.trag` (or `src/index.trag`, or `trag.config.json` `"main"`) and are type-checked as first-class TRAGScript modules.
+- **`lav init [dir] [--web] [--json] [--force]`:** scaffolds `trag.config.tgs` and a starter `src/main.tgs` by default. With `--web`, it creates `index.html` and `assets/trag/app.tgs` instead. Pass `--json` for legacy `trag.config.json` + `src/main.trag` (or `assets/trag/app.trag` with `--web`). Existing files are preserved unless `--force` is passed.
+- **`lav add <spec>`:** adds a dependency. Supports GitHub shorthands (`owner/repo`, `owner/repo#ref`, `https://github.com/TheRubbersAndGiants/sbm/...`) and local path packages (`file:../my-lib`) by vendoring into `.trag_modules/<name>/`, recording the dependency in `trag.config.tgs`/`.json`, and writing `lav.lock.json`. Supports npm packages with `--npm` (or npm fallback) via `bun add` / `npm install`.
+- **`lav install` / `lav i`:** installs all dependencies listed in `trag.config.tgs`/`.json` into `.trag_modules/`.
+- **`lav remove <name>` / `lav rm <name>`:** removes `.trag_modules/<name>` and updates `trag.config.tgs`/`.json` and `lav.lock.json`.
+- **`.trag_modules` resolution:** non-relative imports like `import { x } from "pkg-name"` resolve to `.trag_modules/<pkg-name>/index.trag` (or `src/index.trag`, or `trag.config.*` `"main"`) and are type-checked as first-class TRAGScript modules.
 - **`.d.trag` ambient declarations:** `declare function ...`, `declare class ...`, `declare const/let/var ...`, and `declare interface ...` can live in `.d.trag` files. TRAGScript automatically loads `types/*.d.trag` and `.trag_modules/<pkg>/*.d.trag` before checking user code, giving external JS/npm packages static types without emitting extra JavaScript.
 
 ```bash
 lav init
 lav init my-app --web
+lav init --json
 lav add owner/repo#v1.0.0
 lav add file:../my-lib
 lav add lodash --npm
