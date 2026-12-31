@@ -1,7 +1,7 @@
 // Sunlit Bitmap (SBM) helpers for TRAGScript.
 // Format: sbm<width>!<pixels>
 // Import with: import { parseSbm, toSbm, sbmToSvg } from "trag/sbm"
-// Spec: https://github.com/TheRubbersAndGiants/TRAG-Vector/TheRubbersAndGiants/sbm
+// Spec: https://github.com/TheRubbersAndGiants/sbm
 
 const SBM_PRESETS: dynamic = {
   r: { r: 255, g: 0, b: 0, a: 255 },
