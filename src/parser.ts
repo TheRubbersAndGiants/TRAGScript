@@ -1973,21 +1973,47 @@ export class Parser {
     const name = this.expect("identifier", "Expected interface name").lexeme;
     const typeParams = this.parseTypeParams();
     const closeKind = this.parseBodyOpen("after interface name");
-    const methods: InterfaceMethodSignature[] = [];
+    const members: any[] = [];
     while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const mStart = this.current();
-      if (this.isFunctionKeyword(this.current())) this.advance();
-      const mName = this.parseNameWithQuestion().name;
-      const params = this.parseParameterList(false);
-      let returnType: TypeNode | undefined;
-      if (this.match(":")) returnType = this.parseType();
-      this.match(";");
-      this.match(",");
-      this.consumeStatementTerminator();
-      methods.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: (returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end) } });
+      // Method signature: optional 'function' keyword, name, '(', ... ')'
+      const isFn = this.isFunctionKeyword(this.current());
+      if (isFn) {
+        this.advance();
+        const mName = this.parseNameWithQuestion().name;
+        const params = this.parseParameterList(false);
+        let returnType: TypeNode | undefined;
+        if (this.match(":")) returnType = this.parseType();
+        this.match(";");
+        this.match(",");
+        members.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: (returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end) } });
+        continue;
+      }
+      // Could be a field `x: double` or a method `draw(): void`
+      if (this.isNameToken(this.current())) {
+        const mName = this.parseNameWithQuestion().name;
+        if (this.check("(") ) {
+          const params = this.parseParameterList(false);
+          let returnType: TypeNode | undefined;
+          if (this.match(":")) returnType = this.parseType();
+          this.match(";");
+          this.match(",");
+          members.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: (returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end) } });
+        } else {
+          // field
+          let typeAnnotation: TypeNode | undefined;
+          if (this.match(":")) typeAnnotation = this.parseType();
+          this.match(";");
+          this.match(",");
+          members.push({ kind: "InterfaceField", name: mName, typeAnnotation, span: { start: mStart.span.start, end: (typeAnnotation?.span.end ?? mStart.span.end) } });
+        }
+        continue;
+      }
+      this.fail(this.current(), `Unexpected token in interface body: ${describeToken(this.current())}`);
     }
     const end = this.expectBodyClose(closeKind, "interface");
-    return { kind: "InterfaceDeclaration", name, typeParams, methods, exported, span: { start: start.span.start, end: end.span.end } };
+    const methods = members.filter((m:any)=>m.kind==="InterfaceMethodSignature");
+    return { kind: "InterfaceDeclaration", name, typeParams, members, methods, exported, span: { start: start.span.start, end: end.span.end } } as any;
   }
 
   private parseTypeAliasDeclaration(exported = false): TypeAliasDeclaration {

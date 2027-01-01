@@ -9,7 +9,7 @@ describe("code generator", () => {
   test("emits clean ES2022 declarations with erased types and semicolons", () => {
     expect(js("const answer = 42")).toBe("const answer = 42;\n");
     expect(js('let name = "world"')).toBe('const name = "world";\n');
-    expect(js("var count: int = 1")).toBe("let count = 1;\n");
+    expect(js("var count: int = 1")).toBe("let count = ((1) | 0);\n");
     expect(js("var a = 1, b = 2")).toBe("let a = 1, b = 2;\n");
     expect(js("// comment\nconst x = 1 /* block */\n")).toBe("const x = 1;\n");
   });

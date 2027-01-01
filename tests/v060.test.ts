@@ -40,8 +40,8 @@ describe("v0.6.0 natural operators and syntax", () => {
     `, { fileName: "ops.trag" });
     expect(js).toContain("===");
     expect(js).toContain("!==");
-    expect(js).toContain("score += 5");
-    expect(js).toContain("hp -= 3");
+    expect(js).toContain("score = (((score + 5)) | 0);");
+    expect(js).toContain("hp = (((hp - 3)) | 0);");
   });
 
   it("keeps is/gains/loses usable as property names", () => {
@@ -279,7 +279,7 @@ describe("v0.6.0 Rust/OOP features", () => {
 });
 
 describe("v0.6.0 CLI and sourcemap", () => {
-  it("reports version 1.9.0 and emits sourcemap", () => {
+  it("reports version 1.10.0 and emits sourcemap", () => {
     const dir = makeTempDir();
     const input = join(dir, "hello.trag");
     const out = join(dir, "hello.js");
@@ -288,7 +288,7 @@ describe("v0.6.0 CLI and sourcemap", () => {
     const stderr: string[] = [];
     const code = main(["--version"], { stdout: (t) => stdout.push(t), stderr: (t) => stderr.push(t), cwd: dir });
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain("1.9.0");
+    expect(stdout.join("")).toContain("1.10.0");
 
     const code2 = main([input, "-o", out, "--sourcemap"], { stdout: (t) => stdout.push(t), stderr: (t) => stderr.push(t), cwd: dir });
     expect(code2).toBe(0);

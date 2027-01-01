@@ -292,11 +292,21 @@ export interface InterfaceMethodSignature extends BaseNode {
   returnType?: TypeNode;
 }
 
+export interface InterfaceField extends BaseNode {
+  kind: "InterfaceField";
+  name: string;
+  typeAnnotation?: TypeNode;
+}
+
+export type InterfaceMember = InterfaceMethodSignature | InterfaceField;
+
 export interface InterfaceDeclaration extends BaseNode {
   kind: "InterfaceDeclaration";
   name: string;
   typeParams?: string[];
-  methods: InterfaceMethodSignature[];
+  members: InterfaceMember[];
+  /** @deprecated use members */
+  methods?: InterfaceMethodSignature[];
   exported?: boolean;
 }
 

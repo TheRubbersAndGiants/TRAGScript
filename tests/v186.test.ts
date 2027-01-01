@@ -48,7 +48,7 @@ afterAll(() => {
   for (const dir of TEMP_DIRS) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("v1.9.0 typed arrays / DataView", () => {
+describe("v1.10.0 typed arrays / DataView", () => {
   it("compiles and runs pure TRAGScript typed arrays + DataView without jscode", async () => {
     const mod: any = await runSource(`
       export function run(): dynamic {
@@ -127,7 +127,7 @@ describe("v1.9.0 typed arrays / DataView", () => {
   });
 });
 
-describe("v1.9.0 polyglot # safety", () => {
+describe("v1.10.0 polyglot # safety", () => {
   it('preserves "G#5" inside a jscode block (not truncated as # comment)', () => {
     const res: any = compile(`
       function note(): string {
@@ -160,7 +160,7 @@ describe("v1.9.0 polyglot # safety", () => {
   });
 });
 
-describe("v1.9.0 trag/synth renderKeygenWav + parseScore fractions", () => {
+describe("v1.10.0 trag/synth renderKeygenWav + parseScore fractions", () => {
   it('parseScore("C5/16 E5/8") parses fraction durations accurately', async () => {
     const mod: any = await runSource(`
       import { parseScore } from "trag/synth"

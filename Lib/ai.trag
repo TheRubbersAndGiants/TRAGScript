@@ -1,0 +1,408 @@
+// AI helpers for TRAGScript: game AI (pathfinding, FSM, behavior trees, steering)
+// and LLM AI (OpenAI-compatible chat completions via fetch). Browser + CLI safe.
+
+function __ai_num(v: dynamic, fallback: double = 0.0): double {
+  return js("(function(v,f){ var n = Number(v); return Number.isFinite(n) ? n : f; })(v, fallback)")
+}
+
+function __ai_int(v: dynamic, fallback: int = 0): int {
+  return js("(function(v,f){ var n = Number(v); return Number.isFinite(n) ? (n|0) : f; })(v, fallback)")
+}
+
+function __ai_env(name: String): dynamic {
+  return js("(function(name){ try { if (typeof process !== 'undefined' && process && process.env && process.env[name]) return process.env[name]; } catch(e) {} try { if (typeof globalThis !== 'undefined' && globalThis[name]) return globalThis[name]; } catch(e) {} return undefined; })(name)")
+}
+
+function __ai_vec(x: double = 0.0, y: double = 0.0): dynamic {
+  return { x: x, y: y }
+}
+
+function __ai_len(v: dynamic): double {
+  return js("Math.sqrt(Number(v.x||0)*Number(v.x||0) + Number(v.y||0)*Number(v.y||0))")
+}
+
+function __ai_norm(v: dynamic): dynamic {
+  const len = __ai_len(v)
+  if (len <= 0.0000001) return { x: 0.0, y: 0.0 }
+  return { x: __ai_num(v.x) / len, y: __ai_num(v.y) / len }
+}
+
+function __ai_sub(a: dynamic, b: dynamic): dynamic {
+  return { x: __ai_num(a.x) - __ai_num(b.x), y: __ai_num(a.y) - __ai_num(b.y) }
+}
+
+function __ai_add(a: dynamic, b: dynamic): dynamic {
+  return { x: __ai_num(a.x) + __ai_num(b.x), y: __ai_num(a.y) + __ai_num(b.y) }
+}
+
+function __ai_scale(v: dynamic, s: double): dynamic {
+  return { x: __ai_num(v.x) * s, y: __ai_num(v.y) * s }
+}
+
+function __ai_dist(a: dynamic, b: dynamic): double {
+  const dx = __ai_num(a.x) - __ai_num(b.x)
+  const dy = __ai_num(a.y) - __ai_num(b.y)
+  return js("Math.sqrt(dx*dx + dy*dy)")
+}
+
+// ---------------------------------------------------------------------------
+// Steering (2D)
+// ---------------------------------------------------------------------------
+
+export fun steeringSeek(position: dynamic, target: dynamic, maxSpeed: double = 1.0): dynamic {
+  const desired = __ai_norm(__ai_sub(target, position))
+  return __ai_scale(desired, maxSpeed)
+}
+
+export fun steeringFlee(position: dynamic, threat: dynamic, maxSpeed: double = 1.0): dynamic {
+  const desired = __ai_norm(__ai_sub(position, threat))
+  return __ai_scale(desired, maxSpeed)
+}
+
+export fun steeringArrive(position: dynamic, target: dynamic, maxSpeed: double = 1.0, slowingRadius: double = 64.0): dynamic {
+  const toTarget = __ai_sub(target, position)
+  const distance = __ai_len(toTarget)
+  if (distance <= 0.0000001) return { x: 0.0, y: 0.0 }
+  var speed = maxSpeed
+  if (distance < slowingRadius) {
+    speed = maxSpeed * (distance / slowingRadius)
+  }
+  return __ai_scale(__ai_norm(toTarget), speed)
+}
+
+// ---------------------------------------------------------------------------
+// A* pathfinding on a 2D grid
+// ---------------------------------------------------------------------------
+
+function __ai_isWalkable(grid: dynamic, x: int, y: int, width: int, height: int): bool {
+  if (x < 0 || y < 0 || x >= width || y >= height) return false
+  return js("(function(grid,x,y){ var row = grid[y]; var cell = row ? row[x] : 1; if (cell && typeof cell === 'object') { if (cell.solid === true || cell.walkable === false || cell.blocked === true) return false; return true; } return Number(cell) === 0; })(grid,x,y)")
+}
+
+function __ai_key(x: int, y: int): String {
+  return js("String(x) + ',' + String(y)")
+}
+
+export fun astar(grid: dynamic, start: dynamic, goal: dynamic, diagonal: bool = false): dynamic[] {
+  const height: int = js("Array.isArray(grid) ? grid.length | 0 : 0")
+  const width: int = js("(Array.isArray(grid) && Array.isArray(grid[0])) ? grid[0].length | 0 : 0")
+  const sx: int = __ai_int(start.x, 0)
+  const sy: int = __ai_int(start.y, 0)
+  const gx: int = __ai_int(goal.x, 0)
+  const gy: int = __ai_int(goal.y, 0)
+  if (width <= 0 || height <= 0) return []
+  if (!__ai_isWalkable(grid, sx, sy, width, height)) return []
+  if (!__ai_isWalkable(grid, gx, gy, width, height)) return []
+
+  const open: dynamic = []
+  const cameFrom: dynamic = {}
+  const gScore: dynamic = {}
+  const fScore: dynamic = {}
+  const startKey = __ai_key(sx, sy)
+  js("gScore[startKey] = 0")
+  js("fScore[startKey] = Math.abs(gx - sx) + Math.abs(gy - sy)")
+  open.push({ x: sx, y: sy })
+
+  const dirs4: dynamic = [
+    { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }
+  ]
+  const dirs8: dynamic = [
+    { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 },
+    { x: 1, y: 1 }, { x: 1, y: -1 }, { x: -1, y: 1 }, { x: -1, y: -1 }
+  ]
+  const dirs = diagonal ? dirs8 : dirs4
+
+  while (js("open.length > 0")) {
+    var bestIndex: int = 0
+    var bestF: double = js("Number.POSITIVE_INFINITY")
+    var i = 0
+    while (i < open.length) {
+      const node = open[i]
+      const k = __ai_key(__ai_int(node.x), __ai_int(node.y))
+      const f = js("Object.prototype.hasOwnProperty.call(fScore, k) ? Number(fScore[k]) : Number.POSITIVE_INFINITY")
+      if (f < bestF) { bestF = f; bestIndex = i }
+      i = i + 1
+    }
+    const current = js("open.splice(bestIndex, 1)[0]")
+    const cx: int = __ai_int(current.x)
+    const cy: int = __ai_int(current.y)
+    if (cx == gx && cy == gy) {
+      const path: dynamic = []
+      var ck = __ai_key(cx, cy)
+      path.push({ x: cx, y: cy })
+      while (js("Object.prototype.hasOwnProperty.call(cameFrom, ck)")) {
+        const prev = js("cameFrom[ck]")
+        path.push({ x: __ai_int(prev.x), y: __ai_int(prev.y) })
+        ck = __ai_key(__ai_int(prev.x), __ai_int(prev.y))
+      }
+      js("path.reverse()")
+      return path
+    }
+
+    const currentKey = __ai_key(cx, cy)
+    const currentG = js("Object.prototype.hasOwnProperty.call(gScore, currentKey) ? Number(gScore[currentKey]) : Number.POSITIVE_INFINITY")
+
+    var d = 0
+    while (d < dirs.length) {
+      const dir = dirs[d]
+      const nx = cx + __ai_int(dir.x)
+      const ny = cy + __ai_int(dir.y)
+      if (__ai_isWalkable(grid, nx, ny, width, height)) {
+        var canMove = true
+        if (diagonal && __ai_int(dir.x) != 0 && __ai_int(dir.y) != 0) {
+          if (!__ai_isWalkable(grid, cx + __ai_int(dir.x), cy, width, height)) canMove = false
+          if (!__ai_isWalkable(grid, cx, cy + __ai_int(dir.y), width, height)) canMove = false
+        }
+        if (canMove) {
+          const step = (diagonal && __ai_int(dir.x) != 0 && __ai_int(dir.y) != 0) ? 1.41421356237 : 1.0
+          const tentative = currentG + step
+          const nk = __ai_key(nx, ny)
+          const oldG = js("Object.prototype.hasOwnProperty.call(gScore, nk) ? Number(gScore[nk]) : Number.POSITIVE_INFINITY")
+          if (tentative < oldG) {
+            js("cameFrom[nk] = { x: cx, y: cy }")
+            js("gScore[nk] = tentative")
+            const h = js("Math.abs(gx - nx) + Math.abs(gy - ny)")
+            js("fScore[nk] = tentative + h")
+            const inOpen = js("open.some((n) => (Number(n.x)|0) === nx && (Number(n.y)|0) === ny)")
+            if (!inOpen) open.push({ x: nx, y: ny })
+          }
+        }
+      }
+      d = d + 1
+    }
+  }
+  return []
+}
+
+// ---------------------------------------------------------------------------
+// State machine
+// ---------------------------------------------------------------------------
+
+export class StateMachine {
+  var current: dynamic = null
+  var states: dynamic = {}
+  var transitions: dynamic = []
+
+  constructor(initial: dynamic = null) {
+    this.current = initial
+    this.states = {}
+    this.transitions = []
+  }
+
+  addState(name: String, handlers: dynamic = {}): StateMachine {
+    js("this.states[name] = handlers || {}")
+    if (this.current == null) this.current = name
+    return this
+  }
+
+  transition(fromState: String, event: String, toState: String): StateMachine {
+    this.transitions.push({ from: fromState, event: event, to: toState })
+    return this
+  }
+
+  trigger(event: String, payload: dynamic = null): dynamic {
+    var i = 0
+    while (i < this.transitions.length) {
+      const t = this.transitions[i]
+      if (t.from == this.current && t.event == event) {
+        const prev = this.current
+        const prevState = js("this.states[prev] || {}")
+        if (js("typeof prevState.onExit === 'function'")) js("prevState.onExit(payload, prev, event)")
+        this.current = t.to
+        const nextState = js("this.states[this.current] || {}")
+        if (js("typeof nextState.onEnter === 'function'")) js("nextState.onEnter(payload, prev, event)")
+        return this.current
+      }
+      i = i + 1
+    }
+    return this.current
+  }
+
+  update(dt: double = 0.0, context: dynamic = null): dynamic {
+    const state = js("this.states[this.current] || {}")
+    if (js("typeof state.update === 'function'")) {
+      return js("state.update(dt, context, this.current)")
+    }
+    return null
+  }
+}
+
+export fun stateMachine(initial: dynamic = null): StateMachine {
+  return new StateMachine(initial)
+}
+
+// ---------------------------------------------------------------------------
+// Behavior tree
+// ---------------------------------------------------------------------------
+
+export fun btSuccess(value: dynamic = null): dynamic { return { status: "success", value: value } }
+export fun btFailure(value: dynamic = null): dynamic { return { status: "failure", value: value } }
+export fun btRunning(value: dynamic = null): dynamic { return { status: "running", value: value } }
+
+function __bt_status(result: dynamic): String {
+  if (result == null) return "failure"
+  if (js("typeof result === 'string'")) return js("String(result)")
+  if (js("typeof result === 'boolean'")) return js("result ? 'success' : 'failure'")
+  if (js("result && typeof result.status === 'string'")) return js("String(result.status)")
+  return "failure"
+}
+
+export fun Condition(handler: dynamic): dynamic {
+  return { kind: "condition", handler: handler }
+}
+
+export fun Action(handler: dynamic): dynamic {
+  return { kind: "action", handler: handler }
+}
+
+export fun Selector(children: dynamic[] = []): dynamic {
+  return { kind: "selector", children: children }
+}
+
+export fun Sequence(children: dynamic[] = []): dynamic {
+  return { kind: "sequence", children: children }
+}
+
+function __bt_run(node: dynamic, context: dynamic): dynamic {
+  if (node == null) return btFailure(null)
+  if (js("typeof node === 'function'")) return node(context)
+
+  const kind = js("node.kind || node.type")
+  if (kind == "condition" || kind == "action") {
+    const handler = js("node.handler || node.fn || node.run")
+    if (js("typeof handler === 'function'")) return handler(context)
+    return btFailure(null)
+  }
+
+  if (kind == "selector") {
+    const children = js("Array.isArray(node.children) ? node.children : []")
+    var i = 0
+    while (i < children.length) {
+      const r = __bt_run(children[i], context)
+      const s = __bt_status(r)
+      if (s != "failure") return js("(typeof r === 'string' || typeof r === 'boolean') ? { status: s } : (r || { status: s })")
+      i = i + 1
+    }
+    return btFailure(null)
+  }
+
+  if (kind == "sequence") {
+    const children = js("Array.isArray(node.children) ? node.children : []")
+    var j = 0
+    while (j < children.length) {
+      const r = __bt_run(children[j], context)
+      const s = __bt_status(r)
+      if (s != "success") return js("(typeof r === 'string' || typeof r === 'boolean') ? { status: s } : (r || { status: s })")
+      j = j + 1
+    }
+    return btSuccess(null)
+  }
+
+  if (js("typeof node.run === 'function'")) return js("node.run(context)")
+  return btFailure(null)
+}
+
+export class BehaviorTree {
+  var root: dynamic = null
+
+  constructor(root: dynamic = null) {
+    this.root = root
+  }
+
+  run(context: dynamic = null): dynamic {
+    return __bt_run(this.root, context)
+  }
+}
+
+export fun behaviorTree(root: dynamic = null): BehaviorTree {
+  return new BehaviorTree(root)
+}
+
+// ---------------------------------------------------------------------------
+// LLM AI (OpenAI-compatible chat completions via fetch)
+// ---------------------------------------------------------------------------
+
+function __ai_getApiKey(options: dynamic): dynamic {
+  const explicit = js("options && options.apiKey")
+  if (explicit) return js("String(explicit)")
+  const envKey = __ai_env("OPENAI_API_KEY")
+  if (envKey) return js("String(envKey)")
+  return null
+}
+
+function __ai_buildMessages(promptOrMessages: dynamic, systemPrompt: dynamic = null): dynamic {
+  if (js("Array.isArray(promptOrMessages)")) return promptOrMessages
+  const messages: dynamic = []
+  if (systemPrompt) messages.push({ role: "system", content: String(systemPrompt) })
+  messages.push({ role: "user", content: js("String(promptOrMessages ?? '')") })
+  return messages
+}
+
+export async fun chatComplete(promptOrMessages: dynamic, options: dynamic = {}): dynamic {
+  const baseUrl = js("String((options && options.baseUrl) || 'https://api.openai.com/v1').replace(/\\/$/, '')")
+  const model = js("String((options && options.model) || 'gpt-4o-mini')")
+  const apiKey = __ai_getApiKey(options)
+  const messages = __ai_buildMessages(promptOrMessages, js("options && options.systemPrompt"))
+  const temperature = js("(options && typeof options.temperature === 'number') ? options.temperature : undefined")
+  const maxTokens = js("(options && (options.maxTokens ?? options.max_tokens))")
+  const body: dynamic = { model: model, messages: messages }
+  if (temperature != null) js("body.temperature = temperature")
+  if (maxTokens != null) js("body.max_tokens = Number(maxTokens)")
+  if (js("options && options.response_format")) js("body.response_format = options.response_format")
+  if (js("options && options.tools")) js("body.tools = options.tools")
+  if (js("options && options.tool_choice")) js("body.tool_choice = options.tool_choice")
+
+  const headers: dynamic = { "Content-Type": "application/json" }
+  if (apiKey) js("headers['Authorization'] = 'Bearer ' + apiKey")
+  if (js("options && options.headers && typeof options.headers === 'object'")) {
+    js("Object.assign(headers, options.headers)")
+  }
+
+  const f = js("typeof fetch === 'function' ? fetch : null")
+  if (f == null) {
+    throw "chatComplete: fetch is not available in this runtime"
+  }
+
+  const url = js("baseUrl.endsWith('/chat/completions') ? baseUrl : (baseUrl + '/chat/completions')")
+  const res = await js("fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })")
+  const json = await js("res.json()")
+  if (js("!res.ok")) {
+    const msg = js("(json && json.error && (json.error.message || json.error)) ? (json.error.message || JSON.stringify(json.error)) : ('HTTP ' + res.status)")
+    throw js("'chatComplete failed: ' + msg")
+  }
+  const content = js("json && json.choices && json.choices[0] && json.choices[0].message ? json.choices[0].message.content : ''")
+  if (js("options && options.raw")) return json
+  return js("content == null ? '' : String(content)")
+}
+
+export class ChatSession {
+  var options: dynamic = {}
+  var history: dynamic = []
+  var systemPrompt: String = ""
+
+  constructor(systemPrompt: String = "", options: dynamic = {}) {
+    this.systemPrompt = systemPrompt
+    this.options = options
+    this.history = []
+    if (js("String(systemPrompt || '').length > 0")) {
+      this.history.push({ role: "system", content: String(systemPrompt) })
+    }
+  }
+
+  async ask(msg: String): dynamic {
+    this.history.push({ role: "user", content: String(msg) })
+    const reply = await chatComplete(this.history, this.options)
+    this.history.push({ role: "assistant", content: String(reply) })
+    return reply
+  }
+
+  clear(): void {
+    const keepSystem = js("String(this.systemPrompt || '').length > 0")
+    js("this.history.length = 0")
+    if (keepSystem) this.history.push({ role: "system", content: String(this.systemPrompt) })
+  }
+}
+
+export fun createChatSession(systemPrompt: String = "", options: dynamic = {}): ChatSession {
+  return new ChatSession(systemPrompt, options)
+}

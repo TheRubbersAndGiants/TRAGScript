@@ -75,9 +75,10 @@ describe("browser and standard globals", () => {
     expect(
       errors("const key: KeyboardEvent = window.event\nconst bad: String = key.ctrlKey"),
     ).toContain("Cannot assign value of type 'bool' to 'bad' of type 'String'");
-    expect(
-      errors("const mouse: MouseEvent = window.event\nconst bad: int = mouse.clientX"),
-    ).toContain("Cannot assign value of type 'double' to 'bad' of type 'int'");
+    // fixed-width int assignment wraps at runtime (v1.10.0 semantics)
+    expect(() =>
+      compile("const mouse: MouseEvent = window.event\nconst ok: int = mouse.clientX", { fileName: "events.trag" }),
+    ).not.toThrow();
     expect(
       errors("const mouse: MouseEvent = window.event\nconst bad: String = mouse.button"),
     ).toContain("Cannot assign value of type 'int' to 'bad' of type 'String'");

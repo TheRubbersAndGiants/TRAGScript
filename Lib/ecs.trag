@@ -1,0 +1,99 @@
+// Lightweight Entity-Component-System for TRAGScript (browser-safe).
+
+export class World {
+  var nextId: int = 1
+  var entities: dynamic = {}
+  var components: dynamic = {}
+  var systems: dynamic = []
+
+  constructor() {
+    this.nextId = 1
+    this.entities = {}
+    this.components = {}
+    this.systems = []
+  }
+
+  spawn(): int {
+    const id = this.nextId
+    this.nextId = this.nextId + 1
+    js("this.entities[id] = true")
+    return id
+  }
+
+  destroy(entity: int): void {
+    js("delete this.entities[entity]")
+    const names = js("Object.keys(this.components)")
+    var i = 0
+    while (i < names.length) {
+      const name = names[i]
+      const store = js("this.components[name]")
+      if (store) {
+        js("delete store[entity]")
+      }
+      i = i + 1
+    }
+  }
+
+  isAlive(entity: int): bool {
+    return js("!!this.entities[entity]")
+  }
+
+  add(entity: int, name: String, data: dynamic = {}): dynamic {
+    if (!this.isAlive(entity)) return null
+    js("this.components[name] || (this.components[name] = {})")
+    js("this.components[name][entity] = data")
+    return data
+  }
+
+  get(entity: int, name: String): dynamic {
+    return js("this.components[name] ? this.components[name][entity] : undefined")
+  }
+
+  has(entity: int, name: String): bool {
+    return js("!!(this.components[name] && Object.prototype.hasOwnProperty.call(this.components[name], entity))")
+  }
+
+  remove(entity: int, name: String): void {
+    js("this.components[name] && delete this.components[name][entity]")
+  }
+
+  query(componentNames: dynamic): dynamic[] {
+    const result: dynamic = []
+    const ids = js("Object.keys(this.entities)")
+    var i = 0
+    while (i < ids.length) {
+      const entity = js("Number(ids[i]) | 0")
+      var ok = true
+      var j = 0
+      while (j < componentNames.length) {
+        const name = componentNames[j]
+        if (!this.has(entity, name)) {
+          ok = false
+          break
+        }
+        j = j + 1
+      }
+      if (ok) result.push(entity)
+      i = i + 1
+    }
+    return result
+  }
+
+  addSystem(system: dynamic): dynamic {
+    this.systems.push(system)
+    return system
+  }
+
+  update(dt: double = 0.0): void {
+    var i = 0
+    while (i < this.systems.length) {
+      const sys = this.systems[i]
+      sys(this, dt)
+      i = i + 1
+    }
+  }
+}
+
+export fun world(): World {
+  return new World()
+}

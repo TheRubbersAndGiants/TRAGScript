@@ -1,5 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import path from "node:path";
+import { basename, dirname, join } from "node:path";
+
+type PathLike = Pick<typeof path, "dirname" | "basename" | "join">;
 
 export class FileWriteConflictError extends Error {
   constructor(filePath: string) {
@@ -37,6 +40,14 @@ function assertNotModified(filePath: string, expectedMtimeMs?: number): void {
   }
 }
 
+/** Builds a temp sibling path for atomic writes, using only the target basename. */
+export function makeTempFilePath(filePath: string, pathImpl: PathLike = path): string {
+  const dir = pathImpl.dirname(filePath);
+  const base = pathImpl.basename(filePath) || "file";
+  const rand = Math.random().toString(16).slice(2);
+  return pathImpl.join(dir, `.tmp-${process.pid}-${Date.now()}-${rand}-${base}`);
+}
+
 /**
  * Atomically writes a file (temp sibling + rename) and optionally refuses to
  * overwrite when the target was modified since it was read.
@@ -51,10 +62,7 @@ export function writeFileSafe(filePath: string, content: string, expectedMtimeMs
 
   assertNotModified(filePath, expectedMtimeMs);
 
-  const tmp = join(
-    dir,
-    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}-${filePath.split("/").pop() ?? "file"}`,
-  );
+  const tmp = makeTempFilePath(filePath);
 
   try {
     writeFileSync(tmp, content, "utf8");

@@ -64,8 +64,11 @@ function demo() {
 `;
     const out = compile(src, { fileName: "main.tgs" }).code;
     expect(out).toContain("try {");
-    expect(out).toContain("finally {");
-    expect(out.indexOf('console.log("first")')).toBeGreaterThan(out.indexOf("finally {"));
+    expect(out).toContain("} finally {");
+    // LIFO: defers registered in order, executed in reverse
+    expect(out).toContain(".push(() => {");
+    expect(out.indexOf("__trag_defers_")).toBeGreaterThan(-1);
+    expect(out).toContain("for (let __i =");
   });
 
   test("pipe operator |> lowers calls", () => {
@@ -114,9 +117,9 @@ var r = SQRT(9)
 var a = ABS(-3)
 `;
     const out = compile(src, { fileName: "main.tgs" }).code;
-    expect(out).toContain("total = 5");
-    expect(out).toContain("total += 2");
-    expect(out).toContain("total -= 1");
+    expect(out).toContain("total = ((5) | 0)");
+    expect(out).toContain("total = (((total + 2)) | 0)");
+    expect(out).toContain("total = (((total - 1)) | 0)");
     expect(out).toContain("console.log(total)");
     expect(out).toContain("Math.sqrt");
     expect(out).toContain("Math.abs");

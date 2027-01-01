@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import path, { dirname, join, relative } from "node:path";
 import { compile } from "../src/compiler.ts";
 import { formatSource } from "../src/fmt.ts";
-import { readFileWithMtime, writeFileSafe, FileWriteConflictError } from "../src/fs-safe.ts";
+import { makeTempFilePath, readFileWithMtime, writeFileSafe, FileWriteConflictError } from "../src/fs-safe.ts";
 
 const TEMP_DIRS: string[] = [];
 
@@ -53,7 +53,7 @@ afterAll(() => {
   }
 });
 
-describe("v1.9.0 .short compiler helper", () => {
+describe("v1.10.0 .short compiler helper", () => {
   it("formats numeric property access with __trag_short", () => {
     const src = `
       export function demo(): String {
@@ -113,7 +113,7 @@ describe("v1.9.0 .short compiler helper", () => {
   });
 });
 
-describe("v1.9.0 trag/bignum", () => {
+describe("v1.10.0 trag/bignum", () => {
   it("formats with shortNumber and supports big()", async () => {
     const mod: any = await runSource(`
       import { big, shortNumber } from "trag/bignum"
@@ -196,7 +196,7 @@ describe("v1.9.0 trag/bignum", () => {
   });
 });
 
-describe("v1.9.0 trag/save", () => {
+describe("v1.10.0 trag/save", () => {
   it("stores, loads, removes, clears and lists keys", async () => {
     const oldHome = process.env.HOME;
     const oldProj = process.env.TRAGSCRIPT_PROJECT;
@@ -299,7 +299,7 @@ describe("v1.9.0 trag/save", () => {
   });
 });
 
-describe("v1.9.0 safe atomic file writes", () => {
+describe("v1.10.0 safe atomic file writes", () => {
   it("writes atomically and creates parent dirs", () => {
     const dir = makeTempDir("trag-safe-");
     const file = join(dir, "nested", "out.txt");
@@ -343,5 +343,39 @@ describe("v1.9.0 safe atomic file writes", () => {
     expect(formatted).not.toBe(content);
     writeFileSafe(file, formatted, mtimeMs);
     expect(readFileSync(file, "utf8")).toBe(formatted);
+  });
+
+  it("builds win32 temp sibling path without leaking drive or backslashes into filename", () => {
+    const win = path.win32;
+    const target = "C:\\Users\\vince\\project\\nested\\out.txt";
+    const tmp = makeTempFilePath(target, win);
+
+    // Must be a sibling in the same directory.
+    expect(win.dirname(tmp)).toBe("C:\\Users\\vince\\project\\nested");
+    expect(win.dirname(tmp)).toBe(win.dirname(target));
+
+    // The temp filename itself must not contain drive letters or path separators.
+    const base = win.basename(tmp);
+    expect(base.includes(":")).toBe(false);
+    expect(base.includes("\\")).toBe(false);
+    expect(base.includes("/")).toBe(false);
+
+    // Must include the original basename and look like a temp file.
+    expect(base.endsWith("-out.txt")).toBe(true);
+    expect(base.startsWith(".tmp-")).toBe(true);
+
+    // Full path should be the dir joined with that safe basename.
+    expect(tmp).toBe(win.join(win.dirname(target), base));
+  });
+
+  it("builds posix temp sibling path using basename only", () => {
+    const posix = path.posix;
+    const target = "/home/vince/project/nested/out.txt";
+    const tmp = makeTempFilePath(target, posix);
+    expect(posix.dirname(tmp)).toBe("/home/vince/project/nested");
+    const base = posix.basename(tmp);
+    expect(base.includes("/")).toBe(false);
+    expect(base.endsWith("-out.txt")).toBe(true);
+    expect(base.startsWith(".tmp-")).toBe(true);
   });
 });

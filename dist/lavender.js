@@ -10,7 +10,8 @@ import { cpSync, existsSync, mkdirSync as mkdirSync2, readFileSync as readFileSy
 
 // src/fs-safe.ts
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import path from "node:path";
+import { dirname } from "node:path";
 
 class FileWriteConflictError extends Error {
   constructor(filePath) {
@@ -41,6 +42,12 @@ function assertNotModified(filePath, expectedMtimeMs) {
     throw new FileWriteConflictError(filePath);
   }
 }
+function makeTempFilePath(filePath, pathImpl = path) {
+  const dir = pathImpl.dirname(filePath);
+  const base = pathImpl.basename(filePath) || "file";
+  const rand = Math.random().toString(16).slice(2);
+  return pathImpl.join(dir, `.tmp-${process.pid}-${Date.now()}-${rand}-${base}`);
+}
 function writeFileSafe(filePath, content, expectedMtimeMs) {
   const dir = dirname(filePath);
   try {
@@ -49,7 +56,7 @@ function writeFileSafe(filePath, content, expectedMtimeMs) {
     throw new Error(formatWriteError(filePath, error));
   }
   assertNotModified(filePath, expectedMtimeMs);
-  const tmp = join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}-${filePath.split("/").pop() ?? "file"}`);
+  const tmp = makeTempFilePath(filePath);
   try {
     writeFileSync(tmp, content, "utf8");
     assertNotModified(filePath, expectedMtimeMs);
@@ -71,7 +78,7 @@ function readFileWithMtime(filePath) {
 
 // src/pkg.ts
 import { spawnSync } from "node:child_process";
-import { dirname as dirname2, join as join2, resolve, basename } from "node:path";
+import { dirname as dirname2, join as join2, resolve, basename as basename2 } from "node:path";
 function readJsonFile(path) {
   if (!existsSync(path))
     return;
@@ -185,11 +192,11 @@ function ensureDir(path) {
 function parseSpec(spec) {
   if (spec.startsWith("file:")) {
     const p = spec.slice("file:".length);
-    const name = basename(resolve(p));
+    const name = basename2(resolve(p));
     return { kind: "file", name, path: p, spec };
   }
   if (spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("~")) {
-    const name = basename(resolve(spec));
+    const name = basename2(resolve(spec));
     return { kind: "file", name, path: spec, spec: `file:${spec}` };
   }
   if (spec.startsWith("github:")) {
@@ -385,7 +392,7 @@ function removeDependency(cwd, name) {
 }
 
 // src/lavender.ts
-var VERSION = "1.9.0";
+var VERSION = "1.10.0";
 var USAGE = `Usage: lav <command> [options]
        lavender <command> [options]
 

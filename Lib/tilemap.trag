@@ -1,0 +1,123 @@
+// Tile map utilities for TRAGScript (browser-safe).
+// Tiles are stored as numeric ids in a flat row-major array.
+
+export class TileMap {
+  var width: int = 0
+  var height: int = 0
+  var tileSize: int = 1
+  var tiles: dynamic = []
+
+  constructor(width: int, height: int, tileSize: int = 1) {
+    this.width = width
+    this.height = height
+    this.tileSize = tileSize
+    const count = width * height
+    const arr: dynamic = []
+    var i = 0
+    while (i < count) {
+      arr.push(0)
+      i = i + 1
+    }
+    this.tiles = arr
+  }
+
+  index(x: int, y: int): int {
+    return y * this.width + x
+  }
+
+  inBounds(x: int, y: int): bool {
+    return x >= 0 && y >= 0 && x < this.width && y < this.height
+  }
+
+  setTile(x: int, y: int, id: int): void {
+    if (!this.inBounds(x, y)) return
+    this.tiles[this.index(x, y)] = id
+  }
+
+  getTile(x: int, y: int): int {
+    if (!this.inBounds(x, y)) return 0
+    const v = this.tiles[this.index(x, y)]
+    return js("Number(v ?? 0) | 0")
+  }
+
+  isSolid(x: int, y: int, solidId: int = 1): bool {
+    return this.getTile(x, y) == solidId
+  }
+
+  worldToTile(px: double, py: double): dynamic {
+    const ts = this.tileSize
+    const tx = js("Math.floor(Number(px) / Number(ts))")
+    const ty = js("Math.floor(Number(py) / Number(ts))")
+    return { x: tx, y: ty }
+  }
+
+  tileToWorld(tx: int, ty: int): dynamic {
+    return { x: tx * this.tileSize, y: ty * this.tileSize }
+  }
+
+  collidesRect(x: double, y: double, w: double, h: double, solidId: int = 1): bool {
+    const ts = this.tileSize
+    const left = js("Math.floor(Number(x) / Number(ts))")
+    const top = js("Math.floor(Number(y) / Number(ts))")
+    const right = js("Math.floor((Number(x) + Number(w) - 1) / Number(ts))")
+    const bottom = js("Math.floor((Number(y) + Number(h) - 1) / Number(ts))")
+    var ty = top
+    while (ty <= bottom) {
+      var tx = left
+      while (tx <= right) {
+        if (this.isSolid(tx, ty, solidId)) return true
+        tx = tx + 1
+      }
+      ty = ty + 1
+    }
+    return false
+  }
+
+  forEachVisible(camX: double, camY: double, viewW: double, viewH: double, cb: dynamic): void {
+    const ts = this.tileSize
+    var startX = js("Math.floor(Number(camX) / Number(ts))")
+    var startY = js("Math.floor(Number(camY) / Number(ts))")
+    var endX = js("Math.floor((Number(camX) + Number(viewW) - 1) / Number(ts))")
+    var endY = js("Math.floor((Number(camY) + Number(viewH) - 1) / Number(ts))")
+    if (startX < 0) startX = 0
+    if (startY < 0) startY = 0
+    if (endX >= this.width) endX = this.width - 1
+    if (endY >= this.height) endY = this.height - 1
+    var y = startY
+    while (y <= endY) {
+      var x = startX
+      while (x <= endX) {
+        cb(x, y, this.getTile(x, y))
+        x = x + 1
+      }
+      y = y + 1
+    }
+  }
+}
+
+export fun tileMap(width: int, height: int, tileSize: int = 1): TileMap {
+  return new TileMap(width, height, tileSize)
+}
+
+export fun fromCsv(csv: String, tileSize: int = 1): TileMap {
+  const rows: dynamic = js("String(csv).replace(/\\r\\n/g, '\\n').split('\\n').filter((r) => r.trim().length > 0)")
+  const height: int = js("rows.length | 0")
+  const first: String = js("rows.length > 0 ? String(rows[0]) : ''")
+  const cols: dynamic = js("String(first).length === 0 ? [] : String(first).split(',')")
+  const width: int = js("cols.length | 0")
+  const map = new TileMap(width, height, tileSize)
+  var y = 0
+  while (y < height) {
+    const row: String = js("String(rows[y] ?? '')")
+    const parts: dynamic = js("String(row).split(',')")
+    var x = 0
+    while (x < width) {
+      const raw = js("parts[x] ?? '0'")
+      const id: int = js("parseInt(String(raw).trim() || '0', 10) | 0")
+      map.setTile(x, y, id)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return map
+}

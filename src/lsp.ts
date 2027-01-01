@@ -6,6 +6,8 @@ import { tokenize } from "./lexer.ts";
 import { parse } from "./parser.ts";
 import { EMBEDDED_LIBRARY_NAMES, EMBEDDED_LIBRARY_SOURCES } from "./stdlib.ts";
 import { typeToString, type Type } from "./types.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve as resolvePath } from "node:path";
 
 type JsonValue = unknown;
 
@@ -582,8 +584,11 @@ export class LspServer {
               triggerCharacters: [".", ":", "/", '"', "'"],
               resolveProvider: false,
             },
+            definitionProvider: true,
+            referencesProvider: true,
+            renameProvider: { prepareProvider: true },
           },
-          serverInfo: { name: "tragscript-lsp", version: "1.5.0" },
+          serverInfo: { name: "tragscript-lsp", version: "1.10.0" },
         });
         return;
       }
@@ -649,6 +654,26 @@ export class LspServer {
       if (method === "textDocument/completion") {
         const uri = params?.textDocument?.uri;
         this.respond(id, this.completion(uri));
+        return;
+      }
+      if (method === "textDocument/definition") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.definition(uri, params?.position));
+        return;
+      }
+      if (method === "textDocument/references") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.references(uri, params?.position, params?.context));
+        return;
+      }
+      if (method === "textDocument/prepareRename") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.prepareRename(uri, params?.position));
+        return;
+      }
+      if (method === "textDocument/rename") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.rename(uri, params?.position, params?.newName));
         return;
       }
       if (isRequest) {
@@ -849,10 +874,136 @@ export class LspServer {
 
     // TRAGScript standard library modules.
     for (const name of EMBEDDED_LIBRARY_NAMES) {
-      add(`trag/${name}`, 9, "TRAGScript standard library", `import ... from "trag/${name}"`);
+      add(`trag/${name}`, 9, "TRAGScript standard library", `import ... from \"trag/${name}\"`);
     }
 
     return { isIncomplete: false, items };
+  }
+
+  private getWordAtPosition(uri: unknown, position: unknown): { uri: string; name: string; start: number; end: number; line: number } | null {
+    if (typeof uri !== "string" || !position || typeof position !== "object") return null;
+    const doc = this.documents.get(uri);
+    if (!doc) return null;
+    const pos = position as LspPosition;
+    const lines = doc.text.split(/\r?\n/);
+    const lineText = lines[pos.line] ?? "";
+    const wordInfo = wordAt(lineText, pos.character);
+    if (!wordInfo) return null;
+    return { uri, name: wordInfo.word, start: wordInfo.start, end: wordInfo.end, line: pos.line };
+  }
+
+  private getTextForUri(uri: string): string | undefined {
+    const doc = this.documents.get(uri);
+    if (doc) return doc.text;
+    const path = uriToPath(uri);
+    try {
+      if (existsSyncLike(path)) return readFileSync(path, "utf8");
+    } catch {}
+    return undefined;
+  }
+
+  private collectRelevantUris(uri: string): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (u: string) => { if (!seen.has(u)) { seen.add(u); out.push(u); } };
+    add(uri);
+
+    const text = this.getTextForUri(uri) ?? "";
+    const basePath = uriToPath(uri);
+    for (const spec of extractImportSpecifiers(text)) {
+      const resolved = resolveImportPath(basePath, spec);
+      if (!resolved) continue;
+      const u = pathToUri(resolved);
+      if (this.getTextForUri(u) !== undefined) add(u);
+    }
+    // include other open docs (workspace/open files)
+    for (const other of this.documents.keys()) add(other);
+    return out;
+  }
+
+  private scanIdentifierOccurrences(uri: string, name: string): Array<{ uri: string; range: LspRange; isDeclaration: boolean }> {
+    const text = this.getTextForUri(uri);
+    if (text === undefined) return [];
+    const lines = text.split(/\r?\n/);
+    const occs: Array<{ uri: string; range: LspRange; isDeclaration: boolean }> = [];
+    const re = new RegExp(`\\b${escapeRegExp(name)}\\b`, "g");
+    for (let line = 0; line < lines.length; line++) {
+      const lineText = lines[line] ?? "";
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(lineText))) {
+        const start = m.index;
+        const end = start + name.length;
+        // skip if inside simple string literal on this line (best-effort)
+        if (isInLineString(lineText, start)) continue;
+        const isDeclaration = isDeclarationOccurrence(lineText, name, start, end, lines, line);
+        occs.push({ uri, range: { start: { line, character: start }, end: { line, character: end } }, isDeclaration });
+      }
+    }
+    return occs;
+  }
+
+  private allOccurrences(uri: string, name: string): Array<{ uri: string; range: LspRange; isDeclaration: boolean }> {
+    const uris = this.collectRelevantUris(uri);
+    const all: Array<{ uri: string; range: LspRange; isDeclaration: boolean }> = [];
+    for (const u of uris) all.push(...this.scanIdentifierOccurrences(u, name));
+    return all;
+  }
+
+  private definition(uri: unknown, position: unknown): unknown {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word) return null;
+    const occs = this.allOccurrences(word.uri, word.name);
+    const decls = occs.filter((o) => o.isDeclaration);
+    const targets = decls.length > 0 ? decls : occs;
+    if (targets.length === 0) return null;
+    // Prefer actual declarations over import bindings; then prefer same-file.
+    targets.sort((a, b) => {
+      const aImport = this.lineLooksLikeImport(a.uri, a.range.start.line) ? 1 : 0;
+      const bImport = this.lineLooksLikeImport(b.uri, b.range.start.line) ? 1 : 0;
+      if (aImport !== bImport) return aImport - bImport;
+      const aSame = a.uri === word.uri ? 0 : 1;
+      const bSame = b.uri === word.uri ? 0 : 1;
+      return aSame - bSame;
+    });
+    const t = targets[0]!;
+    return { uri: t.uri, range: t.range };
+  }
+
+  private lineLooksLikeImport(uri: string, line: number): boolean {
+    const text = this.getTextForUri(uri);
+    if (text === undefined) return false;
+    const lineText = text.split(/\r?\n/)[line] ?? "";
+    return /^\s*(import|from)\b/.test(lineText);
+  }
+
+  private references(uri: unknown, position: unknown, context: unknown): unknown {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word) return [];
+    const includeDecl = (context as any)?.includeDeclaration !== false;
+    const occs = this.allOccurrences(word.uri, word.name).filter((o) => includeDecl || !o.isDeclaration);
+    return occs.map((o) => ({ uri: o.uri, range: o.range }));
+  }
+
+  private prepareRename(uri: unknown, position: unknown): unknown {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word) return null;
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(word.name)) return null;
+    return {
+      range: { start: { line: word.line, character: word.start }, end: { line: word.line, character: word.end } },
+      placeholder: word.name,
+    };
+  }
+
+  private rename(uri: unknown, position: unknown, newName: unknown): unknown {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word || typeof newName !== "string") return null;
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(newName)) return null;
+    const occs = this.allOccurrences(word.uri, word.name);
+    const changes: Record<string, Array<{ range: LspRange; newText: string }>> = {};
+    for (const occ of occs) {
+      (changes[occ.uri] ??= []).push({ range: occ.range, newText: newName });
+    }
+    return { changes };
   }
 }
 
@@ -878,6 +1029,89 @@ function applyContentChange(text: string, range: LspRange, replacement: string):
   const start = offsetAt(range.start);
   const end = offsetAt(range.end);
   return text.slice(0, start) + replacement + text.slice(end);
+}
+
+function pathToUri(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  if (/^[A-Za-z]:\//.test(normalized)) return `file:///${encodeURI(normalized)}`;
+  return `file://${encodeURI(normalized)}`;
+}
+
+function existsSyncLike(path: string): boolean {
+  try { return existsSync(path); } catch { return false; }
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isInLineString(line: string, index: number): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < index && i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    if (ch === "/" && line[i + 1] === "/") return false;
+  }
+  return quote !== null;
+}
+
+function extractImportSpecifiers(text: string): string[] {
+  const specs: string[] = [];
+  const re = /\b(?:import|from)\s+(?:[^"'\n]*?\s+from\s+)?["']([^"']+)["']/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) specs.push(m[1]!);
+  const re2 = /\bfrom\s+["']([^"']+)["']\s+import\b/g;
+  while ((m = re2.exec(text))) specs.push(m[1]!);
+  return specs;
+}
+
+function resolveImportPath(baseFile: string, spec: string): string | undefined {
+  if (!spec.startsWith(".")) return undefined;
+  const base = dirname(baseFile);
+  const candidates = [resolvePath(base, spec)];
+  if (!/\.(tgs|trag|tragscript)$/i.test(spec)) {
+    candidates.push(resolvePath(base, spec + ".tgs"));
+    candidates.push(resolvePath(base, spec + ".trag"));
+    candidates.push(resolvePath(base, spec + ".tragscript"));
+  } else {
+    const noExt = spec.replace(/\.(tgs|trag|tragscript)$/i, "");
+    candidates.push(resolvePath(base, noExt + ".tgs"));
+    candidates.push(resolvePath(base, noExt + ".trag"));
+    candidates.push(resolvePath(base, noExt + ".tragscript"));
+  }
+  for (const c of candidates) if (existsSyncLike(c)) return c;
+  return candidates[0];
+}
+
+function isDeclarationOccurrence(lineText: string, name: string, start: number, end: number, lines: string[], line: number): boolean {
+  const before = lineText.slice(0, start);
+  const after = lineText.slice(end);
+  if (/\b(?:function|fn|def|class|struct|enum|interface|type|impl|schema|operation)\s+$/.test(before)) return true;
+  if (/\b(?:const|let|var|mut|val|local)\s+$/.test(before)) return true;
+  if (/\bexport\s+(?:default\s+)?(?:async\s+)?(?:function|fn|def|class|struct|enum|interface|type|const|let|var)?\s*$/.test(before)) return true;
+  if (/\bimport\s+(?:\*\s+as\s+)?$/.test(before)) return true;
+  if (/\bimport\s*\{[^}]*$/.test(before)) {
+    if (/\b(?:as\s+)$/.test(before)) return true;
+    if (/^\s*(?:,|\}|$)/.test(after) || /^\s+as\s+/.test(after)) return true;
+  }
+  if (/^\s*$/.test(before) && (/^\s*\(/.test(after) || /^\s*:/.test(after) || /^\s*=/.test(after))) return true;
+  if (/[(,]\s*$/.test(before) && (/^\s*:/.test(after) || /^\s*[),=]/.test(after))) {
+    // only treat as param decl in function/method/constructor signature contexts
+    if (/\b(?:function|fn|def|constructor|get|set)\b/.test(lineText)) return true;
+    // method shorthand with typed signature: name(a: T): R { ... }
+    if (/^\s*(?:async\s+)?[A-Za-z_$][\w$?]*\s*\(/.test(lineText) && /\)\s*[:{]/.test(lineText)) return true;
+    return false;
+  }
+  if (/\b(?:get|set)\s+$/.test(before) && /^\s*\(/.test(after)) return true;
+  if (/\bfor\s*\(\s*(?:const|let|var)?\s*$/.test(before)) return true;
+  if (/\bcatch\s*\(\s*$/.test(before)) return true;
+  // top-level-ish `name = ...` at line start is ambiguous; don't mark as decl
+  return false;
 }
 
 // ---------------------------------------------------------------------------

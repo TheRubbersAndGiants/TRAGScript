@@ -159,7 +159,8 @@ function __save_atomic_write(file: String, text: String): dynamic {
   if (!fs) throw js("new Error(\"trag/save: filesystem is not available in this runtime\")")
   const dir: dynamic = js("(p && typeof p.dirname === 'function') ? p.dirname(file) : String(file).replace(/[\\\\/][^\\\\/]*$/, '')")
   __save_ensure_dir(String(dir))
-  const tmp: dynamic = js("String(file) + '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2)")
+  const base: dynamic = js("(p && typeof p.basename === 'function') ? p.basename(file) : (String(file).split(/[\\\\/]/).pop() || 'save.json')")
+  const tmp: dynamic = js("(p && typeof p.join === 'function') ? p.join(dir, '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2) + '-' + String(base)) : (String(dir) + '/' + '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2) + '-' + String(base))")
   try {
     js("fs.writeFileSync(tmp, text, 'utf8')")
     js("fs.renameSync(tmp, file)")

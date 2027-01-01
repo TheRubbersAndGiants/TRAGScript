@@ -763,6 +763,7 @@ export class CodeGenerator {
   private readonly fileName: string;
   private readonly usedNames = new Set<string>();
   private loopTempCounter = 0;
+  private deferCounter = 0;
   private readonly helperNames = new Map<TragHelperName, string>();
   private readonly usedHelpers = new Set<TragHelperName>();
   private readonly options: CodeGeneratorOptions;
@@ -1085,23 +1086,25 @@ export class CodeGenerator {
       }
       return lines;
     }
-    const main: Statement[] = [];
-    const defers: any[] = [];
-    for (const statement of statements) {
-      if (statement.kind === "Defer") defers.push(statement);
-      else main.push(statement);
-    }
-    const tryLines = this.emitStatementLines(main, level + 1);
-    const finallyLines: string[] = [];
-    for (const d of defers.reverse()) {
-      const inner = this.emitStatementLines(d.body.statements, level + 2);
-      finallyLines.push(...inner);
-    }
+    const stackName = `__trag_defers_${level}_${this.deferCounter++}`;
     const lines: string[] = [];
+    lines.push(`${this.indent(level)}const ${stackName} = [];`);
     lines.push(`${this.indent(level)}try {`);
-    lines.push(...(tryLines.length ? tryLines : []));
+    for (const statement of statements) {
+      if ((statement as any).kind === "Defer") {
+        const d: any = statement;
+        // Emit a registration that pushes a thunk. The thunk executes the defer body.
+        const bodyLines = this.emitStatementLines(d.body.statements, level + 3);
+        lines.push(`${this.indent(level + 1)}${stackName}.push(() => {`);
+        lines.push(...bodyLines);
+        lines.push(`${this.indent(level + 1)}});`);
+      } else {
+        const code = this.emitStatement(statement, level + 1);
+        if (code !== "") lines.push(code);
+      }
+    }
     lines.push(`${this.indent(level)}} finally {`);
-    lines.push(...finallyLines);
+    lines.push(`${this.indent(level + 1)}for (let __i = ${stackName}.length - 1; __i >= 0; __i--) ${stackName}[__i]();`);
     lines.push(`${this.indent(level)}}`);
     return lines;
   }
@@ -1316,6 +1319,29 @@ export class CodeGenerator {
     return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
 
+  private fixedWidthKind(typeNode?: any): "byte"|"int"|"uint"|"long"|"ulong"|undefined {
+    if (!typeNode) return undefined;
+    if ((typeNode as any).kind === "NamedType") {
+      const n = (typeNode as any).name;
+      if (n === "byte" || n === "Byte") return "byte";
+      if (n === "int" || n === "Int" || n === "i32") return "int";
+      if (n === "uint" || n === "UInt" || n === "u32") return "uint";
+      if (n === "long" || n === "i64" || n === "Long") return "long";
+      if (n === "ulong" || n === "u64" || n === "ULong") return "ulong";
+    }
+    return undefined;
+  }
+
+  private wrapFixedWidth(code: string, kind: "byte"|"int"|"uint"|"long"|"ulong"): string {
+    switch (kind) {
+      case "byte": return `((${code}) & 0xFF)`;
+      case "int": return `((${code}) | 0)`;
+      case "uint": return `((${code}) >>> 0)`;
+      case "long": return `((__v)=>{const __n=Number(__v); return Number.isFinite(__n)?Number(BigInt.asIntN(64,BigInt(Math.trunc(__n)))):0;})(${code})`;
+      case "ulong": return `((__v)=>{const __n=Number(__v); return Number.isFinite(__n)?Number(BigInt.asUintN(64,BigInt(Math.trunc(__n)))):0;})(${code})`;
+    }
+  }
+
   private emitVarDecl(statement: VarDeclStatement, level: number): string {
     const isTs = this.isTs();
     const isAs = this.isAs();
@@ -1331,9 +1357,11 @@ export class CodeGenerator {
             : "[]";
         return `${this.emitBindingPattern(binding.pattern, level)} = ${initializer}`;
       }
-      const initializer = binding.initializer
+      let initializer = binding.initializer
         ? this.emitExpression(binding.initializer, 0, level)
         : this.defaultInitializer(binding);
+      const fw = this.fixedWidthKind((binding as any).typeAnnotation);
+      if (fw && binding.initializer) initializer = this.wrapFixedWidth(initializer, fw);
       let ann = "";
       if (isTs || isAs) {
         const t = (binding as any).typeAnnotation;
@@ -1701,9 +1729,36 @@ export class CodeGenerator {
     return `${this.indent(level)}return ${value};`;
   }
 
+  private isExplicitFixedWidthTarget(expr: Expression): boolean {
+    if (expr.kind !== "Identifier") return true;
+    const name = (expr as any).name;
+    const info: any = this.info as any;
+    for (const [binding] of info.bindingTypes?.entries?.() ?? []) {
+      if ((binding as any).name === name && info.explicitFixedWidth?.has(binding)) return true;
+    }
+    for (const [p] of info.parameterTypes?.entries?.() ?? []) {
+      if ((p as any).name === name && info.explicitFixedWidth?.has(p)) return true;
+    }
+    for (const [f] of info.fieldTypes?.entries?.() ?? []) {
+      if ((f as any).name === name && info.explicitFixedWidth?.has(f)) return true;
+    }
+    return false;
+  }
+
+  private fixedWidthFromExpr(expr: Expression): "byte"|"int"|"uint"|"long"|"ulong"|undefined {
+    const t: any = (this.info as any).expressionTypes?.get(expr);
+    if (t && t.kind === "primitive") {
+      const n = t.name;
+      if (n === "byte" || n === "int" || n === "uint" || n === "long" || n === "ulong") return n;
+    }
+    return undefined;
+  }
+
   private emitAssignment(statement: AssignmentStatement, level: number): string {
     const target = this.emitExpression(statement.target, 0, level);
     const value = this.emitExpression(statement.value, 0, level);
+    const fw0 = this.fixedWidthFromExpr(statement.target);
+    const fw = fw0 && this.isExplicitFixedWidthTarget(statement.target) ? fw0 : undefined;
     if (
       statement.operator === "*=" &&
       this.info.expressionTypes.get(statement.target)?.kind === "string"
@@ -1711,7 +1766,20 @@ export class CodeGenerator {
       return `${this.indent(level)}${target} = ${target}.repeat(${value});`;
     }
     if (statement.operator === "**=" && this.isAs()) {
-      return `${this.indent(level)}${target} = Math.pow(${target}, ${value});`;
+      const rhs = `Math.pow(${target}, ${value})`;
+      return `${this.indent(level)}${target} = ${fw ? this.wrapFixedWidth(rhs, fw) : rhs};`;
+    }
+    if (fw) {
+      if (statement.operator === "=") {
+        return `${this.indent(level)}${target} = ${this.wrapFixedWidth(value, fw)};`;
+      }
+      // compound assignment: compute then wrap
+      const binOp = statement.operator.slice(0, -1); // += -> +, **= -> **, >>= -> >> etc.
+      if (statement.target.kind === "Identifier") {
+        return `${this.indent(level)}${target} = ${this.wrapFixedWidth(`(${target} ${binOp} ${value})`, fw)};`;
+      }
+      // Non-identifier compound assignment: avoid double-evaluation; skip wrap.
+      return `${this.indent(level)}${target} ${statement.operator} ${value};`;
     }
     return `${this.indent(level)}${target} ${statement.operator} ${value};`;
   }
@@ -2169,6 +2237,25 @@ export class CodeGenerator {
     const argsArr = expr.args.map((arg) => this.emitExpression(arg, 0, level));
     const args = argsArr.join(", ");
     const calleeName = expr.callee.kind === "Identifier" ? expr.callee.name : undefined;
+
+    // Fixed-width explicit casts: byte(x), int(x), uint(x), long(x), ulong(x)
+    if (calleeName && expr.args.length === 1 && (!target || (target as any).kind === "builtinCast")) {
+      const fw = ((): any => {
+        if (calleeName === "byte" || calleeName === "Byte") return "byte";
+        if (calleeName === "int" || calleeName === "Int" || calleeName === "i32") return "int";
+        if (calleeName === "uint" || calleeName === "UInt" || calleeName === "u32") return "uint";
+        if (calleeName === "long" || calleeName === "i64" || calleeName === "Long") return "long";
+        if (calleeName === "ulong" || calleeName === "u64" || calleeName === "ULong") return "ulong";
+        return undefined;
+      })();
+      if (fw) {
+        // only treat as cast when not resolved to a user function/class
+        const isUser = target && ((target as any).kind === "function" || (target as any).kind === "classConstructor");
+        if (!isUser) {
+          return { code: this.wrapFixedWidth(argsArr[0] ?? "0", fw), precedence: PRECEDENCE.PRIMARY };
+        }
+      }
+    }
 
     // Built-in constructors / helpers
     if (calleeName === "Some") return { code: `({ __tag: "Some", value: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };

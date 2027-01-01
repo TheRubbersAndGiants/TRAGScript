@@ -167700,11 +167700,11 @@ var require_dist2 = __commonJS(function(exports) {
 
 // src/cli.ts
 import {
-  existsSync as existsSync3,
+  existsSync as existsSync4,
   mkdirSync as mkdirSync5,
   mkdtempSync,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync5,
+  readFileSync as readFileSync6,
   readSync,
   realpathSync,
   rmSync,
@@ -167714,7 +167714,7 @@ import {
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname as dirname5, extname as extname2, join as join5, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { basename as basename3, dirname as dirname6, extname as extname2, join as join5, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/build.ts
@@ -167728,7 +167728,8 @@ import {
 
 // src/fs-safe.ts
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import path from "node:path";
+import { dirname } from "node:path";
 
 class FileWriteConflictError extends Error {
   constructor(filePath) {
@@ -167759,6 +167760,12 @@ function assertNotModified(filePath, expectedMtimeMs) {
     throw new FileWriteConflictError(filePath);
   }
 }
+function makeTempFilePath(filePath, pathImpl = path) {
+  const dir = pathImpl.dirname(filePath);
+  const base = pathImpl.basename(filePath) || "file";
+  const rand = Math.random().toString(16).slice(2);
+  return pathImpl.join(dir, `.tmp-${process.pid}-${Date.now()}-${rand}-${base}`);
+}
 function writeFileSafe(filePath, content, expectedMtimeMs) {
   const dir = dirname(filePath);
   try {
@@ -167767,7 +167774,7 @@ function writeFileSafe(filePath, content, expectedMtimeMs) {
     throw new Error(formatWriteError(filePath, error));
   }
   assertNotModified(filePath, expectedMtimeMs);
-  const tmp = join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}-${filePath.split("/").pop() ?? "file"}`);
+  const tmp = makeTempFilePath(filePath);
   try {
     writeFileSync(tmp, content, "utf8");
     assertNotModified(filePath, expectedMtimeMs);
@@ -168134,6 +168141,9 @@ function functionType(params, returnType, minArgs = params.length, rest = false)
 function instanceType(name, base, id = name) {
   return base ? { kind: "instance", name, id, base } : { kind: "instance", name, id };
 }
+function interfaceType(name, members, id = name) {
+  return { kind: "interface", name, id, members };
+}
 function nullableType(inner) {
   if (inner.kind === "nullable" || inner.kind === "dynamic" || inner.kind === "error" || inner.kind === "void") {
     return inner;
@@ -168182,6 +168192,8 @@ function typeToString(type) {
     }
     case "instance":
       return type.name;
+    case "interface":
+      return type.name;
     case "nullable": {
       const inner = typeToString(type.inner);
       return type.inner.kind === "function" ? `(${inner})?` : `${inner}?`;
@@ -168221,6 +168233,18 @@ function typesEqual(a, b) {
     }
     case "instance":
       return b.kind === "instance" && a.id === b.id;
+    case "interface": {
+      if (b.kind !== "interface" || a.id !== b.id)
+        return false;
+      if (a.members.size !== b.members.size)
+        return false;
+      for (const [name, m] of a.members) {
+        const o = b.members.get(name);
+        if (!o || !typesEqual(m.type, o.type) || Boolean(m.optional) !== Boolean(o.optional))
+          return false;
+      }
+      return true;
+    }
     case "nullable":
       return b.kind === "nullable" && typesEqual(a.inner, b.inner);
     default:
@@ -168361,6 +168385,31 @@ function isAssignable(source, target, literal) {
         return false;
     }
     return true;
+  }
+  if (target.kind === "interface") {
+    if (source.kind === "interface") {
+      if (source.id === target.id)
+        return true;
+      for (const [name, member] of target.members) {
+        const got = source.members.get(name);
+        if (!got)
+          return false;
+        if (!isAssignable(got.type, member.type))
+          return false;
+      }
+      return true;
+    }
+    if (source.kind === "object") {
+      for (const [name, member] of target.members) {
+        const got = source.fields.get(name);
+        if (!got)
+          return false;
+        if (!isAssignable(got, member.type))
+          return false;
+      }
+      return true;
+    }
+    return false;
   }
   if (source.kind === "instance" && target.kind === "instance") {
     for (let current = source;current; current = current.base) {
@@ -168985,7 +169034,8 @@ class TypeChecker {
     functionReturnTypes: new Map,
     warnings: [],
     asyncFunctions: new Set,
-    asyncCalls: new Set
+    asyncCalls: new Set,
+    explicitFixedWidth: new Set
   };
   asyncCallables = [];
   asyncByNode = new Map;
@@ -169002,6 +169052,7 @@ class TypeChecker {
   structInfoByDeclaration = new Map;
   handledTopLevelAmbients = new Set;
   enums = new Map;
+  interfaces = new Map;
   pendingUnreachable = [];
   programBody = [];
   constructor(file = "<input>") {
@@ -169013,6 +169064,7 @@ class TypeChecker {
     this.prepareTopLevelAmbients(ambientPrelude, this.globalScope);
     this.prepareImports(program.body, imports, this.globalScope);
     this.prepareEnums(program.body, this.globalScope);
+    this.prepareInterfaces(program.body, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
     for (const statement of program.body) {
@@ -169086,6 +169138,36 @@ class TypeChecker {
       }
     }
     return exports;
+  }
+  prepareInterfaces(body, scope) {
+    for (const statement of body) {
+      if (statement.kind !== "InterfaceDeclaration")
+        continue;
+      const name = statement.name;
+      if (!this.interfaces.has(name)) {
+        this.interfaces.set(name, { name, type: interfaceType(name, new Map, `iface:${name}`), decl: statement });
+      }
+    }
+    for (const statement of body) {
+      if (statement.kind !== "InterfaceDeclaration")
+        continue;
+      const name = statement.name;
+      const members = new Map;
+      const rawMembers = statement.members ?? statement.methods ?? [];
+      for (const m of rawMembers) {
+        if (m.kind === "InterfaceField") {
+          const t = m.typeAnnotation ? this.resolveTypeNode(m.typeAnnotation, "value") : DYNAMIC;
+          members.set(m.name, { name: m.name, type: t });
+        } else if (m.kind === "InterfaceMethodSignature") {
+          const params = (m.params ?? []).map((p) => p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC);
+          const ret = m.returnType ? this.resolveTypeNode(m.returnType, "return") : VOID;
+          const minArgs = (m.params ?? []).filter((p) => !p.rest && !p.defaultValue).length;
+          members.set(m.name, { name: m.name, type: functionType(params, ret, minArgs, (m.params ?? []).some((p) => p.rest)) });
+        }
+      }
+      const t = interfaceType(name, members, `iface:${name}`);
+      this.interfaces.set(name, { name, type: t, decl: statement });
+    }
   }
   prepareEnums(body, scope) {
     for (const statement of body) {
@@ -169534,6 +169616,41 @@ class TypeChecker {
   prepareClassMembers(info) {
     for (const member of info.declaration.members) {
       switch (member.kind) {
+        case "AccessorDeclaration": {
+          const isStatic = !!member.static;
+          const fieldMap = isStatic ? info.staticFields : info.fields;
+          const methodMap = isStatic ? info.staticMethods : info.methods;
+          const acc = member;
+          const name = acc.name;
+          if (acc.accessor === "get") {
+            const ret = acc.returnType ? this.resolveTypeNode(acc.returnType, "return") : DYNAMIC;
+            const existing = fieldMap.get(name);
+            if (existing && existing._accessor) {
+              existing.type = ret;
+              existing._hasGet = true;
+              if (!existing._hasSet)
+                existing.mutable = false;
+            } else if (fieldMap.has(name)) {
+              this.addError(member.span.start, `Duplicate field '${name}' in class '${info.name}'`);
+            } else {
+              fieldMap.set(name, { name, type: ret, mutable: false, declaration: member, owner: info, visibility: normalizeVisibility(member.visibility), _accessor: true, _hasGet: true, _hasSet: false });
+            }
+          } else {
+            const paramType = acc.params && acc.params[0] && acc.params[0].typeAnnotation ? this.resolveTypeNode(acc.params[0].typeAnnotation, "value") : DYNAMIC;
+            const existing = fieldMap.get(name);
+            if (existing && existing._accessor) {
+              existing._hasSet = true;
+              existing.mutable = true;
+              if (!existing._hasGet)
+                existing.type = paramType;
+            } else if (fieldMap.has(name)) {
+              this.addError(member.span.start, `Duplicate field '${name}' in class '${info.name}'`);
+            } else {
+              fieldMap.set(name, { name, type: paramType, mutable: true, declaration: member, owner: info, visibility: normalizeVisibility(member.visibility), _accessor: true, _hasGet: false, _hasSet: true });
+            }
+          }
+          break;
+        }
         case "FieldDeclaration": {
           const fieldMap = member.static ? info.staticFields : info.fields;
           const methodMap = member.static ? info.staticMethods : info.methods;
@@ -169574,7 +169691,10 @@ class TypeChecker {
             break;
           }
           if (fieldMap.has(member.name)) {
-            this.addError(member.span.start, `Class '${info.name}' already has a field named '${member.name}'`);
+            const existing = fieldMap.get(member.name);
+            if (!existing || !existing._accessor) {
+              this.addError(member.span.start, `Class '${info.name}' already has a field named '${member.name}'`);
+            }
           }
           const params = this.prepareParameterTypes(member.params);
           let returnType = DYNAMIC;
@@ -169693,6 +169813,20 @@ class TypeChecker {
         case "ConstructorDeclaration":
           this.checkConstructorMember(info, member, scope);
           break;
+        case "AccessorDeclaration":
+          this.checkAccessorMember(info, member, scope);
+          break;
+      }
+    }
+    const implNames = info.declaration.implementsNames;
+    if (implNames && implNames.length > 0) {
+      for (const ifaceName of implNames) {
+        const iface = this.interfaces.get(ifaceName);
+        if (!iface) {
+          this.addError(info.declaration.span.start, `Unknown interface '${ifaceName}' in implements clause of '${info.name}'`);
+          continue;
+        }
+        this.checkClassImplementsInterface(info, iface.type, info.declaration.span.start);
       }
     }
     if (info.base && !info.constructorInfo) {
@@ -169703,6 +169837,85 @@ class TypeChecker {
     }
     info.analyzing = false;
     info.analyzed = true;
+  }
+  classMemberType(info, name) {
+    let cur = info;
+    while (cur) {
+      const m = cur.methods.get(name);
+      if (m)
+        return functionType(m.signature.params, m.signature.returnType, m.signature.minArgs, m.signature.rest);
+      const f = cur.fields.get(name);
+      if (f)
+        return f.type;
+      cur = cur.base;
+    }
+    return;
+  }
+  checkClassImplementsInterface(info, iface, at) {
+    for (const [name, member] of iface.members) {
+      const actual = this.classMemberType(info, name);
+      if (!actual) {
+        this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': missing member '${name}'`);
+        continue;
+      }
+      if (!isAssignable(actual, member.type) && !isAssignable(member.type, actual)) {
+        if (member.type.kind === "function" && actual.kind === "function") {
+          const want = member.type;
+          const got = actual;
+          if (got.minArgs > want.params.length) {
+            this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': member '${name}' has incompatible signature`);
+          }
+          if (want.returnType.kind !== "void" && want.returnType.kind !== "dynamic" && got.returnType.kind !== "dynamic" && !isAssignable(got.returnType, want.returnType)) {
+            this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': member '${name}' has incompatible return type '${typeToString(got.returnType)}' (expected '${typeToString(want.returnType)}')`);
+          }
+        } else if (!isAssignable(actual, member.type)) {
+          this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': member '${name}' has type '${typeToString(actual)}' (expected '${typeToString(member.type)}')`);
+        }
+      }
+    }
+  }
+  isInterfaceCompatible(source, target) {
+    if (source.kind === "dynamic" || source.kind === "error")
+      return true;
+    if (source.kind === "interface") {
+      for (const [name, member] of target.members) {
+        const got = source.members.get(name);
+        if (!got)
+          return false;
+        if (!isAssignable(got.type, member.type) && !isAssignable(member.type, got.type))
+          return false;
+      }
+      return true;
+    }
+    if (source.kind === "object") {
+      for (const [name, member] of target.members) {
+        const got = source.fields.get(name);
+        if (!got)
+          return false;
+        if (!isAssignable(got, member.type))
+          return false;
+      }
+      return true;
+    }
+    if (source.kind === "instance") {
+      const classInfo = this.classes.get(source.id) ?? this.classByBindingName.get(source.name);
+      if (!classInfo)
+        return true;
+      for (const [name, member] of target.members) {
+        const actual = this.classMemberType(classInfo, name);
+        if (!actual)
+          return false;
+        if (member.type.kind === "function" && actual.kind === "function") {
+          continue;
+        }
+        if (!isAssignable(actual, member.type) && !(member.type.kind === "dynamic") && !(actual.kind === "dynamic")) {
+          if (!(isNumeric(actual) && isNumeric(member.type)))
+            return false;
+        }
+      }
+      return true;
+    }
+    return false;
   }
   checkFieldMember(info, member, scope) {
     const field = info.fields.get(member.name) ?? info.staticFields.get(member.name);
@@ -169781,6 +169994,48 @@ class TypeChecker {
     this.functionStack.pop();
     this.thisStack.pop();
     this.loopDepth = savedLoopDepth;
+  }
+  checkAccessorMember(info, member, scope) {
+    const paramResult = this.checkParameters(member.params ?? [], scope);
+    const isGetter = member.accessor === "get";
+    if (isGetter) {
+      if ((member.params ?? []).length !== 0) {
+        this.addError(member.span.start, `Getter '${member.name}' must not have parameters`);
+      }
+    } else {
+      if ((member.params ?? []).length !== 1) {
+        this.addError(member.span.start, `Setter '${member.name}' must have exactly one parameter`);
+      }
+    }
+    let explicitReturnType;
+    if (isGetter) {
+      explicitReturnType = member.returnType ? this.resolveTypeNode(member.returnType, "return") : DYNAMIC;
+    } else {
+      if (member.returnType) {
+        const rt = this.resolveTypeNode(member.returnType, "return");
+        if (rt.kind !== "void" && rt.kind !== "dynamic" && rt.kind !== "error") {}
+      }
+      explicitReturnType = VOID;
+    }
+    const context = {
+      kind: "method",
+      name: `${member.accessor} ${member.name}`,
+      className: info.name,
+      explicitReturnType,
+      inferredReturnTypes: [],
+      sawBareReturn: false
+    };
+    const savedLoopDepth = this.loopDepth;
+    this.loopDepth = 0;
+    this.thisStack.push({ classInfo: info, kind: "method", isStatic: !!member.static });
+    this.functionStack.push(context);
+    this.checkBlockContents(member.body, paramResult.scope);
+    this.functionStack.pop();
+    this.thisStack.pop();
+    this.loopDepth = savedLoopDepth;
+    if (isGetter) {
+      this.finalizeCallable(context, blockDefinitelyReturns(member.body), member.span, true);
+    }
   }
   checkMethodMember(info, member, scope) {
     const method = info.methods.get(member.name) ?? info.staticMethods.get(member.name);
@@ -170018,6 +170273,9 @@ class TypeChecker {
         const enumInfo = this.enums.get(normalizedName);
         if (enumInfo)
           return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+        const iface = this.interfaces.get(normalizedName);
+        if (iface)
+          return iface.type;
         const browserType = browserTypeForName(normalizedName);
         if (browserType)
           return browserType;
@@ -170757,7 +171015,10 @@ class TypeChecker {
         bindingType = annotatedType;
         if (binding.initializer && initializerType) {
           const literal = numericLiteralOf(binding.initializer);
-          if (initializerType.kind !== "error" && annotatedType.kind !== "error" && !isAssignable(initializerType, annotatedType, literal)) {
+          const fixedTarget = annotatedType.kind === "primitive" && ["byte", "int", "uint", "long", "ulong"].includes(annotatedType.name);
+          const numericWrapOk = fixedTarget && initializerType.kind === "primitive" && initializerType.name !== "bool";
+          const ok = annotatedType.kind === "interface" ? this.isInterfaceCompatible(initializerType, annotatedType) : numericWrapOk || isAssignable(initializerType, annotatedType, literal);
+          if (initializerType.kind !== "error" && annotatedType.kind !== "error" && !ok) {
             this.addError(binding.initializer.span.start, `Cannot assign value of type '${typeToString(initializerType)}' to '${binding.name}' of type '${typeToString(annotatedType)}'`);
           }
         }
@@ -170767,6 +171028,12 @@ class TypeChecker {
         bindingType = DYNAMIC;
       }
       this.info.bindingTypes.set(binding, bindingType);
+      if (binding.typeAnnotation) {
+        const at = this.resolveTypeNode(binding.typeAnnotation, "value");
+        if (at.kind === "primitive" && ["byte", "int", "uint", "long", "ulong"].includes(at.name)) {
+          this.info.explicitFixedWidth.add(binding);
+        }
+      }
       if (binding.pattern) {
         this.checkBindingPattern(binding.pattern, bindingType, scope, statement.declarationKind);
         continue;
@@ -171035,7 +171302,7 @@ class TypeChecker {
           if (bodyType.kind !== "void" && bodyType.kind !== "error") {
             this.addError(expr.expressionBody.span.start, "A 'void' function cannot return a value");
           }
-        } else if (bodyType.kind !== "error" && explicitReturnType.kind !== "error" && !isAssignable(bodyType, explicitReturnType, numericLiteralOf(expr.expressionBody))) {
+        } else if (bodyType.kind !== "error" && explicitReturnType.kind !== "error" && (explicitReturnType.kind === "interface" ? !this.isInterfaceCompatible(bodyType, explicitReturnType) : !isAssignable(bodyType, explicitReturnType, numericLiteralOf(expr.expressionBody)))) {
           this.addError(expr.expressionBody.span.start, `Cannot return value of type '${typeToString(bodyType)}' from a function returning '${typeToString(explicitReturnType)}'`);
         }
       } else {
@@ -171150,7 +171417,7 @@ class TypeChecker {
         if (valueType.kind !== "error") {
           this.addError(statement.span.start, "A 'void' function cannot return a value");
         }
-      } else if (valueType.kind !== "error" && context.explicitReturnType.kind !== "error" && !isAssignable(valueType, context.explicitReturnType, numericLiteralOf(statement.value))) {
+      } else if (valueType.kind !== "error" && context.explicitReturnType.kind !== "error" && (context.explicitReturnType.kind === "interface" ? !this.isInterfaceCompatible(valueType, context.explicitReturnType) : !isAssignable(valueType, context.explicitReturnType, numericLiteralOf(statement.value)))) {
         this.addError(statement.value.span.start, `Cannot return value of type '${typeToString(valueType)}' from a function returning '${typeToString(context.explicitReturnType)}'`);
       }
       return;
@@ -171243,7 +171510,8 @@ class TypeChecker {
       if (argType.kind === "error" || paramType.kind === "error")
         continue;
       const argExpr = args[i];
-      if (!isAssignable(argType, paramType, numericLiteralOf(argExpr))) {
+      const argOk = paramType.kind === "interface" ? this.isInterfaceCompatible(argType, paramType) : isAssignable(argType, paramType, numericLiteralOf(argExpr));
+      if (!argOk) {
         const hintSuffix = extraHint ? `. ${extraHint}` : "";
         this.addError(argExpr.span.start, `Argument ${i + 1} to ${argumentTarget} must be of type '${typeToString(paramType)}', but got '${typeToString(argType)}'${hintSuffix}`);
       }
@@ -171499,6 +171767,34 @@ class TypeChecker {
       }
       this.info.expressionTypes.set(callee, functionType([], fieldType, 0));
       return this.checkMemberValueCall(fieldType, expr, scope, callee.property, callee.propertySpan);
+    }
+    if (receiverType.kind === "interface") {
+      const member = receiverType.members.get(callee.property);
+      if (!member) {
+        this.checkUntypedArguments(expr.args, scope);
+        this.addError(callee.propertySpan.start, `Type '${receiverType.name}' has no method '${callee.property}'${suggestionSuffix(callee.property, receiverType.members.keys())}`);
+        return ERROR_TYPE;
+      }
+      if (member.type.kind === "function") {
+        const sig = member.type;
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        const min = sig.minArgs ?? sig.params.length;
+        if (argTypes.length < min || !sig.rest && argTypes.length > sig.params.length) {
+          this.addError(expr.span.start, `Method '${receiverType.name}.${callee.property}' expects ${min} to ${sig.params.length} argument(s), but got ${argTypes.length}`);
+        }
+        for (let i = 0;i < Math.min(argTypes.length, sig.params.length); i++) {
+          const pt = sig.params[i];
+          const at = argTypes[i];
+          if (at.kind !== "error" && pt.kind !== "error") {
+            const ok = pt.kind === "interface" ? this.isInterfaceCompatible(at, pt) : isAssignable(at, pt);
+            if (!ok)
+              this.addError(expr.args[i].span.start, `Argument ${i + 1} to ${receiverType.name}.${callee.property} must be of type '${typeToString(pt)}', but got '${typeToString(at)}'`);
+          }
+        }
+        return sig.returnType;
+      }
+      this.checkUntypedArguments(expr.args, scope);
+      return this.checkMemberValueCall(member.type, expr, scope, `${receiverType.name}.${callee.property}`, callee.propertySpan);
     }
     if (receiverType.kind === "dynamic") {
       if (callee.property === "short") {
@@ -171921,6 +172217,23 @@ class TypeChecker {
           this.info.callTargets.set(expr, { kind: "jsIntrinsic" });
           return DYNAMIC;
         }
+        const fixedCast = new Set(["byte", "Byte", "int", "Int", "uint", "UInt", "long", "Long", "ulong", "ULong", "i32", "u32", "i64", "u64"]);
+        if (fixedCast.has(name)) {
+          this.checkUntypedArguments(expr.args, scope);
+          if (expr.args.length !== 1) {
+            this.addError(expr.span.start, `Cast '${name}' expects 1 argument, but got ${expr.args.length}`);
+          }
+          this.info.callTargets.set(expr, { kind: "builtinCast" });
+          if (name === "byte" || name === "Byte")
+            return BYTE;
+          if (name === "int" || name === "Int" || name === "i32")
+            return INT;
+          if (name === "uint" || name === "UInt" || name === "u32")
+            return UINT;
+          if (name === "long" || name === "i64" || name === "Long")
+            return LONG;
+          return ULONG;
+        }
         const builtin1 = new Set(["hex", "unhex", "base32", "unbase32", "base58", "unbase58", "base64", "unbase64", "base64Decode", "base64url", "unbase64url", "pp", "dbg", "Some", "None", "Ok", "Err"]);
         const asyncBuiltins = new Set(["sha1", "sha256", "sha512", "aesEncrypt", "aesDecrypt"]);
         if (builtin1.has(name) || asyncBuiltins.has(name)) {
@@ -172037,8 +172350,7 @@ class TypeChecker {
           return this.recordExpression(expr, ERROR_TYPE);
         }
         if (value > LONG_MAX_BIGINT) {
-          this.addError(expr.span.start, `Integer literal '${expr.raw}' is out of range for 'long'`);
-          return this.recordExpression(expr, ERROR_TYPE);
+          return this.recordExpression(expr, LONG);
         }
         const type = value <= INT_MAX_BIGINT ? INT : LONG;
         return this.recordExpression(expr, type);
@@ -172514,6 +172826,14 @@ class TypeChecker {
       this.addError(expr.propertySpan.start, `Property '${expr.property}' does not exist on type '${typeToString(objectTypeValue)}'${suggestionSuffix(expr.property, [...ARRAY_METHOD_NAMES, "each", "forEach", "map", "collect", "select", "filter"])}`);
       return ERROR_TYPE;
     }
+    if (objectTypeValue.kind === "interface") {
+      const member = objectTypeValue.members.get(expr.property);
+      if (!member) {
+        this.addError(expr.propertySpan.start, `Type '${objectTypeValue.name}' has no property '${expr.property}'${suggestionSuffix(expr.property, objectTypeValue.members.keys())}`);
+        return ERROR_TYPE;
+      }
+      return member.type;
+    }
     if (objectTypeValue.kind === "primitive" && objectTypeValue.name !== "bool") {
       if (expr.property === "short") {
         this.info.memberTargets.set(expr, { kind: "numericShort" });
@@ -172902,8 +173222,18 @@ class TypeChecker {
       return;
     }
     if (statement.operator === "=") {
-      if (!isAssignable(valueType, targetInfo.type, numericLiteralOf(statement.value))) {
-        this.addError(statement.span.start, `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`);
+      const targetType = targetInfo.type;
+      if (targetType.kind === "interface") {
+        if (!this.isInterfaceCompatible(valueType, targetType)) {
+          this.addError(statement.span.start, `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`);
+        }
+      } else {
+        const fixedTarget = targetType.kind === "primitive" && ["byte", "int", "uint", "long", "ulong"].includes(targetType.name);
+        const numericWrapOk = fixedTarget && valueType.kind === "primitive" && valueType.name !== "bool";
+        const ok = numericWrapOk || isAssignable(valueType, targetType, numericLiteralOf(statement.value));
+        if (!ok) {
+          this.addError(statement.span.start, `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`);
+        }
       }
       if (statement.target.kind === "Identifier") {
         const symbol = scope.lookup(statement.target.name);
@@ -172919,7 +173249,9 @@ class TypeChecker {
     const resultType = this.checkBinaryOperation(binaryOperator, targetInfo.type, valueType, statement.span);
     if (resultType.kind !== "error") {
       const targetType = targetInfo.type.kind === "null" && (statement.operator === "??=" || statement.operator === "||=") ? DYNAMIC : targetInfo.type;
-      if (!isAssignable(resultType, targetType)) {
+      const fixedTarget = targetType.kind === "primitive" && ["byte", "int", "uint", "long", "ulong"].includes(targetType.name);
+      const numericWrapOk = fixedTarget && resultType.kind === "primitive" && resultType.name !== "bool";
+      if (!(numericWrapOk || isAssignable(resultType, targetType))) {
         this.addError(statement.span.start, `Result of '${statement.operator}' has type '${typeToString(resultType)}', which cannot be assigned to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`);
       }
     }
@@ -175940,6 +176272,7 @@ class CodeGenerator {
   fileName;
   usedNames = new Set;
   loopTempCounter = 0;
+  deferCounter = 0;
   helperNames = new Map;
   usedHelpers = new Set;
   options;
@@ -176281,25 +176614,25 @@ class CodeGenerator {
       }
       return lines;
     }
-    const main = [];
-    const defers = [];
-    for (const statement of statements) {
-      if (statement.kind === "Defer")
-        defers.push(statement);
-      else
-        main.push(statement);
-    }
-    const tryLines = this.emitStatementLines(main, level + 1);
-    const finallyLines = [];
-    for (const d of defers.reverse()) {
-      const inner = this.emitStatementLines(d.body.statements, level + 2);
-      finallyLines.push(...inner);
-    }
+    const stackName = `__trag_defers_${level}_${this.deferCounter++}`;
     const lines = [];
+    lines.push(`${this.indent(level)}const ${stackName} = [];`);
     lines.push(`${this.indent(level)}try {`);
-    lines.push(...tryLines.length ? tryLines : []);
+    for (const statement of statements) {
+      if (statement.kind === "Defer") {
+        const d = statement;
+        const bodyLines = this.emitStatementLines(d.body.statements, level + 3);
+        lines.push(`${this.indent(level + 1)}${stackName}.push(() => {`);
+        lines.push(...bodyLines);
+        lines.push(`${this.indent(level + 1)}});`);
+      } else {
+        const code = this.emitStatement(statement, level + 1);
+        if (code !== "")
+          lines.push(code);
+      }
+    }
     lines.push(`${this.indent(level)}} finally {`);
-    lines.push(...finallyLines);
+    lines.push(`${this.indent(level + 1)}for (let __i = ${stackName}.length - 1; __i >= 0; __i--) ${stackName}[__i]();`);
     lines.push(`${this.indent(level)}}`);
     return lines;
   }
@@ -176486,6 +176819,38 @@ class CodeGenerator {
     const spec = isExternalModuleSpecifier(statement.specifier) ? statement.specifier : rewriteModuleSpecifier(statement.specifier, this.target);
     return `${this.indent(level)}import ${clause} from ${JSON.stringify(spec)};`;
   }
+  fixedWidthKind(typeNode) {
+    if (!typeNode)
+      return;
+    if (typeNode.kind === "NamedType") {
+      const n = typeNode.name;
+      if (n === "byte" || n === "Byte")
+        return "byte";
+      if (n === "int" || n === "Int" || n === "i32")
+        return "int";
+      if (n === "uint" || n === "UInt" || n === "u32")
+        return "uint";
+      if (n === "long" || n === "i64" || n === "Long")
+        return "long";
+      if (n === "ulong" || n === "u64" || n === "ULong")
+        return "ulong";
+    }
+    return;
+  }
+  wrapFixedWidth(code, kind) {
+    switch (kind) {
+      case "byte":
+        return `((${code}) & 0xFF)`;
+      case "int":
+        return `((${code}) | 0)`;
+      case "uint":
+        return `((${code}) >>> 0)`;
+      case "long":
+        return `((__v)=>{const __n=Number(__v); return Number.isFinite(__n)?Number(BigInt.asIntN(64,BigInt(Math.trunc(__n)))):0;})(${code})`;
+      case "ulong":
+        return `((__v)=>{const __n=Number(__v); return Number.isFinite(__n)?Number(BigInt.asUintN(64,BigInt(Math.trunc(__n)))):0;})(${code})`;
+    }
+  }
   emitVarDecl(statement, level) {
     const isTs = this.isTs();
     const isAs = this.isAs();
@@ -176498,7 +176863,10 @@ class CodeGenerator {
         const initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : binding.pattern.kind === "ObjectPattern" ? "{}" : "[]";
         return `${this.emitBindingPattern(binding.pattern, level)} = ${initializer}`;
       }
-      const initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : this.defaultInitializer(binding);
+      let initializer = binding.initializer ? this.emitExpression(binding.initializer, 0, level) : this.defaultInitializer(binding);
+      const fw = this.fixedWidthKind(binding.typeAnnotation);
+      if (fw && binding.initializer)
+        initializer = this.wrapFixedWidth(initializer, fw);
       let ann = "";
       if (isTs || isAs) {
         const t = binding.typeAnnotation;
@@ -176832,14 +177200,55 @@ ${this.indent(level)}}`;
     const value = this.emitExpression(statement.value, 0, level);
     return `${this.indent(level)}return ${value};`;
   }
+  isExplicitFixedWidthTarget(expr) {
+    if (expr.kind !== "Identifier")
+      return true;
+    const name = expr.name;
+    const info = this.info;
+    for (const [binding] of info.bindingTypes?.entries?.() ?? []) {
+      if (binding.name === name && info.explicitFixedWidth?.has(binding))
+        return true;
+    }
+    for (const [p] of info.parameterTypes?.entries?.() ?? []) {
+      if (p.name === name && info.explicitFixedWidth?.has(p))
+        return true;
+    }
+    for (const [f] of info.fieldTypes?.entries?.() ?? []) {
+      if (f.name === name && info.explicitFixedWidth?.has(f))
+        return true;
+    }
+    return false;
+  }
+  fixedWidthFromExpr(expr) {
+    const t = this.info.expressionTypes?.get(expr);
+    if (t && t.kind === "primitive") {
+      const n = t.name;
+      if (n === "byte" || n === "int" || n === "uint" || n === "long" || n === "ulong")
+        return n;
+    }
+    return;
+  }
   emitAssignment(statement, level) {
     const target = this.emitExpression(statement.target, 0, level);
     const value = this.emitExpression(statement.value, 0, level);
+    const fw0 = this.fixedWidthFromExpr(statement.target);
+    const fw = fw0 && this.isExplicitFixedWidthTarget(statement.target) ? fw0 : undefined;
     if (statement.operator === "*=" && this.info.expressionTypes.get(statement.target)?.kind === "string") {
       return `${this.indent(level)}${target} = ${target}.repeat(${value});`;
     }
     if (statement.operator === "**=" && this.isAs()) {
-      return `${this.indent(level)}${target} = Math.pow(${target}, ${value});`;
+      const rhs = `Math.pow(${target}, ${value})`;
+      return `${this.indent(level)}${target} = ${fw ? this.wrapFixedWidth(rhs, fw) : rhs};`;
+    }
+    if (fw) {
+      if (statement.operator === "=") {
+        return `${this.indent(level)}${target} = ${this.wrapFixedWidth(value, fw)};`;
+      }
+      const binOp = statement.operator.slice(0, -1);
+      if (statement.target.kind === "Identifier") {
+        return `${this.indent(level)}${target} = ${this.wrapFixedWidth(`(${target} ${binOp} ${value})`, fw)};`;
+      }
+      return `${this.indent(level)}${target} ${statement.operator} ${value};`;
     }
     return `${this.indent(level)}${target} ${statement.operator} ${value};`;
   }
@@ -177221,6 +177630,27 @@ ${this.indent(level)}}`,
     const argsArr = expr.args.map((arg) => this.emitExpression(arg, 0, level));
     const args = argsArr.join(", ");
     const calleeName = expr.callee.kind === "Identifier" ? expr.callee.name : undefined;
+    if (calleeName && expr.args.length === 1 && (!target || target.kind === "builtinCast")) {
+      const fw = (() => {
+        if (calleeName === "byte" || calleeName === "Byte")
+          return "byte";
+        if (calleeName === "int" || calleeName === "Int" || calleeName === "i32")
+          return "int";
+        if (calleeName === "uint" || calleeName === "UInt" || calleeName === "u32")
+          return "uint";
+        if (calleeName === "long" || calleeName === "i64" || calleeName === "Long")
+          return "long";
+        if (calleeName === "ulong" || calleeName === "u64" || calleeName === "ULong")
+          return "ulong";
+        return;
+      })();
+      if (fw) {
+        const isUser = target && (target.kind === "function" || target.kind === "classConstructor");
+        if (!isUser) {
+          return { code: this.wrapFixedWidth(argsArr[0] ?? "0", fw), precedence: PRECEDENCE.PRIMARY };
+        }
+      }
+    }
     if (calleeName === "Some")
       return { code: `({ __tag: "Some", value: ${argsArr[0] ?? "undefined"} })`, precedence: PRECEDENCE.PRIMARY };
     if (calleeName === "None")
@@ -180511,23 +180941,47 @@ class Parser {
     const name = this.expect("identifier", "Expected interface name").lexeme;
     const typeParams = this.parseTypeParams();
     const closeKind = this.parseBodyOpen("after interface name");
-    const methods = [];
+    const members = [];
     while (!this.isBodyClose(closeKind) && !this.check("eof")) {
       const mStart = this.current();
-      if (this.isFunctionKeyword(this.current()))
+      const isFn = this.isFunctionKeyword(this.current());
+      if (isFn) {
         this.advance();
-      const mName = this.parseNameWithQuestion().name;
-      const params = this.parseParameterList(false);
-      let returnType;
-      if (this.match(":"))
-        returnType = this.parseType();
-      this.match(";");
-      this.match(",");
-      this.consumeStatementTerminator();
-      methods.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end } });
+        const mName = this.parseNameWithQuestion().name;
+        const params = this.parseParameterList(false);
+        let returnType;
+        if (this.match(":"))
+          returnType = this.parseType();
+        this.match(";");
+        this.match(",");
+        members.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end } });
+        continue;
+      }
+      if (this.isNameToken(this.current())) {
+        const mName = this.parseNameWithQuestion().name;
+        if (this.check("(")) {
+          const params = this.parseParameterList(false);
+          let returnType;
+          if (this.match(":"))
+            returnType = this.parseType();
+          this.match(";");
+          this.match(",");
+          members.push({ kind: "InterfaceMethodSignature", name: mName, params, returnType, span: { start: mStart.span.start, end: returnType?.span.end ?? params.at(-1)?.span.end ?? mStart.span.end } });
+        } else {
+          let typeAnnotation;
+          if (this.match(":"))
+            typeAnnotation = this.parseType();
+          this.match(";");
+          this.match(",");
+          members.push({ kind: "InterfaceField", name: mName, typeAnnotation, span: { start: mStart.span.start, end: typeAnnotation?.span.end ?? mStart.span.end } });
+        }
+        continue;
+      }
+      this.fail(this.current(), `Unexpected token in interface body: ${describeToken(this.current())}`);
     }
     const end = this.expectBodyClose(closeKind, "interface");
-    return { kind: "InterfaceDeclaration", name, typeParams, methods, exported, span: { start: start.span.start, end: end.span.end } };
+    const methods = members.filter((m) => m.kind === "InterfaceMethodSignature");
+    return { kind: "InterfaceDeclaration", name, typeParams, members, methods, exported, span: { start: start.span.start, end: end.span.end } };
   }
   parseTypeAliasDeclaration(exported = false) {
     const start = this.expectWord("type");
@@ -185016,7 +185470,8 @@ function __save_atomic_write(file: String, text: String): dynamic {
   if (!fs) throw js("new Error(\\"trag/save: filesystem is not available in this runtime\\")")
   const dir: dynamic = js("(p && typeof p.dirname === 'function') ? p.dirname(file) : String(file).replace(/[\\\\\\\\/][^\\\\\\\\/]*$/, '')")
   __save_ensure_dir(String(dir))
-  const tmp: dynamic = js("String(file) + '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2)")
+  const base: dynamic = js("(p && typeof p.basename === 'function') ? p.basename(file) : (String(file).split(/[\\\\\\\\/]/).pop() || 'save.json')")
+  const tmp: dynamic = js("(p && typeof p.join === 'function') ? p.join(dir, '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2) + '-' + String(base)) : (String(dir) + '/' + '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2) + '-' + String(base))")
   try {
     js("fs.writeFileSync(tmp, text, 'utf8')")
     js("fs.renameSync(tmp, file)")
@@ -185465,6 +185920,645 @@ export function big(val: dynamic = 0): BigNum {
 
 `;
 
+// Lib/tilemap.trag
+var tilemap_default = `// Tile map utilities for TRAGScript (browser-safe).
+// Tiles are stored as numeric ids in a flat row-major array.
+
+export class TileMap {
+  var width: int = 0
+  var height: int = 0
+  var tileSize: int = 1
+  var tiles: dynamic = []
+
+  constructor(width: int, height: int, tileSize: int = 1) {
+    this.width = width
+    this.height = height
+    this.tileSize = tileSize
+    const count = width * height
+    const arr: dynamic = []
+    var i = 0
+    while (i < count) {
+      arr.push(0)
+      i = i + 1
+    }
+    this.tiles = arr
+  }
+
+  index(x: int, y: int): int {
+    return y * this.width + x
+  }
+
+  inBounds(x: int, y: int): bool {
+    return x >= 0 && y >= 0 && x < this.width && y < this.height
+  }
+
+  setTile(x: int, y: int, id: int): void {
+    if (!this.inBounds(x, y)) return
+    this.tiles[this.index(x, y)] = id
+  }
+
+  getTile(x: int, y: int): int {
+    if (!this.inBounds(x, y)) return 0
+    const v = this.tiles[this.index(x, y)]
+    return js("Number(v ?? 0) | 0")
+  }
+
+  isSolid(x: int, y: int, solidId: int = 1): bool {
+    return this.getTile(x, y) == solidId
+  }
+
+  worldToTile(px: double, py: double): dynamic {
+    const ts = this.tileSize
+    const tx = js("Math.floor(Number(px) / Number(ts))")
+    const ty = js("Math.floor(Number(py) / Number(ts))")
+    return { x: tx, y: ty }
+  }
+
+  tileToWorld(tx: int, ty: int): dynamic {
+    return { x: tx * this.tileSize, y: ty * this.tileSize }
+  }
+
+  collidesRect(x: double, y: double, w: double, h: double, solidId: int = 1): bool {
+    const ts = this.tileSize
+    const left = js("Math.floor(Number(x) / Number(ts))")
+    const top = js("Math.floor(Number(y) / Number(ts))")
+    const right = js("Math.floor((Number(x) + Number(w) - 1) / Number(ts))")
+    const bottom = js("Math.floor((Number(y) + Number(h) - 1) / Number(ts))")
+    var ty = top
+    while (ty <= bottom) {
+      var tx = left
+      while (tx <= right) {
+        if (this.isSolid(tx, ty, solidId)) return true
+        tx = tx + 1
+      }
+      ty = ty + 1
+    }
+    return false
+  }
+
+  forEachVisible(camX: double, camY: double, viewW: double, viewH: double, cb: dynamic): void {
+    const ts = this.tileSize
+    var startX = js("Math.floor(Number(camX) / Number(ts))")
+    var startY = js("Math.floor(Number(camY) / Number(ts))")
+    var endX = js("Math.floor((Number(camX) + Number(viewW) - 1) / Number(ts))")
+    var endY = js("Math.floor((Number(camY) + Number(viewH) - 1) / Number(ts))")
+    if (startX < 0) startX = 0
+    if (startY < 0) startY = 0
+    if (endX >= this.width) endX = this.width - 1
+    if (endY >= this.height) endY = this.height - 1
+    var y = startY
+    while (y <= endY) {
+      var x = startX
+      while (x <= endX) {
+        cb(x, y, this.getTile(x, y))
+        x = x + 1
+      }
+      y = y + 1
+    }
+  }
+}
+
+export fun tileMap(width: int, height: int, tileSize: int = 1): TileMap {
+  return new TileMap(width, height, tileSize)
+}
+
+export fun fromCsv(csv: String, tileSize: int = 1): TileMap {
+  const rows: dynamic = js("String(csv).replace(/\\\\r\\\\n/g, '\\\\n').split('\\\\n').filter((r) => r.trim().length > 0)")
+  const height: int = js("rows.length | 0")
+  const first: String = js("rows.length > 0 ? String(rows[0]) : ''")
+  const cols: dynamic = js("String(first).length === 0 ? [] : String(first).split(',')")
+  const width: int = js("cols.length | 0")
+  const map = new TileMap(width, height, tileSize)
+  var y = 0
+  while (y < height) {
+    const row: String = js("String(rows[y] ?? '')")
+    const parts: dynamic = js("String(row).split(',')")
+    var x = 0
+    while (x < width) {
+      const raw = js("parts[x] ?? '0'")
+      const id: int = js("parseInt(String(raw).trim() || '0', 10) | 0")
+      map.setTile(x, y, id)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return map
+}
+`;
+
+// Lib/ecs.trag
+var ecs_default = `// Lightweight Entity-Component-System for TRAGScript (browser-safe).
+
+export class World {
+  var nextId: int = 1
+  var entities: dynamic = {}
+  var components: dynamic = {}
+  var systems: dynamic = []
+
+  constructor() {
+    this.nextId = 1
+    this.entities = {}
+    this.components = {}
+    this.systems = []
+  }
+
+  spawn(): int {
+    const id = this.nextId
+    this.nextId = this.nextId + 1
+    js("this.entities[id] = true")
+    return id
+  }
+
+  destroy(entity: int): void {
+    js("delete this.entities[entity]")
+    const names = js("Object.keys(this.components)")
+    var i = 0
+    while (i < names.length) {
+      const name = names[i]
+      const store = js("this.components[name]")
+      if (store) {
+        js("delete store[entity]")
+      }
+      i = i + 1
+    }
+  }
+
+  isAlive(entity: int): bool {
+    return js("!!this.entities[entity]")
+  }
+
+  add(entity: int, name: String, data: dynamic = {}): dynamic {
+    if (!this.isAlive(entity)) return null
+    js("this.components[name] || (this.components[name] = {})")
+    js("this.components[name][entity] = data")
+    return data
+  }
+
+  get(entity: int, name: String): dynamic {
+    return js("this.components[name] ? this.components[name][entity] : undefined")
+  }
+
+  has(entity: int, name: String): bool {
+    return js("!!(this.components[name] && Object.prototype.hasOwnProperty.call(this.components[name], entity))")
+  }
+
+  remove(entity: int, name: String): void {
+    js("this.components[name] && delete this.components[name][entity]")
+  }
+
+  query(componentNames: dynamic): dynamic[] {
+    const result: dynamic = []
+    const ids = js("Object.keys(this.entities)")
+    var i = 0
+    while (i < ids.length) {
+      const entity = js("Number(ids[i]) | 0")
+      var ok = true
+      var j = 0
+      while (j < componentNames.length) {
+        const name = componentNames[j]
+        if (!this.has(entity, name)) {
+          ok = false
+          break
+        }
+        j = j + 1
+      }
+      if (ok) result.push(entity)
+      i = i + 1
+    }
+    return result
+  }
+
+  addSystem(system: dynamic): dynamic {
+    this.systems.push(system)
+    return system
+  }
+
+  update(dt: double = 0.0): void {
+    var i = 0
+    while (i < this.systems.length) {
+      const sys = this.systems[i]
+      sys(this, dt)
+      i = i + 1
+    }
+  }
+}
+
+export fun world(): World {
+  return new World()
+}
+`;
+
+// Lib/ai.trag
+var ai_default = `// AI helpers for TRAGScript: game AI (pathfinding, FSM, behavior trees, steering)
+// and LLM AI (OpenAI-compatible chat completions via fetch). Browser + CLI safe.
+
+function __ai_num(v: dynamic, fallback: double = 0.0): double {
+  return js("(function(v,f){ var n = Number(v); return Number.isFinite(n) ? n : f; })(v, fallback)")
+}
+
+function __ai_int(v: dynamic, fallback: int = 0): int {
+  return js("(function(v,f){ var n = Number(v); return Number.isFinite(n) ? (n|0) : f; })(v, fallback)")
+}
+
+function __ai_env(name: String): dynamic {
+  return js("(function(name){ try { if (typeof process !== 'undefined' && process && process.env && process.env[name]) return process.env[name]; } catch(e) {} try { if (typeof globalThis !== 'undefined' && globalThis[name]) return globalThis[name]; } catch(e) {} return undefined; })(name)")
+}
+
+function __ai_vec(x: double = 0.0, y: double = 0.0): dynamic {
+  return { x: x, y: y }
+}
+
+function __ai_len(v: dynamic): double {
+  return js("Math.sqrt(Number(v.x||0)*Number(v.x||0) + Number(v.y||0)*Number(v.y||0))")
+}
+
+function __ai_norm(v: dynamic): dynamic {
+  const len = __ai_len(v)
+  if (len <= 0.0000001) return { x: 0.0, y: 0.0 }
+  return { x: __ai_num(v.x) / len, y: __ai_num(v.y) / len }
+}
+
+function __ai_sub(a: dynamic, b: dynamic): dynamic {
+  return { x: __ai_num(a.x) - __ai_num(b.x), y: __ai_num(a.y) - __ai_num(b.y) }
+}
+
+function __ai_add(a: dynamic, b: dynamic): dynamic {
+  return { x: __ai_num(a.x) + __ai_num(b.x), y: __ai_num(a.y) + __ai_num(b.y) }
+}
+
+function __ai_scale(v: dynamic, s: double): dynamic {
+  return { x: __ai_num(v.x) * s, y: __ai_num(v.y) * s }
+}
+
+function __ai_dist(a: dynamic, b: dynamic): double {
+  const dx = __ai_num(a.x) - __ai_num(b.x)
+  const dy = __ai_num(a.y) - __ai_num(b.y)
+  return js("Math.sqrt(dx*dx + dy*dy)")
+}
+
+// ---------------------------------------------------------------------------
+// Steering (2D)
+// ---------------------------------------------------------------------------
+
+export fun steeringSeek(position: dynamic, target: dynamic, maxSpeed: double = 1.0): dynamic {
+  const desired = __ai_norm(__ai_sub(target, position))
+  return __ai_scale(desired, maxSpeed)
+}
+
+export fun steeringFlee(position: dynamic, threat: dynamic, maxSpeed: double = 1.0): dynamic {
+  const desired = __ai_norm(__ai_sub(position, threat))
+  return __ai_scale(desired, maxSpeed)
+}
+
+export fun steeringArrive(position: dynamic, target: dynamic, maxSpeed: double = 1.0, slowingRadius: double = 64.0): dynamic {
+  const toTarget = __ai_sub(target, position)
+  const distance = __ai_len(toTarget)
+  if (distance <= 0.0000001) return { x: 0.0, y: 0.0 }
+  var speed = maxSpeed
+  if (distance < slowingRadius) {
+    speed = maxSpeed * (distance / slowingRadius)
+  }
+  return __ai_scale(__ai_norm(toTarget), speed)
+}
+
+// ---------------------------------------------------------------------------
+// A* pathfinding on a 2D grid
+// ---------------------------------------------------------------------------
+
+function __ai_isWalkable(grid: dynamic, x: int, y: int, width: int, height: int): bool {
+  if (x < 0 || y < 0 || x >= width || y >= height) return false
+  return js("(function(grid,x,y){ var row = grid[y]; var cell = row ? row[x] : 1; if (cell && typeof cell === 'object') { if (cell.solid === true || cell.walkable === false || cell.blocked === true) return false; return true; } return Number(cell) === 0; })(grid,x,y)")
+}
+
+function __ai_key(x: int, y: int): String {
+  return js("String(x) + ',' + String(y)")
+}
+
+export fun astar(grid: dynamic, start: dynamic, goal: dynamic, diagonal: bool = false): dynamic[] {
+  const height: int = js("Array.isArray(grid) ? grid.length | 0 : 0")
+  const width: int = js("(Array.isArray(grid) && Array.isArray(grid[0])) ? grid[0].length | 0 : 0")
+  const sx: int = __ai_int(start.x, 0)
+  const sy: int = __ai_int(start.y, 0)
+  const gx: int = __ai_int(goal.x, 0)
+  const gy: int = __ai_int(goal.y, 0)
+  if (width <= 0 || height <= 0) return []
+  if (!__ai_isWalkable(grid, sx, sy, width, height)) return []
+  if (!__ai_isWalkable(grid, gx, gy, width, height)) return []
+
+  const open: dynamic = []
+  const cameFrom: dynamic = {}
+  const gScore: dynamic = {}
+  const fScore: dynamic = {}
+  const startKey = __ai_key(sx, sy)
+  js("gScore[startKey] = 0")
+  js("fScore[startKey] = Math.abs(gx - sx) + Math.abs(gy - sy)")
+  open.push({ x: sx, y: sy })
+
+  const dirs4: dynamic = [
+    { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }
+  ]
+  const dirs8: dynamic = [
+    { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 },
+    { x: 1, y: 1 }, { x: 1, y: -1 }, { x: -1, y: 1 }, { x: -1, y: -1 }
+  ]
+  const dirs = diagonal ? dirs8 : dirs4
+
+  while (js("open.length > 0")) {
+    var bestIndex: int = 0
+    var bestF: double = js("Number.POSITIVE_INFINITY")
+    var i = 0
+    while (i < open.length) {
+      const node = open[i]
+      const k = __ai_key(__ai_int(node.x), __ai_int(node.y))
+      const f = js("Object.prototype.hasOwnProperty.call(fScore, k) ? Number(fScore[k]) : Number.POSITIVE_INFINITY")
+      if (f < bestF) { bestF = f; bestIndex = i }
+      i = i + 1
+    }
+    const current = js("open.splice(bestIndex, 1)[0]")
+    const cx: int = __ai_int(current.x)
+    const cy: int = __ai_int(current.y)
+    if (cx == gx && cy == gy) {
+      const path: dynamic = []
+      var ck = __ai_key(cx, cy)
+      path.push({ x: cx, y: cy })
+      while (js("Object.prototype.hasOwnProperty.call(cameFrom, ck)")) {
+        const prev = js("cameFrom[ck]")
+        path.push({ x: __ai_int(prev.x), y: __ai_int(prev.y) })
+        ck = __ai_key(__ai_int(prev.x), __ai_int(prev.y))
+      }
+      js("path.reverse()")
+      return path
+    }
+
+    const currentKey = __ai_key(cx, cy)
+    const currentG = js("Object.prototype.hasOwnProperty.call(gScore, currentKey) ? Number(gScore[currentKey]) : Number.POSITIVE_INFINITY")
+
+    var d = 0
+    while (d < dirs.length) {
+      const dir = dirs[d]
+      const nx = cx + __ai_int(dir.x)
+      const ny = cy + __ai_int(dir.y)
+      if (__ai_isWalkable(grid, nx, ny, width, height)) {
+        var canMove = true
+        if (diagonal && __ai_int(dir.x) != 0 && __ai_int(dir.y) != 0) {
+          if (!__ai_isWalkable(grid, cx + __ai_int(dir.x), cy, width, height)) canMove = false
+          if (!__ai_isWalkable(grid, cx, cy + __ai_int(dir.y), width, height)) canMove = false
+        }
+        if (canMove) {
+          const step = (diagonal && __ai_int(dir.x) != 0 && __ai_int(dir.y) != 0) ? 1.41421356237 : 1.0
+          const tentative = currentG + step
+          const nk = __ai_key(nx, ny)
+          const oldG = js("Object.prototype.hasOwnProperty.call(gScore, nk) ? Number(gScore[nk]) : Number.POSITIVE_INFINITY")
+          if (tentative < oldG) {
+            js("cameFrom[nk] = { x: cx, y: cy }")
+            js("gScore[nk] = tentative")
+            const h = js("Math.abs(gx - nx) + Math.abs(gy - ny)")
+            js("fScore[nk] = tentative + h")
+            const inOpen = js("open.some((n) => (Number(n.x)|0) === nx && (Number(n.y)|0) === ny)")
+            if (!inOpen) open.push({ x: nx, y: ny })
+          }
+        }
+      }
+      d = d + 1
+    }
+  }
+  return []
+}
+
+// ---------------------------------------------------------------------------
+// State machine
+// ---------------------------------------------------------------------------
+
+export class StateMachine {
+  var current: dynamic = null
+  var states: dynamic = {}
+  var transitions: dynamic = []
+
+  constructor(initial: dynamic = null) {
+    this.current = initial
+    this.states = {}
+    this.transitions = []
+  }
+
+  addState(name: String, handlers: dynamic = {}): StateMachine {
+    js("this.states[name] = handlers || {}")
+    if (this.current == null) this.current = name
+    return this
+  }
+
+  transition(fromState: String, event: String, toState: String): StateMachine {
+    this.transitions.push({ from: fromState, event: event, to: toState })
+    return this
+  }
+
+  trigger(event: String, payload: dynamic = null): dynamic {
+    var i = 0
+    while (i < this.transitions.length) {
+      const t = this.transitions[i]
+      if (t.from == this.current && t.event == event) {
+        const prev = this.current
+        const prevState = js("this.states[prev] || {}")
+        if (js("typeof prevState.onExit === 'function'")) js("prevState.onExit(payload, prev, event)")
+        this.current = t.to
+        const nextState = js("this.states[this.current] || {}")
+        if (js("typeof nextState.onEnter === 'function'")) js("nextState.onEnter(payload, prev, event)")
+        return this.current
+      }
+      i = i + 1
+    }
+    return this.current
+  }
+
+  update(dt: double = 0.0, context: dynamic = null): dynamic {
+    const state = js("this.states[this.current] || {}")
+    if (js("typeof state.update === 'function'")) {
+      return js("state.update(dt, context, this.current)")
+    }
+    return null
+  }
+}
+
+export fun stateMachine(initial: dynamic = null): StateMachine {
+  return new StateMachine(initial)
+}
+
+// ---------------------------------------------------------------------------
+// Behavior tree
+// ---------------------------------------------------------------------------
+
+export fun btSuccess(value: dynamic = null): dynamic { return { status: "success", value: value } }
+export fun btFailure(value: dynamic = null): dynamic { return { status: "failure", value: value } }
+export fun btRunning(value: dynamic = null): dynamic { return { status: "running", value: value } }
+
+function __bt_status(result: dynamic): String {
+  if (result == null) return "failure"
+  if (js("typeof result === 'string'")) return js("String(result)")
+  if (js("typeof result === 'boolean'")) return js("result ? 'success' : 'failure'")
+  if (js("result && typeof result.status === 'string'")) return js("String(result.status)")
+  return "failure"
+}
+
+export fun Condition(handler: dynamic): dynamic {
+  return { kind: "condition", handler: handler }
+}
+
+export fun Action(handler: dynamic): dynamic {
+  return { kind: "action", handler: handler }
+}
+
+export fun Selector(children: dynamic[] = []): dynamic {
+  return { kind: "selector", children: children }
+}
+
+export fun Sequence(children: dynamic[] = []): dynamic {
+  return { kind: "sequence", children: children }
+}
+
+function __bt_run(node: dynamic, context: dynamic): dynamic {
+  if (node == null) return btFailure(null)
+  if (js("typeof node === 'function'")) return node(context)
+
+  const kind = js("node.kind || node.type")
+  if (kind == "condition" || kind == "action") {
+    const handler = js("node.handler || node.fn || node.run")
+    if (js("typeof handler === 'function'")) return handler(context)
+    return btFailure(null)
+  }
+
+  if (kind == "selector") {
+    const children = js("Array.isArray(node.children) ? node.children : []")
+    var i = 0
+    while (i < children.length) {
+      const r = __bt_run(children[i], context)
+      const s = __bt_status(r)
+      if (s != "failure") return js("(typeof r === 'string' || typeof r === 'boolean') ? { status: s } : (r || { status: s })")
+      i = i + 1
+    }
+    return btFailure(null)
+  }
+
+  if (kind == "sequence") {
+    const children = js("Array.isArray(node.children) ? node.children : []")
+    var j = 0
+    while (j < children.length) {
+      const r = __bt_run(children[j], context)
+      const s = __bt_status(r)
+      if (s != "success") return js("(typeof r === 'string' || typeof r === 'boolean') ? { status: s } : (r || { status: s })")
+      j = j + 1
+    }
+    return btSuccess(null)
+  }
+
+  if (js("typeof node.run === 'function'")) return js("node.run(context)")
+  return btFailure(null)
+}
+
+export class BehaviorTree {
+  var root: dynamic = null
+
+  constructor(root: dynamic = null) {
+    this.root = root
+  }
+
+  run(context: dynamic = null): dynamic {
+    return __bt_run(this.root, context)
+  }
+}
+
+export fun behaviorTree(root: dynamic = null): BehaviorTree {
+  return new BehaviorTree(root)
+}
+
+// ---------------------------------------------------------------------------
+// LLM AI (OpenAI-compatible chat completions via fetch)
+// ---------------------------------------------------------------------------
+
+function __ai_getApiKey(options: dynamic): dynamic {
+  const explicit = js("options && options.apiKey")
+  if (explicit) return js("String(explicit)")
+  const envKey = __ai_env("OPENAI_API_KEY")
+  if (envKey) return js("String(envKey)")
+  return null
+}
+
+function __ai_buildMessages(promptOrMessages: dynamic, systemPrompt: dynamic = null): dynamic {
+  if (js("Array.isArray(promptOrMessages)")) return promptOrMessages
+  const messages: dynamic = []
+  if (systemPrompt) messages.push({ role: "system", content: String(systemPrompt) })
+  messages.push({ role: "user", content: js("String(promptOrMessages ?? '')") })
+  return messages
+}
+
+export async fun chatComplete(promptOrMessages: dynamic, options: dynamic = {}): dynamic {
+  const baseUrl = js("String((options && options.baseUrl) || 'https://api.openai.com/v1').replace(/\\\\/$/, '')")
+  const model = js("String((options && options.model) || 'gpt-4o-mini')")
+  const apiKey = __ai_getApiKey(options)
+  const messages = __ai_buildMessages(promptOrMessages, js("options && options.systemPrompt"))
+  const temperature = js("(options && typeof options.temperature === 'number') ? options.temperature : undefined")
+  const maxTokens = js("(options && (options.maxTokens ?? options.max_tokens))")
+  const body: dynamic = { model: model, messages: messages }
+  if (temperature != null) js("body.temperature = temperature")
+  if (maxTokens != null) js("body.max_tokens = Number(maxTokens)")
+  if (js("options && options.response_format")) js("body.response_format = options.response_format")
+  if (js("options && options.tools")) js("body.tools = options.tools")
+  if (js("options && options.tool_choice")) js("body.tool_choice = options.tool_choice")
+
+  const headers: dynamic = { "Content-Type": "application/json" }
+  if (apiKey) js("headers['Authorization'] = 'Bearer ' + apiKey")
+  if (js("options && options.headers && typeof options.headers === 'object'")) {
+    js("Object.assign(headers, options.headers)")
+  }
+
+  const f = js("typeof fetch === 'function' ? fetch : null")
+  if (f == null) {
+    throw "chatComplete: fetch is not available in this runtime"
+  }
+
+  const url = js("baseUrl.endsWith('/chat/completions') ? baseUrl : (baseUrl + '/chat/completions')")
+  const res = await js("fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })")
+  const json = await js("res.json()")
+  if (js("!res.ok")) {
+    const msg = js("(json && json.error && (json.error.message || json.error)) ? (json.error.message || JSON.stringify(json.error)) : ('HTTP ' + res.status)")
+    throw js("'chatComplete failed: ' + msg")
+  }
+  const content = js("json && json.choices && json.choices[0] && json.choices[0].message ? json.choices[0].message.content : ''")
+  if (js("options && options.raw")) return json
+  return js("content == null ? '' : String(content)")
+}
+
+export class ChatSession {
+  var options: dynamic = {}
+  var history: dynamic = []
+  var systemPrompt: String = ""
+
+  constructor(systemPrompt: String = "", options: dynamic = {}) {
+    this.systemPrompt = systemPrompt
+    this.options = options
+    this.history = []
+    if (js("String(systemPrompt || '').length > 0")) {
+      this.history.push({ role: "system", content: String(systemPrompt) })
+    }
+  }
+
+  async ask(msg: String): dynamic {
+    this.history.push({ role: "user", content: String(msg) })
+    const reply = await chatComplete(this.history, this.options)
+    this.history.push({ role: "assistant", content: String(reply) })
+    return reply
+  }
+
+  clear(): void {
+    const keepSystem = js("String(this.systemPrompt || '').length > 0")
+    js("this.history.length = 0")
+    if (keepSystem) this.history.push({ role: "system", content: String(this.systemPrompt) })
+  }
+}
+
+export fun createChatSession(systemPrompt: String = "", options: dynamic = {}): ChatSession {
+  return new ChatSession(systemPrompt, options)
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -185499,7 +186593,10 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["vector", vector_default],
   ["synth", synth_default],
   ["save", save_default],
-  ["bignum", bignum_default]
+  ["bignum", bignum_default],
+  ["tilemap", tilemap_default],
+  ["ecs", ecs_default],
+  ["ai", ai_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -187354,6 +188451,8 @@ function formatSource(source, options = {}) {
 }
 
 // src/lsp.ts
+import { existsSync as existsSync2, readFileSync as readFileSync3 } from "node:fs";
+import { dirname as dirname3, resolve as resolvePath } from "node:path";
 var KEYWORDS2 = [
   "const",
   "var",
@@ -187926,9 +189025,12 @@ class LspServer {
             completionProvider: {
               triggerCharacters: [".", ":", "/", '"', "'"],
               resolveProvider: false
-            }
+            },
+            definitionProvider: true,
+            referencesProvider: true,
+            renameProvider: { prepareProvider: true }
           },
-          serverInfo: { name: "tragscript-lsp", version: "1.5.0" }
+          serverInfo: { name: "tragscript-lsp", version: "1.10.0" }
         });
         return;
       }
@@ -187997,6 +189099,26 @@ class LspServer {
       if (method === "textDocument/completion") {
         const uri = params?.textDocument?.uri;
         this.respond(id, this.completion(uri));
+        return;
+      }
+      if (method === "textDocument/definition") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.definition(uri, params?.position));
+        return;
+      }
+      if (method === "textDocument/references") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.references(uri, params?.position, params?.context));
+        return;
+      }
+      if (method === "textDocument/prepareRename") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.prepareRename(uri, params?.position));
+        return;
+      }
+      if (method === "textDocument/rename") {
+        const uri = params?.textDocument?.uri;
+        this.respond(id, this.rename(uri, params?.position, params?.newName));
         return;
       }
       if (isRequest) {
@@ -188166,6 +189288,143 @@ class LspServer {
     }
     return { isIncomplete: false, items };
   }
+  getWordAtPosition(uri, position) {
+    if (typeof uri !== "string" || !position || typeof position !== "object")
+      return null;
+    const doc = this.documents.get(uri);
+    if (!doc)
+      return null;
+    const pos = position;
+    const lines = doc.text.split(/\r?\n/);
+    const lineText = lines[pos.line] ?? "";
+    const wordInfo = wordAt(lineText, pos.character);
+    if (!wordInfo)
+      return null;
+    return { uri, name: wordInfo.word, start: wordInfo.start, end: wordInfo.end, line: pos.line };
+  }
+  getTextForUri(uri) {
+    const doc = this.documents.get(uri);
+    if (doc)
+      return doc.text;
+    const path = uriToPath(uri);
+    try {
+      if (existsSyncLike(path))
+        return readFileSync3(path, "utf8");
+    } catch {}
+    return;
+  }
+  collectRelevantUris(uri) {
+    const out = [];
+    const seen = new Set;
+    const add = (u) => {
+      if (!seen.has(u)) {
+        seen.add(u);
+        out.push(u);
+      }
+    };
+    add(uri);
+    const text = this.getTextForUri(uri) ?? "";
+    const basePath = uriToPath(uri);
+    for (const spec of extractImportSpecifiers(text)) {
+      const resolved = resolveImportPath(basePath, spec);
+      if (!resolved)
+        continue;
+      const u = pathToUri(resolved);
+      if (this.getTextForUri(u) !== undefined)
+        add(u);
+    }
+    for (const other of this.documents.keys())
+      add(other);
+    return out;
+  }
+  scanIdentifierOccurrences(uri, name) {
+    const text = this.getTextForUri(uri);
+    if (text === undefined)
+      return [];
+    const lines = text.split(/\r?\n/);
+    const occs = [];
+    const re = new RegExp(`\\b${escapeRegExp2(name)}\\b`, "g");
+    for (let line = 0;line < lines.length; line++) {
+      const lineText = lines[line] ?? "";
+      let m;
+      while (m = re.exec(lineText)) {
+        const start = m.index;
+        const end = start + name.length;
+        if (isInLineString(lineText, start))
+          continue;
+        const isDeclaration = isDeclarationOccurrence(lineText, name, start, end, lines, line);
+        occs.push({ uri, range: { start: { line, character: start }, end: { line, character: end } }, isDeclaration });
+      }
+    }
+    return occs;
+  }
+  allOccurrences(uri, name) {
+    const uris = this.collectRelevantUris(uri);
+    const all = [];
+    for (const u of uris)
+      all.push(...this.scanIdentifierOccurrences(u, name));
+    return all;
+  }
+  definition(uri, position) {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word)
+      return null;
+    const occs = this.allOccurrences(word.uri, word.name);
+    const decls = occs.filter((o) => o.isDeclaration);
+    const targets = decls.length > 0 ? decls : occs;
+    if (targets.length === 0)
+      return null;
+    targets.sort((a, b) => {
+      const aImport = this.lineLooksLikeImport(a.uri, a.range.start.line) ? 1 : 0;
+      const bImport = this.lineLooksLikeImport(b.uri, b.range.start.line) ? 1 : 0;
+      if (aImport !== bImport)
+        return aImport - bImport;
+      const aSame = a.uri === word.uri ? 0 : 1;
+      const bSame = b.uri === word.uri ? 0 : 1;
+      return aSame - bSame;
+    });
+    const t = targets[0];
+    return { uri: t.uri, range: t.range };
+  }
+  lineLooksLikeImport(uri, line) {
+    const text = this.getTextForUri(uri);
+    if (text === undefined)
+      return false;
+    const lineText = text.split(/\r?\n/)[line] ?? "";
+    return /^\s*(import|from)\b/.test(lineText);
+  }
+  references(uri, position, context) {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word)
+      return [];
+    const includeDecl = context?.includeDeclaration !== false;
+    const occs = this.allOccurrences(word.uri, word.name).filter((o) => includeDecl || !o.isDeclaration);
+    return occs.map((o) => ({ uri: o.uri, range: o.range }));
+  }
+  prepareRename(uri, position) {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word)
+      return null;
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(word.name))
+      return null;
+    return {
+      range: { start: { line: word.line, character: word.start }, end: { line: word.line, character: word.end } },
+      placeholder: word.name
+    };
+  }
+  rename(uri, position, newName) {
+    const word = this.getWordAtPosition(uri, position);
+    if (!word || typeof newName !== "string")
+      return null;
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(newName))
+      return null;
+    const occs = this.allOccurrences(word.uri, word.name);
+    const changes = {};
+    for (const occ of occs) {
+      (changes[occ.uri] ??= []).push({ range: occ.range, newText: newName });
+    }
+    return { changes };
+  }
 }
 function hoverResult(signature, line, startChar, endChar) {
   return {
@@ -188190,6 +189449,107 @@ function applyContentChange(text, range, replacement) {
   const start = offsetAt(range.start);
   const end = offsetAt(range.end);
   return text.slice(0, start) + replacement + text.slice(end);
+}
+function pathToUri(filePath) {
+  const normalized = filePath.replace(/\\/g, "/");
+  if (/^[A-Za-z]:\//.test(normalized))
+    return `file:///${encodeURI(normalized)}`;
+  return `file://${encodeURI(normalized)}`;
+}
+function existsSyncLike(path) {
+  try {
+    return existsSync2(path);
+  } catch {
+    return false;
+  }
+}
+function escapeRegExp2(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function isInLineString(line, index) {
+  let quote = null;
+  for (let i = 0;i < index && i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote)
+        quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`")
+      quote = ch;
+    if (ch === "/" && line[i + 1] === "/")
+      return false;
+  }
+  return quote !== null;
+}
+function extractImportSpecifiers(text) {
+  const specs = [];
+  const re = /\b(?:import|from)\s+(?:[^"'\n]*?\s+from\s+)?["']([^"']+)["']/g;
+  let m;
+  while (m = re.exec(text))
+    specs.push(m[1]);
+  const re2 = /\bfrom\s+["']([^"']+)["']\s+import\b/g;
+  while (m = re2.exec(text))
+    specs.push(m[1]);
+  return specs;
+}
+function resolveImportPath(baseFile, spec) {
+  if (!spec.startsWith("."))
+    return;
+  const base = dirname3(baseFile);
+  const candidates = [resolvePath(base, spec)];
+  if (!/\.(tgs|trag|tragscript)$/i.test(spec)) {
+    candidates.push(resolvePath(base, spec + ".tgs"));
+    candidates.push(resolvePath(base, spec + ".trag"));
+    candidates.push(resolvePath(base, spec + ".tragscript"));
+  } else {
+    const noExt = spec.replace(/\.(tgs|trag|tragscript)$/i, "");
+    candidates.push(resolvePath(base, noExt + ".tgs"));
+    candidates.push(resolvePath(base, noExt + ".trag"));
+    candidates.push(resolvePath(base, noExt + ".tragscript"));
+  }
+  for (const c of candidates)
+    if (existsSyncLike(c))
+      return c;
+  return candidates[0];
+}
+function isDeclarationOccurrence(lineText, name, start, end, lines, line) {
+  const before = lineText.slice(0, start);
+  const after = lineText.slice(end);
+  if (/\b(?:function|fn|def|class|struct|enum|interface|type|impl|schema|operation)\s+$/.test(before))
+    return true;
+  if (/\b(?:const|let|var|mut|val|local)\s+$/.test(before))
+    return true;
+  if (/\bexport\s+(?:default\s+)?(?:async\s+)?(?:function|fn|def|class|struct|enum|interface|type|const|let|var)?\s*$/.test(before))
+    return true;
+  if (/\bimport\s+(?:\*\s+as\s+)?$/.test(before))
+    return true;
+  if (/\bimport\s*\{[^}]*$/.test(before)) {
+    if (/\b(?:as\s+)$/.test(before))
+      return true;
+    if (/^\s*(?:,|\}|$)/.test(after) || /^\s+as\s+/.test(after))
+      return true;
+  }
+  if (/^\s*$/.test(before) && (/^\s*\(/.test(after) || /^\s*:/.test(after) || /^\s*=/.test(after)))
+    return true;
+  if (/[(,]\s*$/.test(before) && (/^\s*:/.test(after) || /^\s*[),=]/.test(after))) {
+    if (/\b(?:function|fn|def|constructor|get|set)\b/.test(lineText))
+      return true;
+    if (/^\s*(?:async\s+)?[A-Za-z_$][\w$?]*\s*\(/.test(lineText) && /\)\s*[:{]/.test(lineText))
+      return true;
+    return false;
+  }
+  if (/\b(?:get|set)\s+$/.test(before) && /^\s*\(/.test(after))
+    return true;
+  if (/\bfor\s*\(\s*(?:const|let|var)?\s*$/.test(before))
+    return true;
+  if (/\bcatch\s*\(\s*$/.test(before))
+    return true;
+  return false;
 }
 function runLspServer(io = {}) {
   const input = io.input ?? process.stdin;
@@ -188258,13 +189618,13 @@ if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("lsp.ts")) {
 
 // src/switch.ts
 import {
-  existsSync as existsSync2,
+  existsSync as existsSync3,
   mkdirSync as mkdirSync3,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   statSync as statSync3
 } from "node:fs";
-import { basename, dirname as dirname3, extname, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { basename as basename2, dirname as dirname4, extname, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 var SKIP_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
 var EXTENSION_LANGUAGE = {
   ".ts": "typescript",
@@ -189153,7 +190513,7 @@ function switchPath(inputPath, options = {}) {
   const absoluteInput = resolve2(cwd, inputPath);
   const results = [];
   const allNotes = [];
-  if (!existsSync2(absoluteInput)) {
+  if (!existsSync3(absoluteInput)) {
     return {
       results: [],
       notes: [`Input path does not exist: ${inputPath}`],
@@ -189168,7 +190528,7 @@ function switchPath(inputPath, options = {}) {
     rootDir = absoluteInput;
     files = collectSourceFiles(rootDir);
   } else {
-    rootDir = dirname3(absoluteInput);
+    rootDir = dirname4(absoluteInput);
     const language = detectLanguage(absoluteInput);
     if (!language) {
       return {
@@ -189197,7 +190557,7 @@ function switchPath(inputPath, options = {}) {
       if (extname(outRoot) === ".tgs" || extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
         output = outRoot;
       } else {
-        output = join3(outRoot, `${basename(replaceWithTragExtension(file))}`);
+        output = join3(outRoot, `${basename2(replaceWithTragExtension(file))}`);
       }
     } else if (outRoot) {
       const rel = relative2(rootDir, file);
@@ -189205,7 +190565,7 @@ function switchPath(inputPath, options = {}) {
     } else {
       output = replaceWithTragExtension(file);
     }
-    if (existsSync2(output) && !options.overwrite) {
+    if (existsSync3(output) && !options.overwrite) {
       results.push({
         input: file,
         output,
@@ -189217,9 +190577,9 @@ function switchPath(inputPath, options = {}) {
       continue;
     }
     try {
-      const source = readFileSync3(file, "utf8");
+      const source = readFileSync4(file, "utf8");
       const converted = convertSource(source, language);
-      mkdirSync3(dirname3(output), { recursive: true });
+      mkdirSync3(dirname4(output), { recursive: true });
       writeFileSafe(output, converted.source);
       const notes = converted.notes.map((note) => `${file}: ${note}`);
       allNotes.push(...notes);
@@ -189338,8 +190698,8 @@ function runSwitchCommand(argv, stdout, stderr, cwd) {
 }
 
 // src/tgsproj.ts
-import { mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname4, join as join4, resolve as resolve3 } from "node:path";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname5, join as join4, resolve as resolve3 } from "node:path";
 var encoder = new TextEncoder;
 var decoder = new TextDecoder;
 function crc32(buf) {
@@ -189513,7 +190873,7 @@ function unpackProject(buf) {
 }
 function readProjectFile(filePath) {
   const abs = resolve3(filePath);
-  const data = readFileSync4(abs);
+  const data = readFileSync5(abs);
   return unpackProject(new Uint8Array(data));
 }
 function unpackProjectToDir(filePath, outDir) {
@@ -189522,14 +190882,14 @@ function unpackProjectToDir(filePath, outDir) {
   const entries = projectToZipEntries(project);
   for (const [name, data] of Object.entries(entries)) {
     const full = join4(outDir, name);
-    mkdirSync4(dirname4(full), { recursive: true });
+    mkdirSync4(dirname5(full), { recursive: true });
     writeFileSync4(full, data);
   }
   return project;
 }
 
 // src/cli.ts
-var VERSION = "1.9.0";
+var VERSION = "1.10.0";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 
@@ -189897,11 +191257,11 @@ ${USAGE}`);
     }
     let filePath = candidate;
     try {
-      if (existsSync3(filePath) && statSync4(filePath).isDirectory()) {
+      if (existsSync4(filePath) && statSync4(filePath).isDirectory()) {
         filePath = join5(filePath, "index.html");
       }
     } catch {}
-    if (!existsSync3(filePath)) {
+    if (!existsSync4(filePath)) {
       response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       response.end("Not found");
       return;
@@ -189911,10 +191271,10 @@ ${USAGE}`);
     let body;
     try {
       if (extension === ".html" || extension === ".htm") {
-        const html = stripFrontMatter(readFileSync5(filePath, "utf8"));
+        const html = stripFrontMatter(readFileSync6(filePath, "utf8"));
         body = injectLiveReload(html);
       } else {
-        body = readFileSync5(filePath);
+        body = readFileSync6(filePath);
       }
     } catch (error) {
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
@@ -190030,7 +191390,7 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
   };
 }
 function collectWatchFiles(root) {
-  if (!existsSync3(root))
+  if (!existsSync4(root))
     return [];
   const st = statSync4(root);
   if (st.isFile())
@@ -190098,7 +191458,7 @@ ${USAGE}`);
   if (watch) {
     const self2 = process.argv[1] ?? fileURLToPath(import.meta.url);
     const childArgs = [self2, "run", input];
-    const watchRoot = dirname5(resolve4(cwd, input));
+    const watchRoot = dirname6(resolve4(cwd, input));
     const runOnce = () => {
       const r = spawnSync(process.execPath, childArgs, { cwd, stdio: "inherit" });
       if (r.error)
@@ -190132,7 +191492,7 @@ ${USAGE}`);
       unpackProjectToDir(resolve4(cwd, input), projectTempDir);
       const mainTgs = join5(projectTempDir, "scripts", "main.tgs");
       const mainTrag = join5(projectTempDir, "scripts", "main.trag");
-      effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
+      effectiveInput = existsSync4(mainTgs) ? mainTgs : mainTrag;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr(`tragc: cannot open project '${input}': ${message}
@@ -190147,7 +191507,7 @@ ${USAGE}`);
   const resolvedInput = resolve4(cwd, effectiveInput);
   let source;
   try {
-    source = readFileSync5(resolvedInput, "utf8");
+    source = readFileSync6(resolvedInput, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${effectiveInput}': ${message}
@@ -190344,7 +191704,7 @@ ${USAGE}`);
       unpackProjectToDir(resolve4(cwd, input), projectTempDir);
       const mainTgs = join5(projectTempDir, "scripts", "main.tgs");
       const mainTrag = join5(projectTempDir, "scripts", "main.trag");
-      effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
+      effectiveInput = existsSync4(mainTgs) ? mainTgs : mainTrag;
       effectiveCwd = projectTempDir;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -190360,7 +191720,7 @@ ${USAGE}`);
   const entryPath = resolve4(cwd, effectiveInput);
   let source;
   try {
-    source = readFileSync5(entryPath, "utf8");
+    source = readFileSync6(entryPath, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${effectiveInput}': ${message}
@@ -190435,7 +191795,7 @@ ${USAGE}`);
     const bunArgs = ["build", entryVirtual, "--compile", "--outfile", outputPath];
     for (const embed of embeds) {
       const embedPath = resolve4(cwd, embed);
-      if (!existsSync3(embedPath)) {
+      if (!existsSync4(embedPath)) {
         stderr(`tragc: embedded file not found '${embed}'
 `);
         return 1;
@@ -190534,7 +191894,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
     return 1;
   }
   const root = resolve4(cwd, target);
-  if (!existsSync3(root)) {
+  if (!existsSync4(root)) {
     stderr(`tragc fmt: cannot read '${target}': no such file or directory
 `);
     return 1;
@@ -190640,7 +192000,7 @@ ${USAGE}`);
         unpackProjectToDir(resolve4(cwd, input), projectTempDir);
         const mainTgs = join5(projectTempDir, "scripts", "main.tgs");
         const mainTrag = join5(projectTempDir, "scripts", "main.trag");
-        effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
+        effectiveInput = existsSync4(mainTgs) ? mainTgs : mainTrag;
       } catch (e) {
         stderr(`tragc: cannot open project '${input}': ${e?.message ?? String(e)}
 `);
@@ -190650,7 +192010,7 @@ ${USAGE}`);
     const resolvedInput = resolve4(cwd, effectiveInput);
     let source;
     try {
-      source = readFileSync5(resolvedInput, "utf8");
+      source = readFileSync6(resolvedInput, "utf8");
     } catch (e) {
       stderr(`tragc: cannot read '${effectiveInput}': ${e?.message ?? String(e)}
 `);
@@ -190684,7 +192044,7 @@ ${USAGE}`);
     });
   };
   start();
-  const watchTarget = dirname5(inputPath);
+  const watchTarget = dirname6(inputPath);
   let timer = null;
   try {
     fsWatch(watchTarget, { recursive: true }, (_event, filename) => {
@@ -190735,7 +192095,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
     target = arg;
   }
   const root = resolve4(cwd, target ?? ".");
-  if (!existsSync3(root)) {
+  if (!existsSync4(root)) {
     stderr(`tragc check: cannot read '${target ?? root}': no such file or directory
 `);
     return 1;
@@ -190784,7 +192144,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
     for (const file of files) {
       let source;
       try {
-        source = readFileSync5(file, "utf8");
+        source = readFileSync6(file, "utf8");
       } catch (e) {
         stderr(`tragc check: cannot read '${file}': ${e?.message ?? String(e)}
 `);
@@ -190811,7 +192171,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
   }
   let source;
   try {
-    source = readFileSync5(root, "utf8");
+    source = readFileSync6(root, "utf8");
   } catch (e) {
     stderr(`tragc check: cannot read '${root}': ${e?.message ?? String(e)}
 `);
@@ -190877,7 +192237,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
       }
     }
   }
-  if (!existsSync3(root)) {
+  if (!existsSync4(root)) {
     stderr(`tragc test: cannot read '${target ?? root}': no such file or directory
 `);
     return 1;
@@ -190895,7 +192255,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
   for (const file of files) {
     let source;
     try {
-      source = readFileSync5(file, "utf8");
+      source = readFileSync6(file, "utf8");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr(`tragc test: cannot read '${file}': ${message}
@@ -191291,7 +192651,7 @@ ${USAGE}`);
   }
   let source;
   try {
-    source = readFileSync5(input, "utf8");
+    source = readFileSync6(input, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -191327,9 +192687,9 @@ ${USAGE}`);
   }
   const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
-    mkdirSync5(dirname5(outputPath), { recursive: true });
+    mkdirSync5(dirname6(outputPath), { recursive: true });
     const code = effectiveSourceMap && result.sourceMap ? result.code + `
-//# sourceMappingURL=` + outputPath.split("/").pop() + `.map
+//# sourceMappingURL=` + basename3(outputPath) + `.map
 ` : result.code;
     writeFileSafe(outputPath, code);
     if (effectiveSourceMap && result.sourceMap)

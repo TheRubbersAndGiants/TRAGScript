@@ -1,5 +1,12 @@
 # TRAGScript Agent Notes
 
+## v1.10.0 notes
+- Language core: `interface` declarations (structural conformance on `implements` and interface-typed vars/params/returns), class `get`/`set` accessors (native ES2022 emit), `defer` statements (block-scope LIFO cleanup via `try/finally`), and fixed-width integer runtime semantics for explicitly-typed `byte`/`int`/`uint`/`long`/`ulong` (wrapping on init/assignment/compound assignment and explicit casts).
+- LSP (`src/lsp.ts`): `textDocument/definition`, `textDocument/references`, `textDocument/rename`, and `textDocument/prepareRename` across current/open/imported `.tgs`/`.trag`/`.tragscript` files.
+- New stdlib modules (browser-safe, registered in `src/stdlib.ts`): `trag/tilemap` (`Lib/tilemap.trag`), `trag/ecs` (`Lib/ecs.trag`), `trag/ai` (`Lib/ai.trag` — A*/FSM/behavior tree/steering + OpenAI-compatible `chatComplete`/`createChatSession` via `fetch`).
+- Version bump: `1.9.1` -> `1.10.0`.
+- `TREE.md` (generated via `make tree`) lists the clean project file tree with line counts; use it for fast navigation before scanning directories.
+
 ## Key modules
 - `src/compiler.ts` — compile/transpile entrypoint (browser-safe build target).
 - `src/cli.ts` — `tragc` CLI (`build`, `serve`, `run`, `app`/`exe`, `repl`, `fmt`, `switch`, `test`, `lsp`).
@@ -10,12 +17,7 @@
 - `src/tgsproj.ts` — pure-TypeScript `.tgsproj` ZIP (store + CRC32) reader/writer.
 - `src/stdlib.ts` — embedded `trag/*` stdlib sources (keep in sync with `Lib/*.trag`).
 
-## v1.9.0 notes
-- `trag/save` (`Lib/save.trag`, embedded in `src/stdlib.ts`): cross-platform key-value persistence. Browser uses `localStorage` (namespaced `tragscript:save:<slot>`); Node/Bun/native fallback stores JSON under `~/.tragscript/saves/<project-or-default>/<slot>.json` with atomic temp+rename writes and conflict detection (mtime/hash guard) to avoid clobbering external writes. Exports `store`/`load`/`remove`/`clear`/`keys` and a `save` namespace object.
-- `trag/bignum` (`Lib/bignum.trag`, embedded): `BigNum` (normalized mantissa/exponent), `big(...)`, `shortNumber(val, decimals=2)` with suffixes `"" K M B T Qa Qi Sx Sp Oc No Dc Ud Dd Td Qad Qid Sxd Spd Ocd Nod Vg Ct` and scientific fallback past centillion.
-- Compiler `.short` helper: `.short` property/call on numeric/bigint/dynamic (and method-named-short instances) lowers to tree-shaken `__trag_short(val, decimals=2)`.
-- Safe file writes: `src/fs-safe.ts` `writeFileSafe()` (atomic temp+rename, optional mtime conflict check) used by `tragc fmt`, `tragc switch --overwrite`, `tragc build`, and lav config/lockfile/scaffold writes.
-- Version bump: `1.8.9` -> `1.9.0`.
+
 
 ## v1.8.9 notes
 - Ambient typed-array/buffer globals: `ArrayBuffer`, `DataView`, `Uint8Array`, `Int8Array`, `Uint16Array`, `Int16Array`, `Uint32Array`, `Int32Array`, `Float32Array`, `Float64Array` pre-registered in checker as ambient types/globals (type annotations resolve; `new ...(...)` works; numeric indexing/member access works as dynamic).

@@ -67,6 +67,19 @@ export interface NullableType {
   inner: Type;
 }
 
+export interface InterfaceTypeMember {
+  name: string;
+  type: Type;
+  optional?: boolean;
+}
+
+export interface InterfaceType {
+  kind: "interface";
+  name: string;
+  id: string;
+  members: Map<string, InterfaceTypeMember>;
+}
+
 export type Type =
   | PrimitiveType
   | StringType
@@ -78,7 +91,8 @@ export type Type =
   | ObjectType
   | FunctionType
   | InstanceType
-  | NullableType;
+  | NullableType
+  | InterfaceType;
 
 function primitive(name: PrimitiveName): PrimitiveType {
   return { kind: "primitive", name };
@@ -147,6 +161,10 @@ export function instanceType(
   id = name,
 ): InstanceType {
   return base ? { kind: "instance", name, id, base } : { kind: "instance", name, id };
+}
+
+export function interfaceType(name: string, members: Map<string, InterfaceTypeMember>, id = name): InterfaceType {
+  return { kind: "interface", name, id, members };
 }
 
 export function nullableType(inner: Type): Type {
@@ -218,6 +236,8 @@ export function typeToString(type: Type): string {
     }
     case "instance":
       return type.name;
+    case "interface":
+      return type.name;
     case "nullable": {
       const inner = typeToString(type.inner);
       return type.inner.kind === "function" ? `(${inner})?` : `${inner}?`;
@@ -251,6 +271,15 @@ export function typesEqual(a: Type, b: Type): boolean {
     }
     case "instance":
       return b.kind === "instance" && a.id === b.id;
+    case "interface": {
+      if (b.kind !== "interface" || a.id !== b.id) return false;
+      if (a.members.size !== b.members.size) return false;
+      for (const [name, m] of a.members) {
+        const o = b.members.get(name);
+        if (!o || !typesEqual(m.type, o.type) || Boolean(m.optional) !== Boolean(o.optional)) return false;
+      }
+      return true;
+    }
     case "nullable":
       return b.kind === "nullable" && typesEqual(a.inner, b.inner);
     default:
@@ -445,6 +474,28 @@ export function isAssignable(
       if (!isAssignable(sourceField, targetField)) return false;
     }
     return true;
+  }
+
+  if (target.kind === "interface") {
+    if (source.kind === "interface") {
+      if (source.id === target.id) return true;
+      for (const [name, member] of target.members) {
+        const got = source.members.get(name);
+        if (!got) return false;
+        if (!isAssignable(got.type, member.type)) return false;
+      }
+      return true;
+    }
+    if (source.kind === "object") {
+      for (const [name, member] of target.members) {
+        const got = source.fields.get(name);
+        if (!got) return false;
+        if (!isAssignable(got, member.type)) return false;
+      }
+      return true;
+    }
+    // instance->interface: handled by checker for structural conformance.
+    return false;
   }
 
   if (source.kind === "instance" && target.kind === "instance") {

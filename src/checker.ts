@@ -35,6 +35,7 @@ import type {
 import { CompileError, suggestionSuffix, type Diagnostic } from "./diagnostics.ts";
 import {
   BOOL,
+  BYTE,
   DOUBLE,
   DYNAMIC,
   ERROR_TYPE,
@@ -44,10 +45,12 @@ import {
   NULL,
   STRING,
   UINT,
+  ULONG,
   VOID,
   arrayType,
   functionType,
   instanceType,
+  interfaceType,
   isAssignable,
   isIntegral,
   isNumeric,
@@ -60,6 +63,7 @@ import {
   typesEqual,
   type FunctionType,
   type InstanceType,
+  type InterfaceType,
   type NullableType,
   type NumericLiteralValue,
   type ObjectType,
@@ -276,6 +280,7 @@ export interface SemanticInfo {
   warnings: CompileWarning[];
   asyncFunctions: Set<AsyncFunctionNode>;
   asyncCalls: Set<CallExpression>;
+  explicitFixedWidth: Set<VarBinding | FieldDeclaration | Parameter>;
 }
 
 export type ExportedBinding =
@@ -1016,6 +1021,7 @@ export class TypeChecker {
     warnings: [],
     asyncFunctions: new Set(),
     asyncCalls: new Set(),
+    explicitFixedWidth: new Set(),
   };
   private readonly asyncCallables: AsyncCallable[] = [];
   private readonly asyncByNode = new Map<AsyncFunctionNode, AsyncCallable>();
@@ -1037,6 +1043,7 @@ export class TypeChecker {
   private readonly structInfoByDeclaration = new Map<StructDeclaration, ClassInfo>();
   private readonly handledTopLevelAmbients = new Set<Statement>();
   private readonly enums = new Map<string, { name: string; variants: Array<{ name: string; fields: Parameter[] }> }>();
+  private readonly interfaces = new Map<string, { name: string; type: InterfaceType; decl: any }>();
   private readonly pendingUnreachable: Array<{ location: SourceLocation; message: string }> = [];
   private programBody: Statement[] = [];
 
@@ -1056,6 +1063,7 @@ export class TypeChecker {
     // Also register ambient classes/functions from prelude as classes? handled by prepareTopLevelAmbients.
     this.prepareImports(program.body, imports, this.globalScope);
     this.prepareEnums(program.body, this.globalScope);
+    this.prepareInterfaces(program.body, this.globalScope);
     this.prepareClasses(program.body, this.globalScope);
     this.prepareTopLevelAmbients(program.body, this.globalScope);
 
@@ -1146,6 +1154,37 @@ export class TypeChecker {
       }
     }
     return exports;
+  }
+
+  private prepareInterfaces(body: Statement[], scope: Scope): void {
+    // Pass 1: register names so they resolve.
+    for (const statement of body as any[]) {
+      if (statement.kind !== "InterfaceDeclaration") continue;
+      const name = statement.name as string;
+      if (!this.interfaces.has(name)) {
+        this.interfaces.set(name, { name, type: interfaceType(name, new Map(), `iface:${name}`), decl: statement });
+      }
+    }
+    // Pass 2: resolve members (classes/enums may not be fully ready, but names resolve).
+    for (const statement of body as any[]) {
+      if (statement.kind !== "InterfaceDeclaration") continue;
+      const name = statement.name as string;
+      const members = new Map<string, any>();
+      const rawMembers = (statement.members ?? statement.methods ?? []) as any[];
+      for (const m of rawMembers) {
+        if (m.kind === "InterfaceField") {
+          const t = m.typeAnnotation ? this.resolveTypeNode(m.typeAnnotation, "value") : DYNAMIC;
+          members.set(m.name, { name: m.name, type: t });
+        } else if (m.kind === "InterfaceMethodSignature") {
+          const params = (m.params ?? []).map((p: any) => p.typeAnnotation ? this.resolveTypeNode(p.typeAnnotation, "value") : DYNAMIC);
+          const ret = m.returnType ? this.resolveTypeNode(m.returnType, "return") : VOID;
+          const minArgs = (m.params ?? []).filter((p:any)=>!p.rest && !p.defaultValue).length;
+          members.set(m.name, { name: m.name, type: functionType(params, ret, minArgs, (m.params??[]).some((p:any)=>p.rest)) });
+        }
+      }
+      const t = interfaceType(name, members, `iface:${name}`);
+      this.interfaces.set(name, { name, type: t, decl: statement });
+    }
   }
 
   private prepareEnums(body: Statement[], scope: Scope): void {
@@ -1657,6 +1696,42 @@ export class TypeChecker {
   private prepareClassMembers(info: ClassInfo): void {
     for (const member of info.declaration.members) {
       switch (member.kind) {
+        case "AccessorDeclaration": {
+          const isStatic = !!(member as any).static;
+          const fieldMap = isStatic ? info.staticFields : info.fields;
+          const methodMap = isStatic ? info.staticMethods : info.methods;
+          const acc = member as any;
+          const name = acc.name as string;
+          if (acc.accessor === "get") {
+            const ret = acc.returnType ? this.resolveTypeNode(acc.returnType, "return") : DYNAMIC;
+            const existing = fieldMap.get(name);
+            if (existing && (existing as any)._accessor) {
+              // merge with setter
+              (existing as any).type = ret;
+              (existing as any)._hasGet = true;
+              if (!(existing as any)._hasSet) existing.mutable = false;
+            } else if (fieldMap.has(name)) {
+              this.addError(member.span.start, `Duplicate field '${name}' in class '${info.name}'`);
+            } else {
+              fieldMap.set(name, { name, type: ret, mutable: false, declaration: member as any, owner: info, visibility: normalizeVisibility((member as any).visibility), _accessor: true, _hasGet: true, _hasSet: false } as any);
+            }
+          } else {
+            // set
+            const paramType = (acc.params && acc.params[0] && acc.params[0].typeAnnotation) ? this.resolveTypeNode(acc.params[0].typeAnnotation, "value") : DYNAMIC;
+            const existing = fieldMap.get(name);
+            if (existing && (existing as any)._accessor) {
+              (existing as any)._hasSet = true;
+              existing.mutable = true;
+              // if no getter type, use setter param type
+              if (!(existing as any)._hasGet) (existing as any).type = paramType;
+            } else if (fieldMap.has(name)) {
+              this.addError(member.span.start, `Duplicate field '${name}' in class '${info.name}'`);
+            } else {
+              fieldMap.set(name, { name, type: paramType, mutable: true, declaration: member as any, owner: info, visibility: normalizeVisibility((member as any).visibility), _accessor: true, _hasGet: false, _hasSet: true } as any);
+            }
+          }
+          break;
+        }
         case "FieldDeclaration": {
           const fieldMap = member.static ? info.staticFields : info.fields;
           const methodMap = member.static ? info.staticMethods : info.methods;
@@ -1710,10 +1785,13 @@ export class TypeChecker {
             break;
           }
           if (fieldMap.has(member.name)) {
-            this.addError(
-              member.span.start,
-              `Class '${info.name}' already has a field named '${member.name}'`,
-            );
+            const existing: any = fieldMap.get(member.name);
+            if (!existing || !(existing as any)._accessor) {
+              this.addError(
+                member.span.start,
+                `Class '${info.name}' already has a field named '${member.name}'`,
+              );
+            }
           }
           const params = this.prepareParameterTypes(member.params);
           let returnType: Type = DYNAMIC;
@@ -1845,6 +1923,22 @@ export class TypeChecker {
         case "ConstructorDeclaration":
           this.checkConstructorMember(info, member, scope);
           break;
+        case "AccessorDeclaration":
+          this.checkAccessorMember(info, member as any, scope);
+          break;
+      }
+    }
+
+    // Implements conformance (structural)
+    const implNames = (info.declaration as any).implementsNames as string[] | undefined;
+    if (implNames && implNames.length > 0) {
+      for (const ifaceName of implNames) {
+        const iface = this.interfaces.get(ifaceName);
+        if (!iface) {
+          this.addError(info.declaration.span.start, `Unknown interface '${ifaceName}' in implements clause of '${info.name}'`);
+          continue;
+        }
+        this.checkClassImplementsInterface(info, iface.type, info.declaration.span.start);
       }
     }
 
@@ -1862,6 +1956,83 @@ export class TypeChecker {
 
     info.analyzing = false;
     info.analyzed = true;
+  }
+
+  private classMemberType(info: ClassInfo, name: string): Type | undefined {
+    let cur: ClassInfo | undefined = info;
+    while (cur) {
+      const m = cur.methods.get(name);
+      if (m) return functionType(m.signature.params, m.signature.returnType, m.signature.minArgs, m.signature.rest);
+      const f = cur.fields.get(name);
+      if (f) return f.type;
+      cur = cur.base;
+    }
+    return undefined;
+  }
+
+  private checkClassImplementsInterface(info: ClassInfo, iface: InterfaceType, at: SourceLocation): void {
+    for (const [name, member] of iface.members) {
+      const actual = this.classMemberType(info, name);
+      if (!actual) {
+        this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': missing member '${name}'`);
+        continue;
+      }
+      if (!isAssignable(actual, member.type) && !isAssignable(member.type, actual)) {
+        // be lenient for methods (return/param variance handled loosely), but flag obvious mismatches
+        if (member.type.kind === 'function' && actual.kind === 'function') {
+          // check return assignability and arity
+          const want = member.type as FunctionType;
+          const got = actual as FunctionType;
+          if (got.minArgs > want.params.length) {
+            this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': member '${name}' has incompatible signature`);
+          }
+          // allow return type dynamic/compatible
+          if (want.returnType.kind !== 'void' && want.returnType.kind !== 'dynamic' && got.returnType.kind !== 'dynamic' && !isAssignable(got.returnType, want.returnType)) {
+            this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': member '${name}' has incompatible return type '${typeToString(got.returnType)}' (expected '${typeToString(want.returnType)}')`);
+          }
+        } else if (!isAssignable(actual, member.type)) {
+          this.addError(at, `Class '${info.name}' does not implement interface '${iface.name}': member '${name}' has type '${typeToString(actual)}' (expected '${typeToString(member.type)}')`);
+        }
+      }
+    }
+  }
+
+  private isInterfaceCompatible(source: Type, target: InterfaceType): boolean {
+    if (source.kind === 'dynamic' || source.kind === 'error') return true;
+    if (source.kind === 'interface') {
+      for (const [name, member] of target.members) {
+        const got = source.members.get(name);
+        if (!got) return false;
+        if (!isAssignable(got.type, member.type) && !isAssignable(member.type, got.type)) return false;
+      }
+      return true;
+    }
+    if (source.kind === 'object') {
+      for (const [name, member] of target.members) {
+        const got = source.fields.get(name);
+        if (!got) return false;
+        if (!isAssignable(got, member.type)) return false;
+      }
+      return true;
+    }
+    if (source.kind === 'instance') {
+      const classInfo = this.classes.get(source.id) ?? this.classByBindingName.get(source.name);
+      if (!classInfo) return true; // unknown, be permissive
+      for (const [name, member] of target.members) {
+        const actual = this.classMemberType(classInfo, name);
+        if (!actual) return false;
+        if (member.type.kind === 'function' && actual.kind === 'function') {
+          // loose method check
+          continue;
+        }
+        if (!isAssignable(actual, member.type) && !(member.type.kind==='dynamic') && !(actual.kind==='dynamic')) {
+          // allow number compat
+          if (!(isNumeric(actual as any) && isNumeric(member.type as any))) return false;
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   private checkFieldMember(info: ClassInfo, member: FieldDeclaration, scope: Scope): void {
@@ -1967,6 +2138,52 @@ export class TypeChecker {
     this.functionStack.pop();
     this.thisStack.pop();
     this.loopDepth = savedLoopDepth;
+  }
+
+  private checkAccessorMember(info: ClassInfo, member: any, scope: Scope): void {
+    const paramResult = this.checkParameters(member.params ?? [], scope);
+    const isGetter = member.accessor === "get";
+    if (isGetter) {
+      if ((member.params ?? []).length !== 0) {
+        this.addError(member.span.start, `Getter '${member.name}' must not have parameters`);
+      }
+    } else {
+      if ((member.params ?? []).length !== 1) {
+        this.addError(member.span.start, `Setter '${member.name}' must have exactly one parameter`);
+      }
+    }
+    let explicitReturnType: Type | undefined;
+    if (isGetter) {
+      explicitReturnType = member.returnType ? this.resolveTypeNode(member.returnType, "return") : DYNAMIC;
+    } else {
+      // setter return type is void-ish; ignore/validate if present
+      if (member.returnType) {
+        const rt = this.resolveTypeNode(member.returnType, "return");
+        if (rt.kind !== "void" && rt.kind !== "dynamic" && rt.kind !== "error") {
+          // allow but not required
+        }
+      }
+      explicitReturnType = VOID;
+    }
+    const context: CallableContext = {
+      kind: "method",
+      name: `${member.accessor} ${member.name}`,
+      className: info.name,
+      explicitReturnType,
+      inferredReturnTypes: [],
+      sawBareReturn: false,
+    };
+    const savedLoopDepth = this.loopDepth;
+    this.loopDepth = 0;
+    this.thisStack.push({ classInfo: info, kind: "method", isStatic: !!member.static });
+    this.functionStack.push(context);
+    this.checkBlockContents(member.body, paramResult.scope);
+    this.functionStack.pop();
+    this.thisStack.pop();
+    this.loopDepth = savedLoopDepth;
+    if (isGetter) {
+      this.finalizeCallable(context, blockDefinitelyReturns(member.body), member.span, true);
+    }
   }
 
   private checkMethodMember(info: ClassInfo, member: MethodDeclaration, scope: Scope): void {
@@ -2269,6 +2486,9 @@ export class TypeChecker {
 
         const enumInfo = this.enums.get(normalizedName);
         if (enumInfo) return instanceType(enumInfo.name, undefined, `enum:${enumInfo.name}`);
+
+        const iface = this.interfaces.get(normalizedName);
+        if (iface) return iface.type;
 
         const browserType = browserTypeForName(normalizedName);
         if (browserType) return browserType;
@@ -3131,10 +3351,15 @@ export class TypeChecker {
         bindingType = annotatedType;
         if (binding.initializer && initializerType) {
           const literal = numericLiteralOf(binding.initializer);
+          const fixedTarget = annotatedType.kind === 'primitive' && ['byte','int','uint','long','ulong'].includes((annotatedType as any).name);
+          const numericWrapOk = fixedTarget && initializerType.kind === 'primitive' && (initializerType as any).name !== 'bool';
+          const ok = annotatedType.kind === 'interface'
+            ? this.isInterfaceCompatible(initializerType, annotatedType)
+            : (numericWrapOk || isAssignable(initializerType, annotatedType, literal));
           if (
             initializerType.kind !== "error" &&
             annotatedType.kind !== "error" &&
-            !isAssignable(initializerType, annotatedType, literal)
+            !ok
           ) {
             this.addError(
               binding.initializer.span.start,
@@ -3149,6 +3374,12 @@ export class TypeChecker {
       }
 
       this.info.bindingTypes.set(binding, bindingType);
+      if (binding.typeAnnotation) {
+        const at = this.resolveTypeNode(binding.typeAnnotation, "value");
+        if (at.kind === "primitive" && ["byte","int","uint","long","ulong"].includes((at as any).name)) {
+          this.info.explicitFixedWidth.add(binding);
+        }
+      }
 
       if (binding.pattern) {
         this.checkBindingPattern(binding.pattern, bindingType, scope, statement.declarationKind);
@@ -3562,7 +3793,7 @@ export class TypeChecker {
         } else if (
           bodyType.kind !== "error" &&
           explicitReturnType.kind !== "error" &&
-          !isAssignable(bodyType, explicitReturnType, numericLiteralOf(expr.expressionBody))
+          (explicitReturnType.kind === 'interface' ? !this.isInterfaceCompatible(bodyType, explicitReturnType as any) : !isAssignable(bodyType, explicitReturnType, numericLiteralOf(expr.expressionBody)))
         ) {
           this.addError(
             expr.expressionBody.span.start,
@@ -3746,11 +3977,11 @@ export class TypeChecker {
       } else if (
         valueType.kind !== "error" &&
         context.explicitReturnType.kind !== "error" &&
-        !isAssignable(
+        (context.explicitReturnType.kind === 'interface' ? !this.isInterfaceCompatible(valueType, context.explicitReturnType as any) : !isAssignable(
           valueType,
           context.explicitReturnType,
           numericLiteralOf(statement.value),
-        )
+        ))
       ) {
         this.addError(
           statement.value.span.start,
@@ -3887,7 +4118,8 @@ export class TypeChecker {
           : signature.params[i]!;
       if (argType.kind === "error" || paramType.kind === "error") continue;
       const argExpr = args[i]!;
-      if (!isAssignable(argType, paramType, numericLiteralOf(argExpr))) {
+      const argOk = paramType.kind === 'interface' ? this.isInterfaceCompatible(argType, paramType as any) : isAssignable(argType, paramType, numericLiteralOf(argExpr));
+      if (!argOk) {
         const hintSuffix = extraHint ? `. ${extraHint}` : "";
         this.addError(
           argExpr.span.start,
@@ -4367,6 +4599,40 @@ export class TypeChecker {
         callee.property,
         callee.propertySpan,
       );
+    }
+
+    if (receiverType.kind === "interface") {
+      const member = receiverType.members.get(callee.property);
+      if (!member) {
+        this.checkUntypedArguments(expr.args, scope);
+        this.addError(
+          callee.propertySpan.start,
+          `Type '${receiverType.name}' has no method '${callee.property}'${suggestionSuffix(callee.property, receiverType.members.keys())}`,
+        );
+        return ERROR_TYPE;
+      }
+      if (member.type.kind === "function") {
+        // method call
+        const sig = member.type as FunctionType;
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        // basic arity/type check
+        const min = sig.minArgs ?? sig.params.length;
+        if (argTypes.length < min || (!sig.rest && argTypes.length > sig.params.length)) {
+          this.addError(expr.span.start, `Method '${receiverType.name}.${callee.property}' expects ${min} to ${sig.params.length} argument(s), but got ${argTypes.length}`);
+        }
+        for (let i = 0; i < Math.min(argTypes.length, sig.params.length); i++) {
+          const pt = sig.params[i]!;
+          const at = argTypes[i]!;
+          if (at.kind !== "error" && pt.kind !== "error") {
+            const ok = pt.kind === "interface" ? this.isInterfaceCompatible(at, pt as any) : isAssignable(at, pt);
+            if (!ok) this.addError(expr.args[i]!.span.start, `Argument ${i + 1} to ${receiverType.name}.${callee.property} must be of type '${typeToString(pt)}', but got '${typeToString(at)}'`);
+          }
+        }
+        return sig.returnType;
+      }
+      // field that is callable? treat as value call
+      this.checkUntypedArguments(expr.args, scope);
+      return this.checkMemberValueCall(member.type, expr, scope, `${receiverType.name}.${callee.property}`, callee.propertySpan);
     }
 
     if (receiverType.kind === "dynamic") {
@@ -5014,6 +5280,19 @@ export class TypeChecker {
           return DYNAMIC;
         }
         // v0.6 builtins
+        const fixedCast = new Set(["byte","Byte","int","Int","uint","UInt","long","Long","ulong","ULong","i32","u32","i64","u64"]);
+        if (fixedCast.has(name)) {
+          this.checkUntypedArguments(expr.args, scope);
+          if (expr.args.length !== 1) {
+            this.addError(expr.span.start, `Cast '${name}' expects 1 argument, but got ${expr.args.length}`);
+          }
+          this.info.callTargets.set(expr, { kind: "builtinCast" } as any);
+          if (name === "byte" || name === "Byte") return BYTE;
+          if (name === "int" || name === "Int" || name === "i32") return INT;
+          if (name === "uint" || name === "UInt" || name === "u32") return UINT;
+          if (name === "long" || name === "i64" || name === "Long") return LONG;
+          return ULONG;
+        }
         const builtin1 = new Set(["hex","unhex","base32","unbase32","base58","unbase58","base64","unbase64","base64Decode","base64url","unbase64url","pp","dbg","Some","None","Ok","Err"]);
         const asyncBuiltins = new Set(["sha1","sha256","sha512","aesEncrypt","aesDecrypt"]);
         if (builtin1.has(name) || asyncBuiltins.has(name)) {
@@ -5190,8 +5469,8 @@ export class TypeChecker {
           return this.recordExpression(expr, ERROR_TYPE);
         }
         if (value > LONG_MAX_BIGINT) {
-          this.addError(expr.span.start, `Integer literal '${expr.raw}' is out of range for 'long'`);
-          return this.recordExpression(expr, ERROR_TYPE);
+          // Allow oversized integer literals; fixed-width targets apply runtime wrapping.
+          return this.recordExpression(expr, LONG);
         }
         const type = value <= INT_MAX_BIGINT ? INT : LONG;
         return this.recordExpression(expr, type);
@@ -5821,6 +6100,18 @@ export class TypeChecker {
       return ERROR_TYPE;
     }
 
+    if (objectTypeValue.kind === "interface") {
+      const member = objectTypeValue.members.get(expr.property);
+      if (!member) {
+        this.addError(
+          expr.propertySpan.start,
+          `Type '${objectTypeValue.name}' has no property '${expr.property}'${suggestionSuffix(expr.property, objectTypeValue.members.keys())}`,
+        );
+        return ERROR_TYPE;
+      }
+      return member.type;
+    }
+
     if ((objectTypeValue as any).kind === "primitive" && (objectTypeValue as any).name !== "bool") {
       if (expr.property === "short") {
         this.info.memberTargets.set(expr, { kind: "numericShort" });
@@ -6326,11 +6617,24 @@ export class TypeChecker {
     }
 
     if (statement.operator === "=") {
-      if (!isAssignable(valueType, targetInfo.type, numericLiteralOf(statement.value))) {
-        this.addError(
-          statement.span.start,
-          `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,
-        );
+      const targetType = targetInfo.type;
+      if (targetType.kind === 'interface') {
+        if (!this.isInterfaceCompatible(valueType, targetType)) {
+          this.addError(
+            statement.span.start,
+            `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,
+          );
+        }
+      } else {
+        const fixedTarget = targetType.kind === 'primitive' && ['byte','int','uint','long','ulong'].includes((targetType as any).name);
+        const numericWrapOk = fixedTarget && valueType.kind === 'primitive' && (valueType as any).name !== 'bool';
+        const ok = numericWrapOk || isAssignable(valueType, targetType, numericLiteralOf(statement.value));
+        if (!ok) {
+          this.addError(
+            statement.span.start,
+            `Cannot assign value of type '${typeToString(valueType)}' to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,
+          );
+        }
       }
       if (statement.target.kind === "Identifier") {
         const symbol = scope.lookup(statement.target.name);
@@ -6351,7 +6655,9 @@ export class TypeChecker {
     );
     if (resultType.kind !== "error") {
       const targetType = (targetInfo.type.kind === "null" && (statement.operator === "??=" || statement.operator === "||=")) ? DYNAMIC : targetInfo.type;
-      if (!isAssignable(resultType, targetType)) {
+      const fixedTarget = targetType.kind === 'primitive' && ['byte','int','uint','long','ulong'].includes((targetType as any).name);
+      const numericWrapOk = fixedTarget && resultType.kind === 'primitive' && (resultType as any).name !== 'bool';
+      if (!(numericWrapOk || isAssignable(resultType, targetType))) {
         this.addError(
           statement.span.start,
           `Result of '${statement.operator}' has type '${typeToString(resultType)}', which cannot be assigned to '${targetInfo.label}' of type '${typeToString(targetInfo.type)}'`,

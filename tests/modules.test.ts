@@ -155,7 +155,7 @@ describe("TRAGScript modules", () => {
     expect(result.code).toContain('import { answer, add } from "./lib.js";');
     expect(result.code).toContain('import * as Geo from "./geometry.js";');
     expect(result.code).toContain("const point = new Geo.Point(2, 3);");
-    expect(result.code).toContain("const viaNamespace = Geo.twice(5);");
+    expect(result.code).toContain("const viaNamespace = ((Geo.twice(5)) | 0);");
 
     const out = join(dir, "out.js");
     const moduleDir = join(dir, "modules.trag");

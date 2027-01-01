@@ -4,6 +4,16 @@ TRAGScript is a web scripting language from *The Rubbers and Giants*. This repos
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
 
+## v1.10.0
+
+- **Interfaces & structural typing:** `interface` declarations (`interface Drawable { function draw(): void; x: double }`) with structural conformance checked on `implements` and interface-typed vars/params/returns; interfaces are erased in JS/TS output.
+- **Class accessors:** `get` / `set` accessors (`get area(): double { ... }`, `set width(v: double) { ... }`) type-checked and emitted as native ES2022 accessors.
+- **`defer`:** `defer` statements (`defer cleanup()` / `defer { ... }`) run at block/function scope exit in LIFO order (lowered via `try/finally`), including on `return`/`throw`.
+- **Fixed-width integer runtime semantics:** explicit `byte`/`int`/`uint`/`long`/`ulong` targets apply wrapping on initialization, assignment, compound assignment, and explicit casts (`byte` mask, `int` 32-bit signed, `uint` 32-bit unsigned, `long`/`ulong` 64-bit wrapping).
+- **LSP navigation:** `tragc lsp` supports `textDocument/definition`, `textDocument/references`, `textDocument/rename`, and `textDocument/prepareRename` across current/open/imported `.tgs`/`.trag`/`.tragscript` files.
+- **New stdlibs:** `trag/tilemap` (`TileMap`, collision/visibility helpers, CSV loading), `trag/ecs` (`World` entity/component/system), `trag/ai` (A* pathfinding, `StateMachine`, behavior trees, 2D steering, and OpenAI-compatible `chatComplete`/`createChatSession` via `fetch`).
+- **Tooling:** `make tree` generates `TREE.md` (project file tree + line counts for AI/code navigation).
+
 ## v1.8.7
 
 - **Ambient typed arrays & `DataView`:** `ArrayBuffer`, `DataView`, `Uint8Array`, `Int8Array`, `Uint16Array`, `Int16Array`, `Uint32Array`, `Int32Array`, `Float32Array`, and `Float64Array` are pre-registered as ambient globals/types in the checker. Supports `new Uint8Array(len)`, `new Int16Array(len)`, `new Float32Array(len)`, `new DataView(buf.buffer)`, numeric indexing `arr[i]` (read & write), `.length`, `.buffer`, `.set(...)`, `.subarray(...)`, `.slice(...)`, and `DataView` methods (`setUint32`, `setInt16`, `setUint16`, `getUint32`, `getInt16`, `getUint16`).
@@ -389,6 +399,9 @@ v1.4.0 focuses on standalone desktop/CLI workflows, better diagnostics, and a la
   - `trag/collections` — `Stack`, `Queue`, `Counter`, `chunk`, `zip`, `rangeList`.
   - `trag/gui` — Tcl/Tk `wish`-backed `Window(title, width, height)` with `.label`, `.button`, `.input`, `.checkbox`, `.canvas(width, height)` (`.rect`, `.oval`, `.line`, `.text`, `.clear`), `.alert`, `.setTitle`, `.close`, and `.run`. Install Tk (`brew install tcl-tk` on macOS or `apt install tk` on Debian/Ubuntu); a missing `wish` produces a clear install hint.
   - `trag/synth` — browser-safe zero-dependency chiptune/Web Audio synth: `noteToFreq`, `parseScore`, `renderWav` (16-bit mono PCM WAV), `playChiptune` (AudioContext with graceful headless fallback), and `DEMO_ARPEGGIO`.
+  - `trag/tilemap` — browser-safe `TileMap` for tile grids: `setTile/getTile/isSolid/worldToTile/tileToWorld/collidesRect/fromCsv/forEachVisible`.
+  - `trag/ecs` — lightweight browser-safe ECS `World`: `spawn/destroy/add/get/has/remove/query/addSystem/update`.
+  - `trag/ai` — browser-safe game AI (`astar`, `StateMachine`, `BehaviorTree`/`Selector`/`Sequence`/`Condition`/`Action`, `steeringSeek/Flee/Arrive`) and LLM helpers (`chatComplete`, `createChatSession`) using OpenAI-compatible `/v1/chat/completions` endpoints via `fetch` (custom `baseUrl`, `model`, `apiKey` / `OPENAI_API_KEY`).
 - **Browser safety retained:** Runtime-only Node modules use dynamic built-in lookups, so `src/compiler.ts` still bundles for browsers without static Node imports, and all library sources are embedded for offline/browser resolution.
 
 ## v1.3.0
@@ -471,7 +484,7 @@ v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1
 - **Built-ins:** `trace`, `puts`, and `print` compile to `console.log`. The compiler itself bundles for browsers without Node built-ins, so the browser playground can run without a server.
 - **Diagnostics:** Errors report `file:line:column: error: message` with the offending source line and a `^` caret, plus actionable Levenshtein suggestions (`(Did you mean '<closest>'?)` within distance 3) and tailored hints for common mistakes. Compilation emits inline source maps by default, and `tragc run` prints source-mapped runtime frames with the original `.trag` snippet. Ambient `declare` is idempotent for already-registered globals.
 
-Not yet implemented: interfaces in TRAGScript source, getters/setters, `defer`, and fixed-width integer runtime semantics.
+See also `TREE.md` for a generated file/line-count map of the codebase.
 
 ## Syntax highlighting
 

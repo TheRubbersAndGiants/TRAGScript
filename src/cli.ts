@@ -15,7 +15,7 @@ import {
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildProject,
@@ -41,7 +41,7 @@ import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.9.0";
+const VERSION = "1.10.0";
 
 const USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
@@ -1792,7 +1792,7 @@ export function main(argv: string[], io: CliIo = {}): number {
   const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
     mkdirSync(dirname(outputPath), { recursive: true });
-    const code = (effectiveSourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + outputPath.split("/").pop() + ".map\n") : result.code;
+    const code = (effectiveSourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + basename(outputPath) + ".map\n") : result.code;
     writeFileSafe(outputPath, code);
     if (effectiveSourceMap && result.sourceMap) writeFileSafe(outputPath + ".map", result.sourceMap);
   } catch (error) {
