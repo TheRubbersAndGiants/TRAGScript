@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/TheRubbersAndGiants/TRAGScript"><img src="https://img.shields.io/badge/version-v1.10.0-e11d48?style=flat-square&labelColor=232020" alt="Version v1.10.0" /></a>
-    <a href="https://www.npmjs.com/package/tragscript"><img src="https://img.shields.io/npm/v/tragscript?style=flat-square&label=npm&labelColor=232020&color=BFAFAF" alt="npm" /></a>
+    <a href="https://npm.io/package/tragscript"><img src="https://img.shields.io/npm/v/tragscript?style=flat-square&label=npm&labelColor=232020&color=BFAFAF" alt="npm" /></a>
     <a href="https://marketplace.visualstudio.com/items?itemName=SunlitGold.tragscript-language"><img src="https://img.shields.io/badge/VS%20Code-Extension-5c4949?style=flat-square&labelColor=232020" alt="VS Code Extension" /></a>
     <a href="#standard-library"><img src="https://img.shields.io/badge/stdlib-36%20modules-BFAFAF?style=flat-square&labelColor=232020" alt="36 Stdlib Modules" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-5c4949?style=flat-square&labelColor=232020" alt="License MIT" /></a>
