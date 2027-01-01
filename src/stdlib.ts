@@ -35,6 +35,8 @@ import contractSource from "../Lib/contract.trag" with { type: "text" };
 import sbmSource from "../Lib/sbm.trag" with { type: "text" };
 import vectorSource from "../Lib/vector.trag" with { type: "text" };
 import synthSource from "../Lib/synth.trag" with { type: "text" };
+import saveSource from "../Lib/save.trag" with { type: "text" };
+import bignumSource from "../Lib/bignum.trag" with { type: "text" };
 
 /** Keys are `Lib`-relative module paths without `.trag`/`.tragscript`. */
 export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
@@ -69,6 +71,8 @@ export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
   ["sbm", sbmSource],
   ["vector", vectorSource],
   ["synth", synthSource],
+  ["save", saveSource],
+  ["bignum", bignumSource],
 ]);
 
 export const EMBEDDED_LIBRARY_NAMES: readonly string[] = [...EMBEDDED_LIBRARY_SOURCES.keys()];

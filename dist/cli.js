@@ -167701,34 +167701,95 @@ var require_dist2 = __commonJS(function(exports) {
 // src/cli.ts
 import {
   existsSync as existsSync3,
-  mkdirSync as mkdirSync4,
+  mkdirSync as mkdirSync5,
   mkdtempSync,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync4,
+  readFileSync as readFileSync5,
   readSync,
   realpathSync,
   rmSync,
-  statSync as statSync3,
-  watch as fsWatch,
-  writeFileSync as writeFileSync4
+  statSync as statSync4,
+  watch as fsWatch
 } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname as dirname4, extname as extname2, join as join4, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
+import { dirname as dirname5, extname as extname2, join as join5, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/build.ts
 import {
   existsSync,
-  mkdirSync,
-  readFileSync,
+  mkdirSync as mkdirSync2,
+  readFileSync as readFileSync2,
   readdirSync,
-  statSync,
-  writeFileSync
+  statSync as statSync2
 } from "node:fs";
+
+// src/fs-safe.ts
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+class FileWriteConflictError extends Error {
+  constructor(filePath) {
+    super(`Refusing to overwrite '${filePath}' because it changed on disk since it was read. ` + `Re-read the file and re-apply your changes.`);
+    this.name = "FileWriteConflictError";
+  }
+}
+function formatWriteError(filePath, error) {
+  const err = error;
+  const code = err?.code ? ` [${err.code}]` : "";
+  const detail = err?.message ?? String(error);
+  return `Failed to write '${filePath}'${code}: ${detail}`;
+}
+function assertNotModified(filePath, expectedMtimeMs) {
+  if (expectedMtimeMs === undefined)
+    return;
+  let stat;
+  try {
+    stat = statSync(filePath);
+  } catch (error) {
+    const err = error;
+    if (err?.code === "ENOENT") {
+      throw new FileWriteConflictError(filePath);
+    }
+    throw new Error(formatWriteError(filePath, error));
+  }
+  if (Math.abs(stat.mtimeMs - expectedMtimeMs) > 0.0001) {
+    throw new FileWriteConflictError(filePath);
+  }
+}
+function writeFileSafe(filePath, content, expectedMtimeMs) {
+  const dir = dirname(filePath);
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    throw new Error(formatWriteError(filePath, error));
+  }
+  assertNotModified(filePath, expectedMtimeMs);
+  const tmp = join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}-${filePath.split("/").pop() ?? "file"}`);
+  try {
+    writeFileSync(tmp, content, "utf8");
+    assertNotModified(filePath, expectedMtimeMs);
+    renameSync(tmp, filePath);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    if (error instanceof FileWriteConflictError)
+      throw error;
+    throw new Error(formatWriteError(filePath, error));
+  }
+}
+function readFileWithMtime(filePath) {
+  const content = readFileSync(filePath, "utf8");
+  const stat = statSync(filePath);
+  return { content, mtimeMs: stat.mtimeMs };
+}
+
+// src/build.ts
 import { createHash } from "node:crypto";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname as dirname2, join as join2, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // node_modules/sass/sass.node.mjs
@@ -171373,6 +171434,14 @@ class TypeChecker {
       this.addError(callee.propertySpan.start, `Array has no method '${callee.property}'${suggestionSuffix(callee.property, [...ARRAY_METHOD_NAMES, ...Object.values({ each: "each", forEach: "forEach", map: "map", collect: "collect", select: "select", filter: "filter" })])}`);
       return ERROR_TYPE;
     }
+    if (receiverType.kind === "primitive" && receiverType.name !== "bool" && callee.property === "short") {
+      this.info.callTargets.set(expr, { kind: "numericShort" });
+      const argTypes = this.checkUntypedArguments(expr.args, scope);
+      if (argTypes.length > 1) {
+        this.addError(expr.span.start, `Method '.short' expects 0 to 1 arguments, but got ${argTypes.length}`);
+      }
+      return STRING;
+    }
     if (receiverType.kind === "instance") {
       const info = this.classes.get(receiverType.id);
       if (!info) {
@@ -171432,6 +171501,14 @@ class TypeChecker {
       return this.checkMemberValueCall(fieldType, expr, scope, callee.property, callee.propertySpan);
     }
     if (receiverType.kind === "dynamic") {
+      if (callee.property === "short") {
+        this.info.callTargets.set(expr, { kind: "numericShort" });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (argTypes.length > 1) {
+          this.addError(expr.span.start, `Method '.short' expects 0 to 1 arguments, but got ${argTypes.length}`);
+        }
+        return STRING;
+      }
       const ambiguousArrayNames = new Set(["sum", "min", "max", "average", "sample", "tally", "flatten"]);
       if ((isArrayAliasName(callee.property) || isArrayHelperName(callee.property)) && !(callee.object.kind === "Identifier" && callee.object.name === "Math") && !ambiguousArrayNames.has(callee.property)) {
         const name = callee.property;
@@ -172282,6 +172359,10 @@ class TypeChecker {
       return nullableType(innerType);
     }
     if (objectTypeValue.kind === "dynamic") {
+      if (expr.property === "short") {
+        this.info.memberTargets.set(expr, { kind: "numericShort" });
+        return STRING;
+      }
       const ambiguousArrayNames = new Set(["sum", "min", "max", "average", "sample", "tally", "flatten"]);
       if (ARRAY_ZERO_ARG_NAMES.has(expr.property) && !(expr.object.kind === "Identifier" && expr.object.name === "Math") && !ambiguousArrayNames.has(expr.property)) {
         this.info.memberTargets.set(expr, {
@@ -172333,6 +172414,10 @@ class TypeChecker {
       const method = this.findMethod(info, expr.property);
       if (method) {
         this.checkMemberVisibility(method.owner, method.visibility, expr.property, expr.propertySpan);
+        if (expr.property === "short" && method.signature.minArgs === 0 && method.signature.params.length <= 1) {
+          this.info.memberTargets.set(expr, { kind: "numericShort" });
+          return STRING;
+        }
         this.addError(expr.propertySpan.start, `Method '${objectTypeValue.name}.${expr.property}' must be called`);
         return ERROR_TYPE;
       }
@@ -172430,6 +172515,10 @@ class TypeChecker {
       return ERROR_TYPE;
     }
     if (objectTypeValue.kind === "primitive" && objectTypeValue.name !== "bool") {
+      if (expr.property === "short") {
+        this.info.memberTargets.set(expr, { kind: "numericShort" });
+        return STRING;
+      }
       if (["times", "upto", "downto", "toBase", "hex", "base64", "base64url", "base32", "base58", "sha1", "sha256", "sha512"].includes(expr.property))
         return DYNAMIC;
     }
@@ -175315,7 +175404,8 @@ var HELPER_ORDER = [
   "base64UrlDecode",
   "shaHex",
   "aesEncrypt",
-  "aesDecrypt"
+  "aesDecrypt",
+  "short"
 ];
 var SORT_HELPER_KEYS = {
   alphabeticalsort: "quicksort",
@@ -175375,6 +175465,43 @@ var ARRAY_CALL_ZERO = new Set([
 ]);
 function helperText(key, name) {
   const lines = {
+    short: [
+      `function ${name}(val, decimals = 2) {`,
+      "  const d = Math.max(0, Math.min(12, Number(decimals) | 0));",
+      '  const suffixes = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod", "Vg", "Ct"];',
+      "  const trim = (s) => { let out = String(s); while (out.includes('.') && (out.endsWith('0') || out.endsWith('.'))) { if (out.endsWith('.')) { out = out.slice(0, -1); break; } out = out.slice(0, -1); } return out; };",
+      "  const fromAny = (v) => {",
+      "    if (v && typeof v === 'object' && typeof v.mantissa === 'number' && typeof v.exponent === 'number') { return { m: Number(v.mantissa), e: Number(v.exponent) | 0 }; }",
+      "    if (typeof v === 'bigint') { v = v.toString(); }",
+      "    if (typeof v === 'string') {",
+      "      const s = v.trim(); if (!s) return { m: 0, e: 0 };",
+      "      const m = s.match(/^([+\\-])?(?:([0-9]+(?:\\.[0-9]+)?|\\.[0-9]+))(?:e([+\\-]?[0-9]+))?$/i);",
+      "      if (m) {",
+      "        const sign = m[1] === '-' ? -1 : 1;",
+      "        const body = m[2]; const ee = m[3] ? parseInt(m[3], 10) : 0;",
+      "        const parts = body.split('.'); const intPart = (parts[0] || '0').replace(/^0+(?=\\d)/, ''); const frac = parts[1] || '';",
+      "        const digits = (intPart === '' ? '0' : intPart) + frac; const sig = digits.replace(/^0+/, '');",
+      "        if (!sig) return { m: 0, e: 0 };",
+      "        let exp = intPart.length > 0 ? intPart.length - 1 : -( (frac.match(/^0*/) || [''])[0].length + 1 );",
+      "        const man = parseFloat(sig[0] + (sig.length > 1 ? '.' + sig.slice(1, 18) : ''));",
+      "        return norm(sign * man, exp + (Number.isFinite(ee) ? ee : 0));",
+      "      }",
+      "      const n = Number(s); if (Number.isFinite(n)) return fromNum(n); return { m: 0, e: 0 };",
+      "    }",
+      "    return fromNum(Number(v));",
+      "  };",
+      "  const norm = (mantissa, exponent) => { let m = Number(mantissa); let e = Number(exponent) | 0; if (!Number.isFinite(m) || m === 0) return { m: (!Number.isFinite(m) ? 0 : 0), e: 0 }; let sign = m < 0 ? -1 : 1; m = Math.abs(m); while (m >= 10) { m /= 10; e += 1; } while (m > 0 && m < 1) { m *= 10; e -= 1; } m = Math.round(m * 1e12) / 1e12; if (m >= 10) { m /= 10; e += 1; } return { m: sign * m, e }; };",
+      "  const fromNum = (n) => { n = Number(n); if (!Number.isFinite(n) || n === 0) return { m: 0, e: 0 }; const sign = n < 0 ? -1 : 1; const abs = Math.abs(n); const e = Math.floor(Math.log10(abs)); return norm(sign * (abs / Math.pow(10, e)), e); };",
+      "  const b = fromAny(val); const m = Number(b.m); const e = Number(b.e) | 0;",
+      "  if (m === 0) return '0';",
+      "  const sign = m < 0 ? '-' : ''; const absM = Math.abs(m);",
+      "  if (e < 3) { const n = m * Math.pow(10, e); return trim(n.toFixed(d)); }",
+      "  const idx = Math.floor(e / 3);",
+      "  if (idx >= suffixes.length) { return sign + trim(absM.toFixed(d)) + 'e' + String(e); }",
+      "  const scaled = absM * Math.pow(10, e - idx * 3);",
+      "  return sign + trim(scaled.toFixed(d)) + suffixes[idx];",
+      "}"
+    ],
     sleep: [
       `function ${name}(seconds) {`,
       "  return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000));",
@@ -176785,6 +176912,12 @@ ${this.indent(level)}}`;
         }
         if (memberTarget) {
           const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
+          if (memberTarget.kind === "numericShort") {
+            return {
+              code: `${this.ensureHelper("short")}(${object})`,
+              precedence: PRECEDENCE.POSTFIX
+            };
+          }
           return this.emitZeroArg(object, memberTarget.name, memberTarget.kind === "stringAlias" ? "string" : "array");
         }
         if (expr.object.kind === "SuperExpression") {
@@ -177148,6 +177281,14 @@ ${this.indent(level)}}`,
       const arg = expr.args[0];
       const raw = arg && arg.kind === "StringLiteral" ? arg.value : "";
       return { code: `(${raw})`, precedence: PRECEDENCE.PRIMARY };
+    }
+    if (target?.kind === "numericShort" && expr.callee.kind === "MemberExpression") {
+      const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
+      const dec = argsArr[0];
+      return {
+        code: dec !== undefined ? `${this.ensureHelper("short")}(${object}, ${dec})` : `${this.ensureHelper("short")}(${object})`,
+        precedence: PRECEDENCE.POSTFIX
+      };
     }
     if (target?.kind === "builtin") {
       if (target.name === "$") {
@@ -180196,42 +180337,46 @@ class Parser {
       return field;
     }
     if (this.isFunctionKeyword(token)) {
-      const start = this.advance();
-      const nameInfo = this.parseNameWithQuestion();
-      if (nameInfo.name === className) {
-        if (isStatic) {
-          this.fail(staticToken, "A constructor cannot be 'static'");
+      const next = this.peek();
+      const keywordUsedAsName = next.kind === "(" || next.kind === "<" || next.kind === "?" && this.peek(2).kind === "(";
+      if (!keywordUsedAsName) {
+        const start = this.advance();
+        const nameInfo = this.parseNameWithQuestion();
+        if (nameInfo.name === className) {
+          if (isStatic) {
+            this.fail(staticToken, "A constructor cannot be 'static'");
+          }
+          const ctor = this.parseConstructorRest(start.span.start, start.span);
+          if (visibility)
+            ctor.visibility = visibility;
+          if (startToken)
+            ctor.span = { start: startToken.span.start, end: ctor.span.end };
+          return ctor;
         }
-        const ctor = this.parseConstructorRest(start.span.start, start.span);
+        const params = this.parseParameterList(false);
+        let returnType;
+        if (this.match(":"))
+          returnType = this.parseType();
+        const body = this.parseStatementBody();
+        const method = {
+          kind: "MethodDeclaration",
+          name: nameInfo.name,
+          params,
+          returnType,
+          body,
+          span: {
+            start: startToken?.span.start ?? start.span.start,
+            end: body.span.end
+          }
+        };
+        if (isStatic)
+          method.static = true;
         if (visibility)
-          ctor.visibility = visibility;
-        if (startToken)
-          ctor.span = { start: startToken.span.start, end: ctor.span.end };
-        return ctor;
+          method.visibility = visibility;
+        if (isAsync)
+          method.async = true;
+        return method;
       }
-      const params = this.parseParameterList(false);
-      let returnType;
-      if (this.match(":"))
-        returnType = this.parseType();
-      const body = this.parseStatementBody();
-      const method = {
-        kind: "MethodDeclaration",
-        name: nameInfo.name,
-        params,
-        returnType,
-        body,
-        span: {
-          start: startToken?.span.start ?? start.span.start,
-          end: body.span.end
-        }
-      };
-      if (isStatic)
-        method.static = true;
-      if (visibility)
-        method.visibility = visibility;
-      if (isAsync)
-        method.async = true;
-      return method;
     }
     if (token.kind === "identifier" && token.lexeme === "constructor") {
       if (isStatic)
@@ -184709,6 +184854,617 @@ export function renderKeygenWav(bpm: double = 150.0, sampleRate: int = 44100): U
 }
 `;
 
+// Lib/save.trag
+var save_default = `// Cross-platform persistent key-value storage for TRAGScript.
+// Browser: localStorage (namespaced). Node/Bun/native: JSON files under ~/.tragscript/saves/.
+// No static Node imports (browser bundle stays clean).
+
+const __SAVE_PREFIX: String = "tragscript:save:"
+
+function __save_has_localstorage(): bool {
+  const g: dynamic = globalThis
+  try {
+    return js("typeof window !== \\"undefined\\" && !!(globalThis && globalThis.localStorage)")
+  } catch (e) {
+    return false
+  }
+}
+
+function __save_storage_key(slot: String, key: String): String {
+  return __SAVE_PREFIX + String(slot) + ":" + String(key)
+}
+
+function __save_encode(value: dynamic): String {
+  const seen: dynamic = js("new WeakSet()")
+  const replacer: dynamic = js("(function(key, val) { if (typeof val === 'bigint') return { __bigint: val.toString() }; if (typeof val === 'object' && val !== null) { if (this && this.__seen && this.__seen.has(val)) return undefined; } return val; })")
+  // simple JSON stringify with bigint support
+  return js("JSON.stringify(value, function(k, v) { if (typeof v === 'bigint') return { __bigint: v.toString() }; return v; })")
+}
+
+function __save_decode(text: String): dynamic {
+  return js("JSON.parse(text, function(k, v) { if (v && typeof v === 'object' && typeof v.__bigint === 'string' && Object.keys(v).length === 1) { try { return BigInt(v.__bigint); } catch(e) { return v; } } return v; })")
+}
+
+function __save_clone(value: dynamic): dynamic {
+  if (js("value === undefined")) return js("undefined")
+  const t: dynamic = js("typeof value")
+  if (value === null || t == "number" || t == "boolean" || t == "string" || t == "bigint") return value
+  const encoded = __save_encode(value)
+  return __save_decode(encoded)
+}
+
+// ---------- File backend (Node/Bun) ----------
+
+function __save_project_name(): String {
+  const g: dynamic = globalThis
+  const envName: dynamic = js("(typeof process !== 'undefined' && process && process.env && (process.env.TRAGSCRIPT_PROJECT || process.env.TRAG_PROJECT)) || ''")
+  if (envName && String(envName).trim().length > 0) return String(envName).trim()
+  try {
+    const cwd: dynamic = js("(typeof process !== 'undefined' && process && typeof process.cwd === 'function') ? process['cwd']() : ''")
+    if (cwd && String(cwd).length > 0) {
+      const parts: dynamic = js("String(cwd).replace(/\\\\\\\\/g,'/').split('/').filter(Boolean)")
+      const last: dynamic = js("parts.length ? parts[parts.length - 1] : ''")
+      if (last && String(last).length > 0) return String(last)
+    }
+  } catch (e) {}
+  return "default"
+}
+
+function __save_home_dir(): String {
+  const home: dynamic = js("(typeof process !== 'undefined' && process && process.env && (process.env.HOME || process.env.USERPROFILE)) || ''")
+  if (home && String(home).length > 0) return String(home)
+  try {
+    const os: dynamic = js("(function(){ try { if (typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function') { const m = process.getBuiltinModule('node:' + 'os') || process.getBuiltinModule('os'); if (m && typeof m.homedir === 'function') return m.homedir(); } } catch(e){} try { if (typeof require === 'function') { const m = require('os'); if (m && typeof m.homedir === 'function') return m.homedir(); } } catch(e){} return ''; })()")
+    if (os && String(os).length > 0) return String(os)
+  } catch (e) {}
+  return "."
+}
+
+function __save_node_modules(): dynamic {
+  return js("(function(){ var fs=null, path=null, crypto=null; try { if (typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function') { fs = process.getBuiltinModule('node:' + 'fs') || process.getBuiltinModule('fs'); path = process.getBuiltinModule('node:' + 'path') || process.getBuiltinModule('path'); crypto = process.getBuiltinModule('node:' + 'crypto') || process.getBuiltinModule('crypto'); } } catch(e){} if ((!fs || !path) && typeof require === 'function') { try { if(!fs) fs = require('fs'); } catch(e){} try { if(!path) path = require('path'); } catch(e){} try { if(!crypto) crypto = require('crypto'); } catch(e){} } return { fs: fs, path: path, crypto: crypto }; })()")
+}
+
+function __save_dir(slot: String): String {
+  const mods: dynamic = __save_node_modules()
+  const p: dynamic = mods.path
+  const home = __save_home_dir()
+  const project = __save_project_name()
+  if (p && js("typeof p.join === 'function'")) {
+    return js("p.join(home, '.tragscript', 'saves', project)")
+  }
+  return String(home) + "/.tragscript/saves/" + String(project)
+}
+
+function __save_file(slot: String): String {
+  const mods: dynamic = __save_node_modules()
+  const p: dynamic = mods.path
+  const dir = __save_dir(slot)
+  const safeSlot: dynamic = js("String(slot).replace(/[^A-Za-z0-9._-]/g, '_') || 'default'")
+  if (p && js("typeof p.join === 'function'")) {
+    return js("p.join(dir, safeSlot + '.json')")
+  }
+  return String(dir) + "/" + String(safeSlot) + ".json"
+}
+
+function __save_ensure_dir(dir: String): void {
+  const mods: dynamic = __save_node_modules()
+  const fs: dynamic = mods.fs
+  if (!fs) throw js("new Error(\\"trag/save: filesystem is not available in this runtime\\")")
+  js("fs.mkdirSync(dir, { recursive: true })")
+}
+
+function __save_hash(text: String): String {
+  const mods: dynamic = __save_node_modules()
+  const crypto: dynamic = mods.crypto
+  if (crypto && js("typeof crypto.createHash === 'function'")) {
+    return js("crypto.createHash('sha256').update(String(text), 'utf8').digest('hex')")
+  }
+  // Fallback: simple non-crypto hash (still useful for conflict detection)
+  return js("(function(s){ var h=2166136261; for(var i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return 'fnv1a:' + (h>>>0).toString(16); })(String(text))")
+}
+
+function __save_read_file_state(file: String): dynamic {
+  const mods: dynamic = __save_node_modules()
+  const fs: dynamic = mods.fs
+  if (!fs) return { exists: false, text: "{}", mtimeMs: -1, hash: __save_hash("{}") }
+  const exists: dynamic = js("fs.existsSync(file)")
+  if (!exists) return { exists: false, text: "{}", mtimeMs: -1, hash: __save_hash("{}") }
+  const text: dynamic = js("fs.readFileSync(file, 'utf8')")
+  const stat: dynamic = js("fs.statSync(file)")
+  const mtimeMs: dynamic = js("(stat && typeof stat.mtimeMs === 'number') ? stat.mtimeMs : -1")
+  const normalized: dynamic = js("(typeof text === 'string' && text.length > 0) ? text : '{}' ")
+  return { exists: true, text: normalized, mtimeMs: mtimeMs, hash: __save_hash(String(normalized)) }
+}
+
+// Per-slot last-read state for conflict detection.
+const __save_slot_state: dynamic = js("new Map()")
+
+function __save_state_key(slot: String): String {
+  return __save_project_name() + "::" + String(slot)
+}
+
+function __save_remember_state(slot: String, file: String, state: dynamic): void {
+  const key = __save_state_key(slot)
+  js("__save_slot_state.set(key, { file: file, mtimeMs: state.mtimeMs, hash: state.hash, exists: !!state.exists })")
+}
+
+function __save_assert_no_conflict(slot: String, file: String): dynamic {
+  const key = __save_state_key(slot)
+  const prev: dynamic = js("__save_slot_state.get(key)")
+  const cur = __save_read_file_state(file)
+  if (js("prev === undefined || prev === null")) {
+    return cur
+  }
+  const prevExists: dynamic = js("!!prev.exists")
+  const curExists: dynamic = js("!!cur.exists")
+  const prevMtime: dynamic = js("Number(prev.mtimeMs)")
+  const curMtime: dynamic = js("Number(cur.mtimeMs)")
+  const prevHash: dynamic = js("String(prev.hash || '')")
+  const curHash: dynamic = js("String(cur.hash || '')")
+  const changed: dynamic = js("(prevExists !== curExists) || (curExists && (prevMtime !== curMtime || prevHash !== curHash))")
+  if (changed) {
+    const msg = "trag/save conflict: save file '" + String(file) + "' was modified by another process since it was last read. Reload the slot before writing to avoid clobbering data."
+    throw js("new Error(msg)")
+  }
+  return cur
+}
+
+function __save_atomic_write(file: String, text: String): dynamic {
+  const mods: dynamic = __save_node_modules()
+  const fs: dynamic = mods.fs
+  const p: dynamic = mods.path
+  if (!fs) throw js("new Error(\\"trag/save: filesystem is not available in this runtime\\")")
+  const dir: dynamic = js("(p && typeof p.dirname === 'function') ? p.dirname(file) : String(file).replace(/[\\\\\\\\/][^\\\\\\\\/]*$/, '')")
+  __save_ensure_dir(String(dir))
+  const tmp: dynamic = js("String(file) + '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2)")
+  try {
+    js("fs.writeFileSync(tmp, text, 'utf8')")
+    js("fs.renameSync(tmp, file)")
+  } catch (e) {
+    try { js("fs.existsSync(tmp) && fs.unlinkSync(tmp)") } catch (e2) {}
+    const msg: dynamic = js("'trag/save: failed to write ' + String(file) + ': ' + ((e && e.message) ? e.message : String(e))")
+    throw js("new Error(String(msg))")
+  }
+  return __save_read_file_state(file)
+}
+
+function __save_read_slot(slot: String, remember: bool = true): dynamic {
+  const file = __save_file(slot)
+  const state = __save_read_file_state(file)
+  if (remember) {
+    __save_remember_state(slot, file, state)
+  } else {
+    const key = __save_state_key(slot)
+    const prev: dynamic = js("__save_slot_state.get(key)")
+    if (js("prev === undefined || prev === null")) {
+      __save_remember_state(slot, file, state)
+    }
+  }
+  try {
+    const parsed: dynamic = js("JSON.parse(String(state.text || '{}'))")
+    if (parsed && js("typeof parsed === 'object'")) return parsed
+  } catch (e) {}
+  return js("({})")
+}
+
+function __save_write_slot(slot: String, obj: dynamic): void {
+  const file = __save_file(slot)
+  __save_assert_no_conflict(slot, file)
+  const text = js("JSON.stringify(obj, function(k,v){ if (typeof v === 'bigint') return { __bigint: v.toString() }; return v; }, 2) + '\\\\n'")
+  const state = __save_atomic_write(file, String(text))
+  __save_remember_state(slot, file, state)
+}
+
+function __save_slot_obj(slot: String, remember: bool = true): dynamic {
+  if (__save_has_localstorage()) {
+    const storage: dynamic = js("globalThis.localStorage")
+    const raw: dynamic = js("storage.getItem(__SAVE_PREFIX + String(slot))")
+    if (js("raw === null || raw === undefined")) return js("({ __v: 1, data: {} })")
+    try {
+      const parsed: dynamic = __save_decode(String(raw))
+      if (parsed && js("typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object'")) return parsed
+      if (parsed && js("typeof parsed === 'object'")) return js("({ __v: 1, data: parsed })")
+    } catch (e) {}
+    return js("({ __v: 1, data: {} })")
+  }
+  return js("({ __v: 1, data: __save_read_slot(String(slot), remember) })")
+}
+
+function __save_write_slot_obj(slot: String, obj: dynamic): void {
+  if (__save_has_localstorage()) {
+    const storage: dynamic = js("globalThis.localStorage")
+    const text = __save_encode(obj)
+    js("storage.setItem(__SAVE_PREFIX + String(slot), text)")
+    return
+  }
+  const data: dynamic = js("(obj && typeof obj === 'object' && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  __save_write_slot(slot, data)
+}
+
+export function store(key: String, value: dynamic, slot: String = "default"): void {
+  const s = String(slot || "default")
+  const k = String(key)
+  const obj: dynamic = __save_slot_obj(s, false)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : (obj.data = {})")
+  js("data[k] = __save_clone(value)")
+  js("obj.__v || (obj.__v = 1)")
+  js("obj.data = data")
+  __save_write_slot_obj(s, obj)
+}
+
+export function load(key: String, defaultValue: dynamic = null, slot: String = "default"): dynamic {
+  const s = String(slot || "default")
+  const k = String(key)
+  const obj: dynamic = __save_slot_obj(s, true)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  const has: dynamic = js("Object.prototype.hasOwnProperty.call(data, k)")
+  if (!has) return __save_clone(defaultValue)
+  return __save_clone(js("data[k]"))
+}
+
+export function remove(key: String, slot: String = "default"): bool {
+  const s = String(slot || "default")
+  const k = String(key)
+  const obj: dynamic = __save_slot_obj(s, false)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  const has: dynamic = js("Object.prototype.hasOwnProperty.call(data, k)")
+  if (!has) return false
+  js("delete data[k]")
+  js("obj.data = data")
+  __save_write_slot_obj(s, obj)
+  return true
+}
+
+export function clear(slot: String = "default"): void {
+  const s = String(slot || "default")
+  if (__save_has_localstorage()) {
+    const storage: dynamic = js("globalThis.localStorage")
+    js("storage.removeItem(__SAVE_PREFIX + String(s))")
+    return
+  }
+  __save_write_slot_obj(s, js("({ __v: 1, data: {} })"))
+}
+
+export function keys(slot: String = "default"): String[] {
+  const s = String(slot || "default")
+  const obj: dynamic = __save_slot_obj(s, true)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  const arr: dynamic = js("Object.keys(data)")
+  return arr
+}
+
+export const save: dynamic = js("({ store: store, load: load, remove: remove, clear: clear, keys: keys })")
+`;
+
+// Lib/bignum.trag
+var bignum_default = `// Big number helpers for TRAGScript (incremental/clicker-friendly).
+// BigNum stores a normalized decimal mantissa/exponent (base 10).
+
+export const SHORT_SUFFIXES: String[] = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod", "Vg", "Ct"]
+
+function __bn_abs(n: double): double {
+  if (n < 0) return -n
+  return n
+}
+
+function __bn_isFiniteNumber(n: dynamic): bool {
+  return js("typeof n === 'number' && Number.isFinite(n)")
+}
+
+function __bn_pow10(exp: int): double {
+  return js("Math.pow(10, exp)")
+}
+
+function __bn_trimZeros(s: String): String {
+  var out = String(s)
+  while (out.indexOf(".") >= 0 && (out.endsWith("0") || out.endsWith("."))) {
+    if (out.endsWith(".")) {
+      out = out.substring(0, out.length - 1)
+      break
+    }
+    out = out.substring(0, out.length - 1)
+  }
+  return out
+}
+
+function __bn_normalize(mantissa: double, exponent: int): dynamic {
+  var m: double = mantissa
+  var e: int = exponent
+  if (m == 0.0) return { m: 0.0, e: 0 }
+  if (js("!Number.isFinite(m)")) {
+    if (js("m === Infinity")) return { m: 1.0, e: 308 }
+    if (js("m === -Infinity")) return { m: -1.0, e: 308 }
+    return { m: 0.0, e: 0 }
+  }
+  var sign = 1.0
+  if (m < 0) { sign = -1.0; m = -m }
+  while (m >= 10.0) { m = m / 10.0; e = e + 1 }
+  while (m > 0.0 && m < 1.0) { m = m * 10.0; e = e - 1 }
+  // round mantissa lightly to reduce float drift
+  m = js("Math.round(m * 1e12) / 1e12")
+  if (m >= 10.0) { m = m / 10.0; e = e + 1 }
+  return { m: sign * m, e: e }
+}
+
+function __bn_fromNumber(n: dynamic): dynamic {
+  const num: double = js("Number(n)")
+  if (num == 0.0) return { m: 0.0, e: 0 }
+  if (js("!Number.isFinite(num)")) {
+    if (js("num === Infinity")) return { m: 1.0, e: 308 }
+    if (js("num === -Infinity")) return { m: -1.0, e: 308 }
+    return { m: 0.0, e: 0 }
+  }
+  const sign = num < 0 ? -1.0 : 1.0
+  const abs: double = js("Math.abs(num)")
+  const exp: int = js("Math.floor(Math.log10(abs))")
+  var man: double = abs / __bn_pow10(exp)
+  // normalize in case of float edge
+  const norm = __bn_normalize(sign * man, exp)
+  return norm
+}
+
+function __bn_fromString(input: dynamic): dynamic {
+  var s: String = String(input ?? "0").trim()
+  if (s.length == 0) return { m: 0.0, e: 0 }
+  var sign = 1.0
+  if (s.startsWith("+")) s = s.substring(1, s.length)
+  if (s.startsWith("-")) { sign = -1.0; s = s.substring(1, s.length) }
+  if (s.length == 0) return { m: 0.0, e: 0 }
+
+  // scientific notation
+  const eIdx: int = js("(function(s){ var i=s.indexOf('e'); if(i<0) i=s.indexOf('E'); return i; })(s)")
+  if (eIdx >= 0) {
+    const base = s.substring(0, eIdx)
+    const expStr = s.substring(eIdx + 1, s.length)
+    const expVal: int = js("parseInt(expStr, 10)")
+    const baseNorm = __bn_fromString((sign < 0 ? "-" : "") + base)
+    const ee: int = js("Number.isFinite(expVal) ? expVal : 0")
+    return __bn_normalize(js("baseNorm.m"), js("baseNorm.e + ee"))
+  }
+
+  // plain decimal / integer
+  s = js("s.replace(/_/g, '')")
+  if (!js("/^[0-9]+(\\\\.[0-9]+)?$/.test(s)")) {
+    // fallback to Number parsing
+    const n: double = js("Number(String(input))")
+    if (js("Number.isFinite(n)")) return __bn_fromNumber(n)
+    return { m: 0.0, e: 0 }
+  }
+
+  const parts: dynamic = js("s.split('.')")
+  const intPartRaw: String = String(parts[0] ?? "0")
+  const fracPart: String = String(parts[1] ?? "")
+  const intPart: String = js("intPartRaw.replace(/^0+(?=\\\\d)/, '')")
+  const digits: String = String(intPart == "" ? "0" : intPart) + fracPart
+  const digitsTrimLeft: String = js("digits.replace(/^0+/, '')")
+  if (digitsTrimLeft.length == 0) return { m: 0.0, e: 0 }
+
+  const firstSig: int = js("(function(s){ for(var i=0;i<s.length;i++){ if(s[i] !== '0') return i; } return -1; })(digits)")
+  if (firstSig < 0) return { m: 0.0, e: 0 }
+
+  const intDigitsLen: int = (String(intPart == "" ? "0" : intPart) == "0") ? 0 : String(intPart == "" ? "0" : intPart).length
+  // exponent is (position of first significant digit relative to decimal point)
+  var exponent: int = 0
+  if (intDigitsLen > 0) {
+    exponent = intDigitsLen - 1
+  } else {
+    // 0.00xxx -> exponent = -(number of leading zeros in frac + 1)
+    const leadZeros: int = js("(function(frac){ var n=0; while(n<frac.length && frac[n]==='0') n++; return n; })(fracPart)")
+    exponent = -(leadZeros + 1)
+  }
+
+  const sig: String = digitsTrimLeft
+  const manStr: String = sig.length == 1 ? sig : (sig.substring(0, 1) + "." + sig.substring(1, js("Math.min(sig.length, 18)")))
+  const man: double = js("parseFloat(manStr)")
+  return __bn_normalize(sign * man, exponent)
+}
+
+function __bn_fromBigInt(bi: dynamic): dynamic {
+  const s: String = js("String(bi)")
+  return __bn_fromString(s)
+}
+
+
+function __bn_fromAny(val: dynamic): dynamic {
+  if (js("val === null || val === undefined")) return { m: 0.0, e: 0 }
+  if (js("val && typeof val === 'object' && typeof val.__bignum === 'boolean' && val.__bignum")) {
+    return __bn_normalize(js("Number(val.mantissa)"), js("Number(val.exponent)|0"))
+  }
+  if (js("typeof val === 'bigint'")) return __bn_fromBigInt(val)
+  if (js("typeof val === 'number'")) return __bn_fromNumber(val)
+  if (js("typeof val === 'string'")) return __bn_fromString(val)
+  if (js("typeof val === 'object' && typeof val.mantissa === 'number' && typeof val.exponent === 'number'")) {
+    return __bn_normalize(js("Number(val.mantissa)"), js("Number(val.exponent)|0"))
+  }
+  // try number coercion
+  const n: dynamic = js("Number(val)")
+  if (js("Number.isFinite(n)")) return __bn_fromNumber(n)
+  return __bn_fromString(String(val))
+}
+
+export function shortNumber(val: dynamic, decimals: int = 2): String {
+  const d: int = js("Math.max(0, Math.min(12, Number(decimals)|0))")
+  const b = __bn_fromAny(val)
+  const m: double = js("Number(b.m)")
+  const e: int = js("Number(b.e)|0")
+  if (m == 0.0) {
+    return "0"
+  }
+  const sign = m < 0 ? "-" : ""
+  const absM: double = js("Math.abs(m)")
+  if (e < 0) {
+    // small number < 1: render as decimal
+    const n: double = js("Number(m) * Math.pow(10, Number(e))")
+    const fixed: String = js("Number(n).toFixed(d)")
+    return __bn_trimZeros(String(fixed))
+  }
+  if (e < 3) {
+    const n: double = js("Number(m) * Math.pow(10, Number(e))")
+    const fixed: String = js("Number(n).toFixed(d)")
+    return __bn_trimZeros(String(fixed))
+  }
+  const suffixIndex: int = js("Math.floor(Number(e) / 3)")
+  const suffixes: dynamic = SHORT_SUFFIXES
+  const maxIndex: int = js("suffixes.length - 1")
+  if (suffixIndex > maxIndex) {
+    // past centillion: scientific notation
+    const fixed: String = js("Number(absM).toFixed(d)")
+    return sign + __bn_trimZeros(String(fixed)) + "e" + String(e)
+  }
+  const suffix: String = String(js("suffixes[suffixIndex]"))
+  const scaledExp: int = js("Number(e) - (suffixIndex * 3)")
+  const scaled: double = js("Number(absM) * Math.pow(10, Number(scaledExp))")
+  const fixed: String = js("Number(scaled).toFixed(d)")
+  return sign + __bn_trimZeros(String(fixed)) + suffix
+}
+
+export class BigNum {
+  var mantissa: double = 0.0
+  var exponent: int = 0
+  var __bignum: bool = true
+
+  constructor(mantissa: dynamic = 0.0, exponent: dynamic = 0) {
+    if (js("arguments.length === 1")) {
+      const n = __bn_fromAny(mantissa)
+      this.mantissa = js("Number(n.m)")
+      this.exponent = js("Number(n.e)|0")
+      return
+    }
+    const n = __bn_normalize(js("Number(mantissa)"), js("Number(exponent)|0"))
+    this.mantissa = js("Number(n.m)")
+    this.exponent = js("Number(n.e)|0")
+  }
+
+
+  clone(): BigNum {
+    return new BigNum(this.mantissa, this.exponent)
+  }
+
+  add(other: dynamic): BigNum {
+    const a = this
+    const b: dynamic = js("big(other)")
+    if (a.mantissa == 0.0) return b.clone()
+    if (b.mantissa == 0.0) return a.clone()
+    // align exponents
+    const ae: int = a.exponent
+    const be: int = b.exponent
+    const diff: int = ae - be
+    if (diff > 18) return a.clone()
+    if (diff < -18) return b.clone()
+    if (diff >= 0) {
+      const m = js("Number(a.mantissa) + Number(b.mantissa) * Math.pow(10, -diff)")
+      return new BigNum(m, ae)
+    }
+    const m2 = js("Number(a.mantissa) * Math.pow(10, diff) + Number(b.mantissa)")
+    return new BigNum(m2, be)
+  }
+
+  sub(other: dynamic): BigNum {
+    const b: dynamic = js("big(other)")
+    return this.add(new BigNum(js("-Number(b.mantissa)"), b.exponent))
+  }
+
+  mul(other: dynamic): BigNum {
+    const b: dynamic = js("big(other)")
+    if (this.mantissa == 0.0 || b.mantissa == 0.0) return new BigNum(0.0, 0)
+    const m = js("Number(this.mantissa) * Number(b.mantissa)")
+    const e = js("(Number(this.exponent)|0) + (Number(b.exponent)|0)")
+    return new BigNum(m, e)
+  }
+
+  div(other: dynamic): BigNum {
+    const b: dynamic = js("big(other)")
+    if (b.mantissa == 0.0) throw js("new Error('BigNum.div: division by zero')")
+    const m = js("Number(this.mantissa) / Number(b.mantissa)")
+    const e = js("(Number(this.exponent)|0) - (Number(b.exponent)|0)")
+    return new BigNum(m, e)
+  }
+
+  pow(n: dynamic): BigNum {
+    const p: int = js("Number(n)|0")
+    if (p == 0) return new BigNum(1.0, 0)
+    if (p < 0) {
+      const inv = this.pow(js("-p"))
+      return new BigNum(1.0, 0).div(inv)
+    }
+    // exponentiation by squaring
+    var result = new BigNum(1.0, 0)
+    var base = this.clone()
+    var exp: int = p
+    while (exp > 0) {
+      if (js("(exp % 2) === 1")) result = result.mul(base)
+      exp = js("Math.floor(exp / 2)")
+      if (exp > 0) base = base.mul(base)
+    }
+    return result
+  }
+
+  cmp(other: dynamic): int {
+    const b: dynamic = js("big(other)")
+    const am = js("Number(this.mantissa)")
+    const bm = js("Number(b.mantissa)")
+    if (am == 0.0 && bm == 0.0) return 0
+    if (am == 0.0) return bm > 0 ? -1 : 1
+    if (bm == 0.0) return am > 0 ? 1 : -1
+    const aNeg = am < 0
+    const bNeg = bm < 0
+    if (aNeg != bNeg) return aNeg ? -1 : 1
+    const ae: int = js("Number(this.exponent)|0")
+    const be: int = js("Number(b.exponent)|0")
+    if (ae != be) {
+      if (aNeg) return ae < be ? 1 : -1
+      return ae > be ? 1 : -1
+    }
+    if (am == bm) return 0
+    if (aNeg) return am < bm ? -1 : 1
+    return am > bm ? 1 : -1
+  }
+
+  eq(other: dynamic): bool { return this.cmp(other) == 0 }
+  gt(other: dynamic): bool { return this.cmp(other) > 0 }
+  lt(other: dynamic): bool { return this.cmp(other) < 0 }
+  gte(other: dynamic): bool { return this.cmp(other) >= 0 }
+  lte(other: dynamic): bool { return this.cmp(other) <= 0 }
+
+  toNumber(): double {
+    return js("Number(this.mantissa) * Math.pow(10, Number(this.exponent))")
+  }
+
+  toString(): String {
+    if (this.mantissa == 0.0) return "0"
+    const e: int = js("Number(this.exponent)|0")
+    const m: double = js("Number(this.mantissa)")
+    if (e >= 0 && e <= 21) {
+      // render as plain number string when reasonable
+      const n: double = js("Number(m) * Math.pow(10, Number(e))")
+      const s: dynamic = js("(Math.abs(n) >= 1e21 || !Number.isFinite(n)) ? null : String(n)")
+      if (js("s !== null && s !== undefined")) return String(s)
+    }
+    // scientific form
+    const sign = m < 0 ? "-" : ""
+    const absM = js("Math.abs(m)")
+    const manStr = __bn_trimZeros(js("Number(absM).toPrecision(15)"))
+    return sign + String(manStr) + "e" + (e >= 0 ? "+" : "") + String(e)
+  }
+
+  short(decimals: int = 2): String {
+    return shortNumber(this, decimals)
+  }
+
+  toJSON(): dynamic {
+    return { __bignum: true, mantissa: this.mantissa, exponent: this.exponent }
+  }
+}
+
+export function big(val: dynamic = 0): BigNum {
+  if (js("val && typeof val === 'object' && val.__bignum === true && typeof val.clone === 'function'")) {
+    return js("val.clone()")
+  }
+  return new BigNum(val)
+}
+
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -184741,7 +185497,9 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["contract", contract_default],
   ["sbm", sbm_default],
   ["vector", vector_default],
-  ["synth", synth_default]
+  ["synth", synth_default],
+  ["save", save_default],
+  ["bignum", bignum_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -186049,32 +186807,32 @@ function parseTragConfigText(source, configPath) {
 }
 function loadBuildConfig(cwd) {
   for (const name of ["trag.config.tgs", "trag.config.trag"]) {
-    const configPath = join(cwd, name);
+    const configPath = join2(cwd, name);
     if (!existsSync(configPath))
       continue;
     try {
-      return parseTragConfigText(readFileSync(configPath, "utf8"), configPath);
+      return parseTragConfigText(readFileSync2(configPath, "utf8"), configPath);
     } catch (error) {
       if (error instanceof BuildError)
         throw error;
       throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
     }
   }
-  const configPath = join(cwd, "trag.config.json");
+  const configPath = join2(cwd, "trag.config.json");
   if (existsSync(configPath)) {
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync(configPath, "utf8"));
+      parsed = JSON.parse(readFileSync2(configPath, "utf8"));
     } catch (error) {
       throw new BuildError(`cannot parse '${configPath}': ${messageOf(error)}`);
     }
     return parseConfigObject(parsed, configPath);
   }
-  const packagePath = join(cwd, "package.json");
+  const packagePath = join2(cwd, "package.json");
   if (existsSync(packagePath)) {
     let pkg;
     try {
-      pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+      pkg = JSON.parse(readFileSync2(packagePath, "utf8"));
     } catch (error) {
       throw new BuildError(`cannot parse '${packagePath}': ${messageOf(error)}`);
     }
@@ -186111,8 +186869,8 @@ function resolveBuildSettings(cwd, inputArg) {
   } else if (config.inputDir !== undefined) {
     inputDir = resolve(cwd, config.inputDir);
   } else {
-    const defaultSrcDir = join(cwd, "src");
-    const defaultAssetsDir = join(cwd, "assets", "trag");
+    const defaultSrcDir = join2(cwd, "src");
+    const defaultAssetsDir = join2(cwd, "assets", "trag");
     if (existsSync(defaultSrcDir))
       inputDir = defaultSrcDir;
     else if (existsSync(defaultAssetsDir))
@@ -186205,7 +186963,7 @@ function collectTragFiles(inputDir, exclude, outputDir) {
   const walk = (dir) => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      const fullPath = join(dir, entry.name);
+      const fullPath = join2(dir, entry.name);
       const relPath = relative(inputDir, fullPath).split(sep).join("/");
       if (entry.isDirectory()) {
         if (entry.name === "node_modules" || entry.name === ".git")
@@ -186243,7 +187001,7 @@ function outputPathFor(filePath, inputDir, outputDir, target = "es2022") {
     if (outputDir === undefined)
       return `${stripStyleExtension(filePath)}.css`;
     const relativePath = relative(inputDir, filePath);
-    return join(outputDir, `${stripStyleExtension(relativePath)}.css`);
+    return join2(outputDir, `${stripStyleExtension(relativePath)}.css`);
   }
   const ext = outputExtensionForTarget(target);
   if (outputDir === undefined) {
@@ -186251,7 +187009,7 @@ function outputPathFor(filePath, inputDir, outputDir, target = "es2022") {
   }
   const relativePath = relative(inputDir, filePath);
   const relJs = `${stripModuleExtension(relativePath) ?? relativePath}${ext}`;
-  return join(outputDir, relJs);
+  return join2(outputDir, relJs);
 }
 function moduleOutputPath(moduleFileName, entryFilePath, entryOutputPath, settings) {
   const resolvedMod = resolve(moduleFileName);
@@ -186269,13 +187027,13 @@ function moduleOutputPath(moduleFileName, entryFilePath, entryOutputPath, settin
     const relFromModules = resolvedMod.slice(idx + 1);
     const relJs = relFromModules.replace(/\.tragscript$/, ext).replace(/\.tgs$/, ext).replace(/\.trag$/, ext);
     if (settings.outputDir)
-      return join(settings.outputDir, relJs);
-    return join(resolvedMod.slice(0, idx), relJs);
+      return join2(settings.outputDir, relJs);
+    return join2(resolvedMod.slice(0, idx), relJs);
   }
   if (settings.outputDir) {
     const rel = relative(settings.inputDir, resolvedMod);
     const relJs = `${stripModuleExtension(rel) ?? rel}${ext}`;
-    return join(settings.outputDir, relJs);
+    return join2(settings.outputDir, relJs);
   }
   return `${stripModuleExtension(resolvedMod) ?? resolvedMod}${ext}`;
 }
@@ -186316,7 +187074,7 @@ function buildProject(options) {
   }
   let isDirectory = false;
   try {
-    isDirectory = statSync(settings.inputDir).isDirectory();
+    isDirectory = statSync2(settings.inputDir).isDirectory();
   } catch (error) {
     throw new BuildError(`cannot read directory '${settings.inputDir}': ${messageOf(error)}`);
   }
@@ -186350,12 +187108,12 @@ function buildProject(options) {
   for (const filePath of files) {
     let sourceForFile = "";
     try {
-      sourceForFile = readFileSync(filePath, "utf8");
+      sourceForFile = readFileSync2(filePath, "utf8");
       if (isStyleExtension(filePath)) {
         const code = compileStylesheet(sourceForFile, filePath);
         const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
-        mkdirSync(dirname(outputPath), { recursive: true });
-        writeFileSync(outputPath, code, "utf8");
+        mkdirSync2(dirname2(outputPath), { recursive: true });
+        writeFileSafe(outputPath, code);
         if (!emittedOutputs.has(outputPath)) {
           emittedOutputs.add(outputPath);
           compiled.push(outputPath);
@@ -186397,11 +187155,11 @@ function buildProject(options) {
 //# sourceMappingURL=` + mapName + `
 `;
           }
-          mkdirSync(dirname(mapPath), { recursive: true });
-          writeFileSync(mapPath, mod.sourceMap, "utf8");
+          mkdirSync2(dirname2(mapPath), { recursive: true });
+          writeFileSafe(mapPath, mod.sourceMap);
         }
-        mkdirSync(dirname(outPath), { recursive: true });
-        writeFileSync(outPath, rewritten, "utf8");
+        mkdirSync2(dirname2(outPath), { recursive: true });
+        writeFileSafe(outPath, rewritten);
         if (!emittedOutputs.has(outPath)) {
           emittedOutputs.add(outPath);
           compiled.push(outPath);
@@ -186422,13 +187180,13 @@ function buildProject(options) {
   }
   if (integrityAlgorithms.length > 0) {
     const outDir = settings.outputDir ?? settings.inputDir;
-    const manifestPath = join(outDir, "trag.manifest.json");
-    mkdirSync(dirname(manifestPath), { recursive: true });
+    const manifestPath = join2(outDir, "trag.manifest.json");
+    mkdirSync2(dirname2(manifestPath), { recursive: true });
     const sorted = {};
     for (const k of Object.keys(manifest).sort())
       sorted[k] = manifest[k];
-    writeFileSync(manifestPath, JSON.stringify(sorted, null, 2) + `
-`, "utf8");
+    writeFileSafe(manifestPath, JSON.stringify(sorted, null, 2) + `
+`);
   }
   return { settings, compiled, failed, diagnostics };
 }
@@ -187501,13 +188259,12 @@ if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("lsp.ts")) {
 // src/switch.ts
 import {
   existsSync as existsSync2,
-  mkdirSync as mkdirSync2,
+  mkdirSync as mkdirSync3,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync2,
-  statSync as statSync2,
-  writeFileSync as writeFileSync2
+  readFileSync as readFileSync3,
+  statSync as statSync3
 } from "node:fs";
-import { basename, dirname as dirname2, extname, join as join2, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { basename, dirname as dirname3, extname, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 var SKIP_DIRS = new Set(["node_modules", ".git", "dist", ".trag_modules"]);
 var EXTENSION_LANGUAGE = {
   ".ts": "typescript",
@@ -188368,10 +189125,10 @@ function collectSourceFiles(root) {
       return;
     }
     for (const entry of entries.sort()) {
-      const full = join2(dir, entry);
+      const full = join3(dir, entry);
       let stats;
       try {
-        stats = statSync2(full);
+        stats = statSync3(full);
       } catch {
         continue;
       }
@@ -188403,7 +189160,7 @@ function switchPath(inputPath, options = {}) {
       exitCode: 1
     };
   }
-  const stats = statSync2(absoluteInput);
+  const stats = statSync3(absoluteInput);
   const isDirectory = stats.isDirectory();
   let files;
   let rootDir;
@@ -188411,7 +189168,7 @@ function switchPath(inputPath, options = {}) {
     rootDir = absoluteInput;
     files = collectSourceFiles(rootDir);
   } else {
-    rootDir = dirname2(absoluteInput);
+    rootDir = dirname3(absoluteInput);
     const language = detectLanguage(absoluteInput);
     if (!language) {
       return {
@@ -188440,11 +189197,11 @@ function switchPath(inputPath, options = {}) {
       if (extname(outRoot) === ".tgs" || extname(outRoot) === ".trag" || extname(outRoot) === ".tragscript") {
         output = outRoot;
       } else {
-        output = join2(outRoot, `${basename(replaceWithTragExtension(file))}`);
+        output = join3(outRoot, `${basename(replaceWithTragExtension(file))}`);
       }
     } else if (outRoot) {
       const rel = relative2(rootDir, file);
-      output = join2(outRoot, replaceWithTragExtension(rel));
+      output = join3(outRoot, replaceWithTragExtension(rel));
     } else {
       output = replaceWithTragExtension(file);
     }
@@ -188460,10 +189217,10 @@ function switchPath(inputPath, options = {}) {
       continue;
     }
     try {
-      const source = readFileSync2(file, "utf8");
+      const source = readFileSync3(file, "utf8");
       const converted = convertSource(source, language);
-      mkdirSync2(dirname2(output), { recursive: true });
-      writeFileSync2(output, converted.source, "utf8");
+      mkdirSync3(dirname3(output), { recursive: true });
+      writeFileSafe(output, converted.source);
       const notes = converted.notes.map((note) => `${file}: ${note}`);
       allNotes.push(...notes);
       results.push({
@@ -188581,8 +189338,8 @@ function runSwitchCommand(argv, stdout, stderr, cwd) {
 }
 
 // src/tgsproj.ts
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname4, join as join4, resolve as resolve3 } from "node:path";
 var encoder = new TextEncoder;
 var decoder = new TextDecoder;
 function crc32(buf) {
@@ -188756,23 +189513,23 @@ function unpackProject(buf) {
 }
 function readProjectFile(filePath) {
   const abs = resolve3(filePath);
-  const data = readFileSync3(abs);
+  const data = readFileSync4(abs);
   return unpackProject(new Uint8Array(data));
 }
 function unpackProjectToDir(filePath, outDir) {
   const project = readProjectFile(filePath);
-  mkdirSync3(outDir, { recursive: true });
+  mkdirSync4(outDir, { recursive: true });
   const entries = projectToZipEntries(project);
   for (const [name, data] of Object.entries(entries)) {
-    const full = join3(outDir, name);
-    mkdirSync3(dirname3(full), { recursive: true });
-    writeFileSync3(full, data);
+    const full = join4(outDir, name);
+    mkdirSync4(dirname4(full), { recursive: true });
+    writeFileSync4(full, data);
   }
   return project;
 }
 
 // src/cli.ts
-var VERSION = "1.8.7";
+var VERSION = "1.9.0";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 
@@ -188855,7 +189612,7 @@ function compileFileSource(input, source, stderr, options = {}) {
       if (ans === "y" || ans === "yes") {
         const updated = cleaned.replace(/\bsha1\b/g, "sha256");
         if (updated !== cleaned) {
-          writeFileSync4(input, updated, "utf8");
+          writeFileSafe(input, updated);
           cleaned = updated;
           result = compile3(cleaned, {
             fileName: input,
@@ -189140,8 +189897,8 @@ ${USAGE}`);
     }
     let filePath = candidate;
     try {
-      if (existsSync3(filePath) && statSync3(filePath).isDirectory()) {
-        filePath = join4(filePath, "index.html");
+      if (existsSync3(filePath) && statSync4(filePath).isDirectory()) {
+        filePath = join5(filePath, "index.html");
       }
     } catch {}
     if (!existsSync3(filePath)) {
@@ -189154,10 +189911,10 @@ ${USAGE}`);
     let body;
     try {
       if (extension === ".html" || extension === ".htm") {
-        const html = stripFrontMatter(readFileSync4(filePath, "utf8"));
+        const html = stripFrontMatter(readFileSync5(filePath, "utf8"));
         body = injectLiveReload(html);
       } else {
-        body = readFileSync4(filePath);
+        body = readFileSync5(filePath);
       }
     } catch (error) {
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
@@ -189241,7 +189998,7 @@ ${USAGE}`);
   return 0;
 }
 function materializeModuleGraph(modules, entryId, tempDir, entryName) {
-  const entryFile = join4(tempDir, entryName);
+  const entryFile = join5(tempDir, entryName);
   const virtualPaths = new Map;
   let dependencyIndex = 0;
   const effectiveEntryId = entryId ?? modules[0]?.id ?? "";
@@ -189249,7 +190006,7 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
     if (mod.id === effectiveEntryId) {
       virtualPaths.set(mod.id, entryFile);
     } else {
-      virtualPaths.set(mod.id, join4(tempDir, "modules", `m${dependencyIndex++}.mjs`));
+      virtualPaths.set(mod.id, join5(tempDir, "modules", `m${dependencyIndex++}.mjs`));
     }
   }
   if (effectiveEntryId && !virtualPaths.has(effectiveEntryId)) {
@@ -189258,8 +190015,8 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
   for (const mod of modules) {
     const thisPath = virtualPaths.get(mod.id) ?? entryFile;
     const code = rewriteGraphImports(mod.code, mod.imports, thisPath, (id) => virtualPaths.get(id), { rewriteLibraryImports: true });
-    mkdirSync4(pathDirname(thisPath), { recursive: true });
-    writeFileSync4(thisPath, code, "utf8");
+    mkdirSync5(pathDirname(thisPath), { recursive: true });
+    writeFileSafe(thisPath, code);
   }
   return {
     entryFile,
@@ -189275,7 +190032,7 @@ function materializeModuleGraph(modules, entryId, tempDir, entryName) {
 function collectWatchFiles(root) {
   if (!existsSync3(root))
     return [];
-  const st = statSync3(root);
+  const st = statSync4(root);
   if (st.isFile())
     return [root];
   const out = [];
@@ -189283,7 +190040,7 @@ function collectWatchFiles(root) {
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (CLI_IGNORED_DIRS.has(entry.name))
         continue;
-      const full = join4(dir, entry.name);
+      const full = join5(dir, entry.name);
       if (entry.isDirectory())
         walk(full);
       else if (entry.isFile() && (full.endsWith(".tgs") || full.endsWith(".trag") || full.endsWith(".tragscript")))
@@ -189297,7 +190054,7 @@ function watchFingerprint(files) {
   let fp = "";
   for (const file of files) {
     try {
-      const st = statSync3(file);
+      const st = statSync4(file);
       fp += file + ":" + String(st.mtimeMs) + ":" + String(st.size) + "|";
     } catch {
       fp += file + ":missing|";
@@ -189341,7 +190098,7 @@ ${USAGE}`);
   if (watch) {
     const self2 = process.argv[1] ?? fileURLToPath(import.meta.url);
     const childArgs = [self2, "run", input];
-    const watchRoot = dirname4(resolve4(cwd, input));
+    const watchRoot = dirname5(resolve4(cwd, input));
     const runOnce = () => {
       const r = spawnSync(process.execPath, childArgs, { cwd, stdio: "inherit" });
       if (r.error)
@@ -189371,10 +190128,10 @@ ${USAGE}`);
   let effectiveInput = input;
   if (input.toLowerCase().endsWith(".tgsproj")) {
     try {
-      projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
+      projectTempDir = mkdtempSync(join5(tmpdir(), "tragc-proj-"));
       unpackProjectToDir(resolve4(cwd, input), projectTempDir);
-      const mainTgs = join4(projectTempDir, "scripts", "main.tgs");
-      const mainTrag = join4(projectTempDir, "scripts", "main.trag");
+      const mainTgs = join5(projectTempDir, "scripts", "main.tgs");
+      const mainTrag = join5(projectTempDir, "scripts", "main.trag");
       effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -189390,7 +190147,7 @@ ${USAGE}`);
   const resolvedInput = resolve4(cwd, effectiveInput);
   let source;
   try {
-    source = readFileSync4(resolvedInput, "utf8");
+    source = readFileSync5(resolvedInput, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${effectiveInput}': ${message}
@@ -189441,7 +190198,7 @@ ${USAGE}`);
   let tempDir = "";
   let tempFile = "";
   try {
-    tempDir = mkdtempSync(join4(tmpdir(), "tragc-run-"));
+    tempDir = mkdtempSync(join5(tmpdir(), "tragc-run-"));
     const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "script.mjs");
     tempFile = materialized.entryFile;
     const inheritStdio = !hasCustomIo && isTty;
@@ -189583,10 +190340,10 @@ ${USAGE}`);
   let effectiveCwd = cwd;
   if (input.toLowerCase().endsWith(".tgsproj")) {
     try {
-      projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
+      projectTempDir = mkdtempSync(join5(tmpdir(), "tragc-proj-"));
       unpackProjectToDir(resolve4(cwd, input), projectTempDir);
-      const mainTgs = join4(projectTempDir, "scripts", "main.tgs");
-      const mainTrag = join4(projectTempDir, "scripts", "main.trag");
+      const mainTgs = join5(projectTempDir, "scripts", "main.tgs");
+      const mainTrag = join5(projectTempDir, "scripts", "main.trag");
       effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
       effectiveCwd = projectTempDir;
     } catch (error) {
@@ -189603,7 +190360,7 @@ ${USAGE}`);
   const entryPath = resolve4(cwd, effectiveInput);
   let source;
   try {
-    source = readFileSync4(entryPath, "utf8");
+    source = readFileSync5(entryPath, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${effectiveInput}': ${message}
@@ -189654,15 +190411,15 @@ ${USAGE}`);
   const outputPath = resolve4(cwd, output ?? defaultOutBase);
   let tempDir = "";
   try {
-    tempDir = mkdtempSync(join4(tmpdir(), "tragc-app-"));
-    const entryVirtual = join4(tempDir, "entry.mjs");
+    tempDir = mkdtempSync(join5(tmpdir(), "tragc-app-"));
+    const entryVirtual = join5(tempDir, "entry.mjs");
     const virtualPaths = new Map;
     let dependencyIndex = 0;
     for (const mod of graph) {
       if (mod.id === entryId) {
         virtualPaths.set(mod.id, entryVirtual);
       } else {
-        virtualPaths.set(mod.id, join4(tempDir, "modules", `m${dependencyIndex++}.js`));
+        virtualPaths.set(mod.id, join5(tempDir, "modules", `m${dependencyIndex++}.js`));
       }
     }
     if (!entryId || !virtualPaths.has(entryId)) {
@@ -189671,10 +190428,10 @@ ${USAGE}`);
     for (const mod of graph) {
       const thisPath = virtualPaths.get(mod.id) ?? entryVirtual;
       const code = rewriteGraphImports(mod.code, mod.imports, thisPath, (id) => virtualPaths.get(id), { rewriteLibraryImports: true });
-      mkdirSync4(pathDirname(thisPath), { recursive: true });
-      writeFileSync4(thisPath, code, "utf8");
+      mkdirSync5(pathDirname(thisPath), { recursive: true });
+      writeFileSafe(thisPath, code);
     }
-    mkdirSync4(pathDirname(outputPath), { recursive: true });
+    mkdirSync5(pathDirname(outputPath), { recursive: true });
     const bunArgs = ["build", entryVirtual, "--compile", "--outfile", outputPath];
     for (const embed of embeds) {
       const embedPath = resolve4(cwd, embed);
@@ -189725,12 +190482,12 @@ function isTragTestFile(path) {
 function collectTragFiles2(root, testOnly) {
   const files = [];
   const walk = (current) => {
-    const stats = statSync3(current);
+    const stats = statSync4(current);
     if (stats.isDirectory()) {
       for (const entry of readdirSync3(current).sort()) {
         if (CLI_IGNORED_DIRS.has(entry))
           continue;
-        walk(join4(current, entry));
+        walk(join5(current, entry));
       }
       return;
     }
@@ -189782,7 +190539,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
 `);
     return 1;
   }
-  const stats = statSync3(root);
+  const stats = statSync4(root);
   let files;
   if (stats.isDirectory()) {
     files = collectTragFiles2(root, false);
@@ -189797,7 +190554,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
     return 0;
   let needsFormatting = 0;
   for (const file of files) {
-    const src = readFileSync4(file, "utf8");
+    const { content: src, mtimeMs } = readFileWithMtime(file);
     const formatted = formatSource(src, { semicolons });
     if (formatted === src) {
       if (!check)
@@ -189811,7 +190568,7 @@ function runFmtCommand(argv, stdout, stderr, cwd) {
 `);
       continue;
     }
-    writeFileSync4(file, formatted, "utf8");
+    writeFileSafe(file, formatted, mtimeMs);
     stdout(`formatted ${file}
 `);
   }
@@ -189879,10 +190636,10 @@ ${USAGE}`);
     let effectiveInput = input;
     if (input.toLowerCase().endsWith(".tgsproj")) {
       try {
-        projectTempDir = mkdtempSync(join4(tmpdir(), "tragc-proj-"));
+        projectTempDir = mkdtempSync(join5(tmpdir(), "tragc-proj-"));
         unpackProjectToDir(resolve4(cwd, input), projectTempDir);
-        const mainTgs = join4(projectTempDir, "scripts", "main.tgs");
-        const mainTrag = join4(projectTempDir, "scripts", "main.trag");
+        const mainTgs = join5(projectTempDir, "scripts", "main.tgs");
+        const mainTrag = join5(projectTempDir, "scripts", "main.trag");
         effectiveInput = existsSync3(mainTgs) ? mainTgs : mainTrag;
       } catch (e) {
         stderr(`tragc: cannot open project '${input}': ${e?.message ?? String(e)}
@@ -189893,7 +190650,7 @@ ${USAGE}`);
     const resolvedInput = resolve4(cwd, effectiveInput);
     let source;
     try {
-      source = readFileSync4(resolvedInput, "utf8");
+      source = readFileSync5(resolvedInput, "utf8");
     } catch (e) {
       stderr(`tragc: cannot read '${effectiveInput}': ${e?.message ?? String(e)}
 `);
@@ -189916,7 +190673,7 @@ ${USAGE}`);
       imports: [],
       ...result.sourceMap ? { sourceMap: result.sourceMap } : {}
     }];
-    tempDir = mkdtempSync(join4(tmpdir(), "tragc-run-"));
+    tempDir = mkdtempSync(join5(tmpdir(), "tragc-run-"));
     const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "script.mjs");
     const tempFile = materialized.entryFile;
     child = spawn(process.execPath, [tempFile], { cwd, stdio: ["ignore", "inherit", "inherit"] });
@@ -189927,7 +190684,7 @@ ${USAGE}`);
     });
   };
   start();
-  const watchTarget = dirname4(inputPath);
+  const watchTarget = dirname5(inputPath);
   let timer = null;
   try {
     fsWatch(watchTarget, { recursive: true }, (_event, filename) => {
@@ -189983,7 +190740,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
 `);
     return 1;
   }
-  const stats = statSync3(root);
+  const stats = statSync4(root);
   if (stats.isDirectory()) {
     let settings;
     try {
@@ -190002,7 +190759,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
       for (const entry of readdirSync3(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".trag_modules")
           continue;
-        const full = join4(dir, entry.name);
+        const full = join5(dir, entry.name);
         const rel = relative3(settings.inputDir, full).split(sep3).join("/");
         if (entry.isDirectory()) {
           if (settings.outputDir && resolve4(full) === resolve4(settings.outputDir))
@@ -190027,7 +190784,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
     for (const file of files) {
       let source;
       try {
-        source = readFileSync4(file, "utf8");
+        source = readFileSync5(file, "utf8");
       } catch (e) {
         stderr(`tragc check: cannot read '${file}': ${e?.message ?? String(e)}
 `);
@@ -190054,7 +190811,7 @@ function runCheckCommand(argv, stdout, stderr, cwd) {
   }
   let source;
   try {
-    source = readFileSync4(root, "utf8");
+    source = readFileSync5(root, "utf8");
   } catch (e) {
     stderr(`tragc check: cannot read '${root}': ${e?.message ?? String(e)}
 `);
@@ -190125,7 +190882,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
 `);
     return 1;
   }
-  const stats = statSync3(root);
+  const stats = statSync4(root);
   const files = stats.isDirectory() ? collectTragFiles2(root, true) : [root];
   if (files.length === 0) {
     stdout(`No test files found
@@ -190138,7 +190895,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
   for (const file of files) {
     let source;
     try {
-      source = readFileSync4(file, "utf8");
+      source = readFileSync5(file, "utf8");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr(`tragc test: cannot read '${file}': ${message}
@@ -190168,7 +190925,7 @@ function runTestCommand(argv, stdout, stderr, cwd) {
     ];
     let tempDir = "";
     try {
-      tempDir = mkdtempSync(join4(tmpdir(), "tragc-test-"));
+      tempDir = mkdtempSync(join5(tmpdir(), "tragc-test-"));
       const materialized = materializeModuleGraph(graphModules, result.entryId, tempDir, "test.mjs");
       const tempFile = materialized.entryFile;
       const mapError = (text) => text ? mapRuntimeStack(text, {
@@ -190234,10 +190991,10 @@ function runEvalCommand(argv, stdout, stderr, cwd, hasCustomIo = false) {
 `);
     return 1;
   }
-  const dir = mkdtempSync(join4(tmpdir(), "tragc-eval-"));
-  const file = join4(dir, "eval.tgs");
+  const dir = mkdtempSync(join5(tmpdir(), "tragc-eval-"));
+  const file = join5(dir, "eval.tgs");
   try {
-    writeFileSync4(file, code, "utf8");
+    writeFileSafe(file, code);
     return runScriptCommand([file], stdout, stderr, cwd, hasCustomIo);
   } finally {
     try {
@@ -190534,7 +191291,7 @@ ${USAGE}`);
   }
   let source;
   try {
-    source = readFileSync4(input, "utf8");
+    source = readFileSync5(input, "utf8");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot read '${input}': ${message}
@@ -190570,13 +191327,13 @@ ${USAGE}`);
   }
   const outputPath = output ?? defaultOutputPath(input, configTarget);
   try {
-    mkdirSync4(dirname4(outputPath), { recursive: true });
+    mkdirSync5(dirname5(outputPath), { recursive: true });
     const code = effectiveSourceMap && result.sourceMap ? result.code + `
 //# sourceMappingURL=` + outputPath.split("/").pop() + `.map
 ` : result.code;
-    writeFileSync4(outputPath, code, "utf8");
+    writeFileSafe(outputPath, code);
     if (effectiveSourceMap && result.sourceMap)
-      writeFileSync4(outputPath + ".map", result.sourceMap, "utf8");
+      writeFileSafe(outputPath + ".map", result.sourceMap);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}

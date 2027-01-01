@@ -6,6 +6,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { writeFileSafe } from "./fs-safe.ts";
 import { createHash } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -689,7 +690,7 @@ export function buildProject(options: BuildProjectOptions): BuildResult {
         const code = compileStylesheet(sourceForFile, filePath);
         const outputPath = outputPathFor(filePath, settings.inputDir, settings.outputDir);
         mkdirSync(dirname(outputPath), { recursive: true });
-        writeFileSync(outputPath, code, "utf8");
+        writeFileSafe(outputPath, code);
         if (!emittedOutputs.has(outputPath)) {
           emittedOutputs.add(outputPath);
           compiled.push(outputPath);
@@ -740,12 +741,12 @@ export function buildProject(options: BuildProjectOptions): BuildResult {
             rewritten = rewritten.replace(/\s*$/, "") + "\n//# sourceMappingURL=" + mapName + "\n";
           }
           mkdirSync(dirname(mapPath), { recursive: true });
-          writeFileSync(mapPath, mod.sourceMap, "utf8");
+          writeFileSafe(mapPath, mod.sourceMap);
           // Source maps are not listed in manifest per spec? spec says "for every emitted project file (.js, .ts, .as, .css)"
           // so .map files are not included.
         }
         mkdirSync(dirname(outPath), { recursive: true });
-        writeFileSync(outPath, rewritten, "utf8");
+        writeFileSafe(outPath, rewritten);
         if (!emittedOutputs.has(outPath)) {
           emittedOutputs.add(outPath);
           compiled.push(outPath);
@@ -777,7 +778,7 @@ export function buildProject(options: BuildProjectOptions): BuildResult {
     // Sort keys for determinism
     const sorted: typeof manifest = {};
     for (const k of Object.keys(manifest).sort()) sorted[k] = manifest[k]!;
-    writeFileSync(manifestPath, JSON.stringify(sorted, null, 2) + "\n", "utf8");
+    writeFileSafe(manifestPath, JSON.stringify(sorted, null, 2) + "\n");
   }
 
   return { settings, compiled, failed, diagnostics };

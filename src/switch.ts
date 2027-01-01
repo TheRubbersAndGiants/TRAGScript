@@ -11,6 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { writeFileSafe } from "./fs-safe.ts";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 
 export type SourceLanguage = "typescript" | "javascript" | "python" | "ruby" | "lua";
@@ -1196,7 +1197,7 @@ export function switchPath(inputPath: string, options: SwitchFileOptions = {}): 
       const source = readFileSync(file, "utf8");
       const converted = convertSource(source, language);
       mkdirSync(dirname(output), { recursive: true });
-      writeFileSync(output, converted.source, "utf8");
+      writeFileSafe(output, converted.source);
       const notes = converted.notes.map((note) => `${file}: ${note}`);
       allNotes.push(...notes);
       results.push({

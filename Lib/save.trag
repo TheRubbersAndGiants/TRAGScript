@@ -1,0 +1,279 @@
+// Cross-platform persistent key-value storage for TRAGScript.
+// Browser: localStorage (namespaced). Node/Bun/native: JSON files under ~/.tragscript/saves/.
+// No static Node imports (browser bundle stays clean).
+
+const __SAVE_PREFIX: String = "tragscript:save:"
+
+function __save_has_localstorage(): bool {
+  const g: dynamic = globalThis
+  try {
+    return js("typeof window !== \"undefined\" && !!(globalThis && globalThis.localStorage)")
+  } catch (e) {
+    return false
+  }
+}
+
+function __save_storage_key(slot: String, key: String): String {
+  return __SAVE_PREFIX + String(slot) + ":" + String(key)
+}
+
+function __save_encode(value: dynamic): String {
+  const seen: dynamic = js("new WeakSet()")
+  const replacer: dynamic = js("(function(key, val) { if (typeof val === 'bigint') return { __bigint: val.toString() }; if (typeof val === 'object' && val !== null) { if (this && this.__seen && this.__seen.has(val)) return undefined; } return val; })")
+  // simple JSON stringify with bigint support
+  return js("JSON.stringify(value, function(k, v) { if (typeof v === 'bigint') return { __bigint: v.toString() }; return v; })")
+}
+
+function __save_decode(text: String): dynamic {
+  return js("JSON.parse(text, function(k, v) { if (v && typeof v === 'object' && typeof v.__bigint === 'string' && Object.keys(v).length === 1) { try { return BigInt(v.__bigint); } catch(e) { return v; } } return v; })")
+}
+
+function __save_clone(value: dynamic): dynamic {
+  if (js("value === undefined")) return js("undefined")
+  const t: dynamic = js("typeof value")
+  if (value === null || t == "number" || t == "boolean" || t == "string" || t == "bigint") return value
+  const encoded = __save_encode(value)
+  return __save_decode(encoded)
+}
+
+// ---------- File backend (Node/Bun) ----------
+
+function __save_project_name(): String {
+  const g: dynamic = globalThis
+  const envName: dynamic = js("(typeof process !== 'undefined' && process && process.env && (process.env.TRAGSCRIPT_PROJECT || process.env.TRAG_PROJECT)) || ''")
+  if (envName && String(envName).trim().length > 0) return String(envName).trim()
+  try {
+    const cwd: dynamic = js("(typeof process !== 'undefined' && process && typeof process.cwd === 'function') ? process['cwd']() : ''")
+    if (cwd && String(cwd).length > 0) {
+      const parts: dynamic = js("String(cwd).replace(/\\\\/g,'/').split('/').filter(Boolean)")
+      const last: dynamic = js("parts.length ? parts[parts.length - 1] : ''")
+      if (last && String(last).length > 0) return String(last)
+    }
+  } catch (e) {}
+  return "default"
+}
+
+function __save_home_dir(): String {
+  const home: dynamic = js("(typeof process !== 'undefined' && process && process.env && (process.env.HOME || process.env.USERPROFILE)) || ''")
+  if (home && String(home).length > 0) return String(home)
+  try {
+    const os: dynamic = js("(function(){ try { if (typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function') { const m = process.getBuiltinModule('node:' + 'os') || process.getBuiltinModule('os'); if (m && typeof m.homedir === 'function') return m.homedir(); } } catch(e){} try { if (typeof require === 'function') { const m = require('os'); if (m && typeof m.homedir === 'function') return m.homedir(); } } catch(e){} return ''; })()")
+    if (os && String(os).length > 0) return String(os)
+  } catch (e) {}
+  return "."
+}
+
+function __save_node_modules(): dynamic {
+  return js("(function(){ var fs=null, path=null, crypto=null; try { if (typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function') { fs = process.getBuiltinModule('node:' + 'fs') || process.getBuiltinModule('fs'); path = process.getBuiltinModule('node:' + 'path') || process.getBuiltinModule('path'); crypto = process.getBuiltinModule('node:' + 'crypto') || process.getBuiltinModule('crypto'); } } catch(e){} if ((!fs || !path) && typeof require === 'function') { try { if(!fs) fs = require('fs'); } catch(e){} try { if(!path) path = require('path'); } catch(e){} try { if(!crypto) crypto = require('crypto'); } catch(e){} } return { fs: fs, path: path, crypto: crypto }; })()")
+}
+
+function __save_dir(slot: String): String {
+  const mods: dynamic = __save_node_modules()
+  const p: dynamic = mods.path
+  const home = __save_home_dir()
+  const project = __save_project_name()
+  if (p && js("typeof p.join === 'function'")) {
+    return js("p.join(home, '.tragscript', 'saves', project)")
+  }
+  return String(home) + "/.tragscript/saves/" + String(project)
+}
+
+function __save_file(slot: String): String {
+  const mods: dynamic = __save_node_modules()
+  const p: dynamic = mods.path
+  const dir = __save_dir(slot)
+  const safeSlot: dynamic = js("String(slot).replace(/[^A-Za-z0-9._-]/g, '_') || 'default'")
+  if (p && js("typeof p.join === 'function'")) {
+    return js("p.join(dir, safeSlot + '.json')")
+  }
+  return String(dir) + "/" + String(safeSlot) + ".json"
+}
+
+function __save_ensure_dir(dir: String): void {
+  const mods: dynamic = __save_node_modules()
+  const fs: dynamic = mods.fs
+  if (!fs) throw js("new Error(\"trag/save: filesystem is not available in this runtime\")")
+  js("fs.mkdirSync(dir, { recursive: true })")
+}
+
+function __save_hash(text: String): String {
+  const mods: dynamic = __save_node_modules()
+  const crypto: dynamic = mods.crypto
+  if (crypto && js("typeof crypto.createHash === 'function'")) {
+    return js("crypto.createHash('sha256').update(String(text), 'utf8').digest('hex')")
+  }
+  // Fallback: simple non-crypto hash (still useful for conflict detection)
+  return js("(function(s){ var h=2166136261; for(var i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return 'fnv1a:' + (h>>>0).toString(16); })(String(text))")
+}
+
+function __save_read_file_state(file: String): dynamic {
+  const mods: dynamic = __save_node_modules()
+  const fs: dynamic = mods.fs
+  if (!fs) return { exists: false, text: "{}", mtimeMs: -1, hash: __save_hash("{}") }
+  const exists: dynamic = js("fs.existsSync(file)")
+  if (!exists) return { exists: false, text: "{}", mtimeMs: -1, hash: __save_hash("{}") }
+  const text: dynamic = js("fs.readFileSync(file, 'utf8')")
+  const stat: dynamic = js("fs.statSync(file)")
+  const mtimeMs: dynamic = js("(stat && typeof stat.mtimeMs === 'number') ? stat.mtimeMs : -1")
+  const normalized: dynamic = js("(typeof text === 'string' && text.length > 0) ? text : '{}' ")
+  return { exists: true, text: normalized, mtimeMs: mtimeMs, hash: __save_hash(String(normalized)) }
+}
+
+// Per-slot last-read state for conflict detection.
+const __save_slot_state: dynamic = js("new Map()")
+
+function __save_state_key(slot: String): String {
+  return __save_project_name() + "::" + String(slot)
+}
+
+function __save_remember_state(slot: String, file: String, state: dynamic): void {
+  const key = __save_state_key(slot)
+  js("__save_slot_state.set(key, { file: file, mtimeMs: state.mtimeMs, hash: state.hash, exists: !!state.exists })")
+}
+
+function __save_assert_no_conflict(slot: String, file: String): dynamic {
+  const key = __save_state_key(slot)
+  const prev: dynamic = js("__save_slot_state.get(key)")
+  const cur = __save_read_file_state(file)
+  if (js("prev === undefined || prev === null")) {
+    return cur
+  }
+  const prevExists: dynamic = js("!!prev.exists")
+  const curExists: dynamic = js("!!cur.exists")
+  const prevMtime: dynamic = js("Number(prev.mtimeMs)")
+  const curMtime: dynamic = js("Number(cur.mtimeMs)")
+  const prevHash: dynamic = js("String(prev.hash || '')")
+  const curHash: dynamic = js("String(cur.hash || '')")
+  const changed: dynamic = js("(prevExists !== curExists) || (curExists && (prevMtime !== curMtime || prevHash !== curHash))")
+  if (changed) {
+    const msg = "trag/save conflict: save file '" + String(file) + "' was modified by another process since it was last read. Reload the slot before writing to avoid clobbering data."
+    throw js("new Error(msg)")
+  }
+  return cur
+}
+
+function __save_atomic_write(file: String, text: String): dynamic {
+  const mods: dynamic = __save_node_modules()
+  const fs: dynamic = mods.fs
+  const p: dynamic = mods.path
+  if (!fs) throw js("new Error(\"trag/save: filesystem is not available in this runtime\")")
+  const dir: dynamic = js("(p && typeof p.dirname === 'function') ? p.dirname(file) : String(file).replace(/[\\\\/][^\\\\/]*$/, '')")
+  __save_ensure_dir(String(dir))
+  const tmp: dynamic = js("String(file) + '.tmp.' + String((typeof process !== 'undefined' && process && process.pid) ? process.pid : 0) + '.' + Math.random().toString(16).slice(2)")
+  try {
+    js("fs.writeFileSync(tmp, text, 'utf8')")
+    js("fs.renameSync(tmp, file)")
+  } catch (e) {
+    try { js("fs.existsSync(tmp) && fs.unlinkSync(tmp)") } catch (e2) {}
+    const msg: dynamic = js("'trag/save: failed to write ' + String(file) + ': ' + ((e && e.message) ? e.message : String(e))")
+    throw js("new Error(String(msg))")
+  }
+  return __save_read_file_state(file)
+}
+
+function __save_read_slot(slot: String, remember: bool = true): dynamic {
+  const file = __save_file(slot)
+  const state = __save_read_file_state(file)
+  if (remember) {
+    __save_remember_state(slot, file, state)
+  } else {
+    const key = __save_state_key(slot)
+    const prev: dynamic = js("__save_slot_state.get(key)")
+    if (js("prev === undefined || prev === null")) {
+      __save_remember_state(slot, file, state)
+    }
+  }
+  try {
+    const parsed: dynamic = js("JSON.parse(String(state.text || '{}'))")
+    if (parsed && js("typeof parsed === 'object'")) return parsed
+  } catch (e) {}
+  return js("({})")
+}
+
+function __save_write_slot(slot: String, obj: dynamic): void {
+  const file = __save_file(slot)
+  __save_assert_no_conflict(slot, file)
+  const text = js("JSON.stringify(obj, function(k,v){ if (typeof v === 'bigint') return { __bigint: v.toString() }; return v; }, 2) + '\\n'")
+  const state = __save_atomic_write(file, String(text))
+  __save_remember_state(slot, file, state)
+}
+
+function __save_slot_obj(slot: String, remember: bool = true): dynamic {
+  if (__save_has_localstorage()) {
+    const storage: dynamic = js("globalThis.localStorage")
+    const raw: dynamic = js("storage.getItem(__SAVE_PREFIX + String(slot))")
+    if (js("raw === null || raw === undefined")) return js("({ __v: 1, data: {} })")
+    try {
+      const parsed: dynamic = __save_decode(String(raw))
+      if (parsed && js("typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object'")) return parsed
+      if (parsed && js("typeof parsed === 'object'")) return js("({ __v: 1, data: parsed })")
+    } catch (e) {}
+    return js("({ __v: 1, data: {} })")
+  }
+  return js("({ __v: 1, data: __save_read_slot(String(slot), remember) })")
+}
+
+function __save_write_slot_obj(slot: String, obj: dynamic): void {
+  if (__save_has_localstorage()) {
+    const storage: dynamic = js("globalThis.localStorage")
+    const text = __save_encode(obj)
+    js("storage.setItem(__SAVE_PREFIX + String(slot), text)")
+    return
+  }
+  const data: dynamic = js("(obj && typeof obj === 'object' && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  __save_write_slot(slot, data)
+}
+
+export function store(key: String, value: dynamic, slot: String = "default"): void {
+  const s = String(slot || "default")
+  const k = String(key)
+  const obj: dynamic = __save_slot_obj(s, false)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : (obj.data = {})")
+  js("data[k] = __save_clone(value)")
+  js("obj.__v || (obj.__v = 1)")
+  js("obj.data = data")
+  __save_write_slot_obj(s, obj)
+}
+
+export function load(key: String, defaultValue: dynamic = null, slot: String = "default"): dynamic {
+  const s = String(slot || "default")
+  const k = String(key)
+  const obj: dynamic = __save_slot_obj(s, true)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  const has: dynamic = js("Object.prototype.hasOwnProperty.call(data, k)")
+  if (!has) return __save_clone(defaultValue)
+  return __save_clone(js("data[k]"))
+}
+
+export function remove(key: String, slot: String = "default"): bool {
+  const s = String(slot || "default")
+  const k = String(key)
+  const obj: dynamic = __save_slot_obj(s, false)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  const has: dynamic = js("Object.prototype.hasOwnProperty.call(data, k)")
+  if (!has) return false
+  js("delete data[k]")
+  js("obj.data = data")
+  __save_write_slot_obj(s, obj)
+  return true
+}
+
+export function clear(slot: String = "default"): void {
+  const s = String(slot || "default")
+  if (__save_has_localstorage()) {
+    const storage: dynamic = js("globalThis.localStorage")
+    js("storage.removeItem(__SAVE_PREFIX + String(s))")
+    return
+  }
+  __save_write_slot_obj(s, js("({ __v: 1, data: {} })"))
+}
+
+export function keys(slot: String = "default"): String[] {
+  const s = String(slot || "default")
+  const obj: dynamic = __save_slot_obj(s, true)
+  const data: dynamic = js("(obj && obj.data && typeof obj.data === 'object') ? obj.data : {}")
+  const arr: dynamic = js("Object.keys(data)")
+  return arr
+}
+
+export const save: dynamic = js("({ store: store, load: load, remove: remove, clear: clear, keys: keys })")

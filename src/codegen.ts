@@ -159,7 +159,8 @@ export type TragHelperName =
   | "base64UrlDecode"
   | "shaHex"
   | "aesEncrypt"
-  | "aesDecrypt";
+  | "aesDecrypt"
+  | "short";
 
 const HELPER_ORDER: readonly TragHelperName[] = [
   "sleep",
@@ -187,6 +188,7 @@ const HELPER_ORDER: readonly TragHelperName[] = [
   "shaHex",
   "aesEncrypt",
   "aesDecrypt",
+  "short",
 ];
 
 const SORT_HELPER_KEYS: Readonly<Record<string, TragHelperName>> = {
@@ -250,6 +252,43 @@ const ARRAY_CALL_ZERO = new Set<string>([
 
 function helperText(key: TragHelperName, name: string): string {
   const lines: Record<TragHelperName, string[]> = {
+    short: [
+      `function ${name}(val, decimals = 2) {`,
+      "  const d = Math.max(0, Math.min(12, Number(decimals) | 0));",
+      "  const suffixes = [\"\", \"K\", \"M\", \"B\", \"T\", \"Qa\", \"Qi\", \"Sx\", \"Sp\", \"Oc\", \"No\", \"Dc\", \"Ud\", \"Dd\", \"Td\", \"Qad\", \"Qid\", \"Sxd\", \"Spd\", \"Ocd\", \"Nod\", \"Vg\", \"Ct\"];",
+      "  const trim = (s) => { let out = String(s); while (out.includes('.') && (out.endsWith('0') || out.endsWith('.'))) { if (out.endsWith('.')) { out = out.slice(0, -1); break; } out = out.slice(0, -1); } return out; };",
+      "  const fromAny = (v) => {",
+      "    if (v && typeof v === 'object' && typeof v.mantissa === 'number' && typeof v.exponent === 'number') { return { m: Number(v.mantissa), e: Number(v.exponent) | 0 }; }",
+      "    if (typeof v === 'bigint') { v = v.toString(); }",
+      "    if (typeof v === 'string') {",
+      "      const s = v.trim(); if (!s) return { m: 0, e: 0 };",
+      "      const m = s.match(/^([+\\-])?(?:([0-9]+(?:\\.[0-9]+)?|\\.[0-9]+))(?:e([+\\-]?[0-9]+))?$/i);",
+      "      if (m) {",
+      "        const sign = m[1] === '-' ? -1 : 1;",
+      "        const body = m[2]; const ee = m[3] ? parseInt(m[3], 10) : 0;",
+      "        const parts = body.split('.'); const intPart = (parts[0] || '0').replace(/^0+(?=\\d)/, ''); const frac = parts[1] || '';",
+      "        const digits = (intPart === '' ? '0' : intPart) + frac; const sig = digits.replace(/^0+/, '');",
+      "        if (!sig) return { m: 0, e: 0 };",
+      "        let exp = intPart.length > 0 ? intPart.length - 1 : -( (frac.match(/^0*/) || [''])[0].length + 1 );",
+      "        const man = parseFloat(sig[0] + (sig.length > 1 ? '.' + sig.slice(1, 18) : ''));",
+      "        return norm(sign * man, exp + (Number.isFinite(ee) ? ee : 0));",
+      "      }",
+      "      const n = Number(s); if (Number.isFinite(n)) return fromNum(n); return { m: 0, e: 0 };",
+      "    }",
+      "    return fromNum(Number(v));",
+      "  };",
+      "  const norm = (mantissa, exponent) => { let m = Number(mantissa); let e = Number(exponent) | 0; if (!Number.isFinite(m) || m === 0) return { m: (!Number.isFinite(m) ? 0 : 0), e: 0 }; let sign = m < 0 ? -1 : 1; m = Math.abs(m); while (m >= 10) { m /= 10; e += 1; } while (m > 0 && m < 1) { m *= 10; e -= 1; } m = Math.round(m * 1e12) / 1e12; if (m >= 10) { m /= 10; e += 1; } return { m: sign * m, e }; };",
+      "  const fromNum = (n) => { n = Number(n); if (!Number.isFinite(n) || n === 0) return { m: 0, e: 0 }; const sign = n < 0 ? -1 : 1; const abs = Math.abs(n); const e = Math.floor(Math.log10(abs)); return norm(sign * (abs / Math.pow(10, e)), e); };",
+      "  const b = fromAny(val); const m = Number(b.m); const e = Number(b.e) | 0;",
+      "  if (m === 0) return '0';",
+      "  const sign = m < 0 ? '-' : ''; const absM = Math.abs(m);",
+      "  if (e < 3) { const n = m * Math.pow(10, e); return trim(n.toFixed(d)); }",
+      "  const idx = Math.floor(e / 3);",
+      "  if (idx >= suffixes.length) { return sign + trim(absM.toFixed(d)) + 'e' + String(e); }",
+      "  const scaled = absM * Math.pow(10, e - idx * 3);",
+      "  return sign + trim(scaled.toFixed(d)) + suffixes[idx];",
+      "}",
+    ],
     sleep: [
       `function ${name}(seconds) {`,
       "  return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000));",
@@ -1768,6 +1807,12 @@ export class CodeGenerator {
         }
         if (memberTarget) {
           const object = this.emitExpression(expr.object, PRECEDENCE.POSTFIX, level);
+          if (memberTarget.kind === "numericShort") {
+            return {
+              code: `${this.ensureHelper("short")}(${object})`,
+              precedence: PRECEDENCE.POSTFIX,
+            };
+          }
           return this.emitZeroArg(
             object,
             memberTarget.name,
@@ -2159,6 +2204,15 @@ export class CodeGenerator {
       const arg = expr.args[0];
       const raw = arg && arg.kind === "StringLiteral" ? arg.value : "";
       return { code: `(${raw})`, precedence: PRECEDENCE.PRIMARY };
+    }
+
+    if (target?.kind === "numericShort" && expr.callee.kind === "MemberExpression") {
+      const object = this.emitExpression(expr.callee.object, PRECEDENCE.POSTFIX, level);
+      const dec = argsArr[0];
+      return {
+        code: dec !== undefined ? `${this.ensureHelper("short")}(${object}, ${dec})` : `${this.ensureHelper("short")}(${object})`,
+        precedence: PRECEDENCE.POSTFIX,
+      };
     }
 
     if (target?.kind === "builtin") {

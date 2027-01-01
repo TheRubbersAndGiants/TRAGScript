@@ -36,11 +36,12 @@ import {
 } from "./modules.ts";
 import { dirname as pathDirname } from "node:path";
 import { formatSource } from "./fmt.ts";
+import { writeFileSafe, readFileWithMtime } from "./fs-safe.ts";
 import { runLspServer } from "./lsp.ts";
 import { runSwitchCommand } from "./switch.ts";
 import { readProjectFile, unpackProjectToDir } from "./tgsproj.ts";
 
-const VERSION = "1.8.7";
+const VERSION = "1.9.0";
 
 const USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
@@ -144,7 +145,7 @@ function compileFileSource(
       if (ans === "y" || ans === "yes") {
         const updated = cleaned.replace(/\bsha1\b/g, "sha256");
         if (updated !== cleaned) {
-          writeFileSync(input, updated, "utf8");
+          writeFileSafe(input, updated);
           cleaned = updated;
           result = compile(cleaned, {
             fileName: input,
@@ -586,7 +587,7 @@ function materializeModuleGraph(
       { rewriteLibraryImports: true },
     );
     mkdirSync(pathDirname(thisPath), { recursive: true });
-    writeFileSync(thisPath, code, "utf8");
+    writeFileSafe(thisPath, code);
   }
   return {
     entryFile,
@@ -999,7 +1000,7 @@ function runExeCommand(
         { rewriteLibraryImports: true },
       );
       mkdirSync(pathDirname(thisPath), { recursive: true });
-      writeFileSync(thisPath, code, "utf8");
+      writeFileSafe(thisPath, code);
     }
 
     mkdirSync(pathDirname(outputPath), { recursive: true });
@@ -1121,7 +1122,7 @@ function runFmtCommand(argv: string[], stdout: (t:string)=>void, stderr:(t:strin
 
   let needsFormatting = 0;
   for (const file of files) {
-    const src = readFileSync(file, "utf8");
+    const { content: src, mtimeMs } = readFileWithMtime(file);
     const formatted = formatSource(src, { semicolons });
     if (formatted === src) {
       if (!check) stdout(`formatted ${file}\n`);
@@ -1132,7 +1133,7 @@ function runFmtCommand(argv: string[], stdout: (t:string)=>void, stderr:(t:strin
       stdout(`would reformat ${file}\n`);
       continue;
     }
-    writeFileSync(file, formatted, "utf8");
+    writeFileSafe(file, formatted, mtimeMs);
     stdout(`formatted ${file}\n`);
   }
   return check && needsFormatting > 0 ? 1 : 0;
@@ -1500,7 +1501,7 @@ function runEvalCommand(
   const dir = mkdtempSync(join(tmpdir(), "tragc-eval-"));
   const file = join(dir, "eval.tgs");
   try {
-    writeFileSync(file, code, "utf8");
+    writeFileSafe(file, code);
     return runScriptCommand([file], stdout, stderr, cwd, hasCustomIo);
   } finally {
     try {
@@ -1792,8 +1793,8 @@ export function main(argv: string[], io: CliIo = {}): number {
   try {
     mkdirSync(dirname(outputPath), { recursive: true });
     const code = (effectiveSourceMap && result.sourceMap) ? (result.code + "\n//# sourceMappingURL=" + outputPath.split("/").pop() + ".map\n") : result.code;
-    writeFileSync(outputPath, code, "utf8");
-    if (effectiveSourceMap && result.sourceMap) writeFileSync(outputPath + ".map", result.sourceMap, "utf8");
+    writeFileSafe(outputPath, code);
+    if (effectiveSourceMap && result.sourceMap) writeFileSafe(outputPath + ".map", result.sourceMap);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr(`tragc: cannot write '${outputPath}': ${message}\n`);

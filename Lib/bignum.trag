@@ -1,0 +1,326 @@
+// Big number helpers for TRAGScript (incremental/clicker-friendly).
+// BigNum stores a normalized decimal mantissa/exponent (base 10).
+
+export const SHORT_SUFFIXES: String[] = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod", "Vg", "Ct"]
+
+function __bn_abs(n: double): double {
+  if (n < 0) return -n
+  return n
+}
+
+function __bn_isFiniteNumber(n: dynamic): bool {
+  return js("typeof n === 'number' && Number.isFinite(n)")
+}
+
+function __bn_pow10(exp: int): double {
+  return js("Math.pow(10, exp)")
+}
+
+function __bn_trimZeros(s: String): String {
+  var out = String(s)
+  while (out.indexOf(".") >= 0 && (out.endsWith("0") || out.endsWith("."))) {
+    if (out.endsWith(".")) {
+      out = out.substring(0, out.length - 1)
+      break
+    }
+    out = out.substring(0, out.length - 1)
+  }
+  return out
+}
+
+function __bn_normalize(mantissa: double, exponent: int): dynamic {
+  var m: double = mantissa
+  var e: int = exponent
+  if (m == 0.0) return { m: 0.0, e: 0 }
+  if (js("!Number.isFinite(m)")) {
+    if (js("m === Infinity")) return { m: 1.0, e: 308 }
+    if (js("m === -Infinity")) return { m: -1.0, e: 308 }
+    return { m: 0.0, e: 0 }
+  }
+  var sign = 1.0
+  if (m < 0) { sign = -1.0; m = -m }
+  while (m >= 10.0) { m = m / 10.0; e = e + 1 }
+  while (m > 0.0 && m < 1.0) { m = m * 10.0; e = e - 1 }
+  // round mantissa lightly to reduce float drift
+  m = js("Math.round(m * 1e12) / 1e12")
+  if (m >= 10.0) { m = m / 10.0; e = e + 1 }
+  return { m: sign * m, e: e }
+}
+
+function __bn_fromNumber(n: dynamic): dynamic {
+  const num: double = js("Number(n)")
+  if (num == 0.0) return { m: 0.0, e: 0 }
+  if (js("!Number.isFinite(num)")) {
+    if (js("num === Infinity")) return { m: 1.0, e: 308 }
+    if (js("num === -Infinity")) return { m: -1.0, e: 308 }
+    return { m: 0.0, e: 0 }
+  }
+  const sign = num < 0 ? -1.0 : 1.0
+  const abs: double = js("Math.abs(num)")
+  const exp: int = js("Math.floor(Math.log10(abs))")
+  var man: double = abs / __bn_pow10(exp)
+  // normalize in case of float edge
+  const norm = __bn_normalize(sign * man, exp)
+  return norm
+}
+
+function __bn_fromString(input: dynamic): dynamic {
+  var s: String = String(input ?? "0").trim()
+  if (s.length == 0) return { m: 0.0, e: 0 }
+  var sign = 1.0
+  if (s.startsWith("+")) s = s.substring(1, s.length)
+  if (s.startsWith("-")) { sign = -1.0; s = s.substring(1, s.length) }
+  if (s.length == 0) return { m: 0.0, e: 0 }
+
+  // scientific notation
+  const eIdx: int = js("(function(s){ var i=s.indexOf('e'); if(i<0) i=s.indexOf('E'); return i; })(s)")
+  if (eIdx >= 0) {
+    const base = s.substring(0, eIdx)
+    const expStr = s.substring(eIdx + 1, s.length)
+    const expVal: int = js("parseInt(expStr, 10)")
+    const baseNorm = __bn_fromString((sign < 0 ? "-" : "") + base)
+    const ee: int = js("Number.isFinite(expVal) ? expVal : 0")
+    return __bn_normalize(js("baseNorm.m"), js("baseNorm.e + ee"))
+  }
+
+  // plain decimal / integer
+  s = js("s.replace(/_/g, '')")
+  if (!js("/^[0-9]+(\\.[0-9]+)?$/.test(s)")) {
+    // fallback to Number parsing
+    const n: double = js("Number(String(input))")
+    if (js("Number.isFinite(n)")) return __bn_fromNumber(n)
+    return { m: 0.0, e: 0 }
+  }
+
+  const parts: dynamic = js("s.split('.')")
+  const intPartRaw: String = String(parts[0] ?? "0")
+  const fracPart: String = String(parts[1] ?? "")
+  const intPart: String = js("intPartRaw.replace(/^0+(?=\\d)/, '')")
+  const digits: String = String(intPart == "" ? "0" : intPart) + fracPart
+  const digitsTrimLeft: String = js("digits.replace(/^0+/, '')")
+  if (digitsTrimLeft.length == 0) return { m: 0.0, e: 0 }
+
+  const firstSig: int = js("(function(s){ for(var i=0;i<s.length;i++){ if(s[i] !== '0') return i; } return -1; })(digits)")
+  if (firstSig < 0) return { m: 0.0, e: 0 }
+
+  const intDigitsLen: int = (String(intPart == "" ? "0" : intPart) == "0") ? 0 : String(intPart == "" ? "0" : intPart).length
+  // exponent is (position of first significant digit relative to decimal point)
+  var exponent: int = 0
+  if (intDigitsLen > 0) {
+    exponent = intDigitsLen - 1
+  } else {
+    // 0.00xxx -> exponent = -(number of leading zeros in frac + 1)
+    const leadZeros: int = js("(function(frac){ var n=0; while(n<frac.length && frac[n]==='0') n++; return n; })(fracPart)")
+    exponent = -(leadZeros + 1)
+  }
+
+  const sig: String = digitsTrimLeft
+  const manStr: String = sig.length == 1 ? sig : (sig.substring(0, 1) + "." + sig.substring(1, js("Math.min(sig.length, 18)")))
+  const man: double = js("parseFloat(manStr)")
+  return __bn_normalize(sign * man, exponent)
+}
+
+function __bn_fromBigInt(bi: dynamic): dynamic {
+  const s: String = js("String(bi)")
+  return __bn_fromString(s)
+}
+
+
+function __bn_fromAny(val: dynamic): dynamic {
+  if (js("val === null || val === undefined")) return { m: 0.0, e: 0 }
+  if (js("val && typeof val === 'object' && typeof val.__bignum === 'boolean' && val.__bignum")) {
+    return __bn_normalize(js("Number(val.mantissa)"), js("Number(val.exponent)|0"))
+  }
+  if (js("typeof val === 'bigint'")) return __bn_fromBigInt(val)
+  if (js("typeof val === 'number'")) return __bn_fromNumber(val)
+  if (js("typeof val === 'string'")) return __bn_fromString(val)
+  if (js("typeof val === 'object' && typeof val.mantissa === 'number' && typeof val.exponent === 'number'")) {
+    return __bn_normalize(js("Number(val.mantissa)"), js("Number(val.exponent)|0"))
+  }
+  // try number coercion
+  const n: dynamic = js("Number(val)")
+  if (js("Number.isFinite(n)")) return __bn_fromNumber(n)
+  return __bn_fromString(String(val))
+}
+
+export function shortNumber(val: dynamic, decimals: int = 2): String {
+  const d: int = js("Math.max(0, Math.min(12, Number(decimals)|0))")
+  const b = __bn_fromAny(val)
+  const m: double = js("Number(b.m)")
+  const e: int = js("Number(b.e)|0")
+  if (m == 0.0) {
+    return "0"
+  }
+  const sign = m < 0 ? "-" : ""
+  const absM: double = js("Math.abs(m)")
+  if (e < 0) {
+    // small number < 1: render as decimal
+    const n: double = js("Number(m) * Math.pow(10, Number(e))")
+    const fixed: String = js("Number(n).toFixed(d)")
+    return __bn_trimZeros(String(fixed))
+  }
+  if (e < 3) {
+    const n: double = js("Number(m) * Math.pow(10, Number(e))")
+    const fixed: String = js("Number(n).toFixed(d)")
+    return __bn_trimZeros(String(fixed))
+  }
+  const suffixIndex: int = js("Math.floor(Number(e) / 3)")
+  const suffixes: dynamic = SHORT_SUFFIXES
+  const maxIndex: int = js("suffixes.length - 1")
+  if (suffixIndex > maxIndex) {
+    // past centillion: scientific notation
+    const fixed: String = js("Number(absM).toFixed(d)")
+    return sign + __bn_trimZeros(String(fixed)) + "e" + String(e)
+  }
+  const suffix: String = String(js("suffixes[suffixIndex]"))
+  const scaledExp: int = js("Number(e) - (suffixIndex * 3)")
+  const scaled: double = js("Number(absM) * Math.pow(10, Number(scaledExp))")
+  const fixed: String = js("Number(scaled).toFixed(d)")
+  return sign + __bn_trimZeros(String(fixed)) + suffix
+}
+
+export class BigNum {
+  var mantissa: double = 0.0
+  var exponent: int = 0
+  var __bignum: bool = true
+
+  constructor(mantissa: dynamic = 0.0, exponent: dynamic = 0) {
+    if (js("arguments.length === 1")) {
+      const n = __bn_fromAny(mantissa)
+      this.mantissa = js("Number(n.m)")
+      this.exponent = js("Number(n.e)|0")
+      return
+    }
+    const n = __bn_normalize(js("Number(mantissa)"), js("Number(exponent)|0"))
+    this.mantissa = js("Number(n.m)")
+    this.exponent = js("Number(n.e)|0")
+  }
+
+
+  clone(): BigNum {
+    return new BigNum(this.mantissa, this.exponent)
+  }
+
+  add(other: dynamic): BigNum {
+    const a = this
+    const b: dynamic = js("big(other)")
+    if (a.mantissa == 0.0) return b.clone()
+    if (b.mantissa == 0.0) return a.clone()
+    // align exponents
+    const ae: int = a.exponent
+    const be: int = b.exponent
+    const diff: int = ae - be
+    if (diff > 18) return a.clone()
+    if (diff < -18) return b.clone()
+    if (diff >= 0) {
+      const m = js("Number(a.mantissa) + Number(b.mantissa) * Math.pow(10, -diff)")
+      return new BigNum(m, ae)
+    }
+    const m2 = js("Number(a.mantissa) * Math.pow(10, diff) + Number(b.mantissa)")
+    return new BigNum(m2, be)
+  }
+
+  sub(other: dynamic): BigNum {
+    const b: dynamic = js("big(other)")
+    return this.add(new BigNum(js("-Number(b.mantissa)"), b.exponent))
+  }
+
+  mul(other: dynamic): BigNum {
+    const b: dynamic = js("big(other)")
+    if (this.mantissa == 0.0 || b.mantissa == 0.0) return new BigNum(0.0, 0)
+    const m = js("Number(this.mantissa) * Number(b.mantissa)")
+    const e = js("(Number(this.exponent)|0) + (Number(b.exponent)|0)")
+    return new BigNum(m, e)
+  }
+
+  div(other: dynamic): BigNum {
+    const b: dynamic = js("big(other)")
+    if (b.mantissa == 0.0) throw js("new Error('BigNum.div: division by zero')")
+    const m = js("Number(this.mantissa) / Number(b.mantissa)")
+    const e = js("(Number(this.exponent)|0) - (Number(b.exponent)|0)")
+    return new BigNum(m, e)
+  }
+
+  pow(n: dynamic): BigNum {
+    const p: int = js("Number(n)|0")
+    if (p == 0) return new BigNum(1.0, 0)
+    if (p < 0) {
+      const inv = this.pow(js("-p"))
+      return new BigNum(1.0, 0).div(inv)
+    }
+    // exponentiation by squaring
+    var result = new BigNum(1.0, 0)
+    var base = this.clone()
+    var exp: int = p
+    while (exp > 0) {
+      if (js("(exp % 2) === 1")) result = result.mul(base)
+      exp = js("Math.floor(exp / 2)")
+      if (exp > 0) base = base.mul(base)
+    }
+    return result
+  }
+
+  cmp(other: dynamic): int {
+    const b: dynamic = js("big(other)")
+    const am = js("Number(this.mantissa)")
+    const bm = js("Number(b.mantissa)")
+    if (am == 0.0 && bm == 0.0) return 0
+    if (am == 0.0) return bm > 0 ? -1 : 1
+    if (bm == 0.0) return am > 0 ? 1 : -1
+    const aNeg = am < 0
+    const bNeg = bm < 0
+    if (aNeg != bNeg) return aNeg ? -1 : 1
+    const ae: int = js("Number(this.exponent)|0")
+    const be: int = js("Number(b.exponent)|0")
+    if (ae != be) {
+      if (aNeg) return ae < be ? 1 : -1
+      return ae > be ? 1 : -1
+    }
+    if (am == bm) return 0
+    if (aNeg) return am < bm ? -1 : 1
+    return am > bm ? 1 : -1
+  }
+
+  eq(other: dynamic): bool { return this.cmp(other) == 0 }
+  gt(other: dynamic): bool { return this.cmp(other) > 0 }
+  lt(other: dynamic): bool { return this.cmp(other) < 0 }
+  gte(other: dynamic): bool { return this.cmp(other) >= 0 }
+  lte(other: dynamic): bool { return this.cmp(other) <= 0 }
+
+  toNumber(): double {
+    return js("Number(this.mantissa) * Math.pow(10, Number(this.exponent))")
+  }
+
+  toString(): String {
+    if (this.mantissa == 0.0) return "0"
+    const e: int = js("Number(this.exponent)|0")
+    const m: double = js("Number(this.mantissa)")
+    if (e >= 0 && e <= 21) {
+      // render as plain number string when reasonable
+      const n: double = js("Number(m) * Math.pow(10, Number(e))")
+      const s: dynamic = js("(Math.abs(n) >= 1e21 || !Number.isFinite(n)) ? null : String(n)")
+      if (js("s !== null && s !== undefined")) return String(s)
+    }
+    // scientific form
+    const sign = m < 0 ? "-" : ""
+    const absM = js("Math.abs(m)")
+    const manStr = __bn_trimZeros(js("Number(absM).toPrecision(15)"))
+    return sign + String(manStr) + "e" + (e >= 0 ? "+" : "") + String(e)
+  }
+
+  short(decimals: int = 2): String {
+    return shortNumber(this, decimals)
+  }
+
+  toJSON(): dynamic {
+    return { __bignum: true, mantissa: this.mantissa, exponent: this.exponent }
+  }
+}
+
+export function big(val: dynamic = 0): BigNum {
+  if (js("val && typeof val === 'object' && val.__bignum === true && typeof val.clone === 'function'")) {
+    return js("val.clone()")
+  }
+  return new BigNum(val)
+}
+

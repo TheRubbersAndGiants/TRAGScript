@@ -240,7 +240,8 @@ export type MemberTarget =
   | { kind: "stringAlias"; name: StringZeroArgName }
   | { kind: "arrayAlias"; name: ArrayZeroArgName | "join" | "length" }
   | { kind: "staticThis"; className: string; name: string }
-  | { kind: "namespaceMember"; name: string };
+  | { kind: "namespaceMember"; name: string }
+  | { kind: "numericShort" };
 
 export type CallTarget =
   | { kind: "builtin"; name: BuiltinName }
@@ -249,7 +250,8 @@ export type CallTarget =
   | { kind: "arrayHelper"; name: CollectionHelperName }
   | { kind: "stringAlias"; name: StringAliasName }
   | { kind: "arrayAlias"; name: ArrayAliasName }
-  | { kind: "jsIntrinsic" };
+  | { kind: "jsIntrinsic" }
+  | { kind: "numericShort" };
 
 export interface CompileWarning {
   line: number;
@@ -4231,6 +4233,15 @@ export class TypeChecker {
       return ERROR_TYPE;
     }
 
+    if (receiverType.kind === "primitive" && receiverType.name !== "bool" && callee.property === "short") {
+      this.info.callTargets.set(expr, { kind: "numericShort" });
+      const argTypes = this.checkUntypedArguments(expr.args, scope);
+      if (argTypes.length > 1) {
+        this.addError(expr.span.start, `Method '.short' expects 0 to 1 arguments, but got ${argTypes.length}`);
+      }
+      return STRING;
+    }
+
     if (receiverType.kind === "instance") {
       const info = this.classes.get(receiverType.id);
       if (!info) {
@@ -4359,6 +4370,14 @@ export class TypeChecker {
     }
 
     if (receiverType.kind === "dynamic") {
+      if (callee.property === "short") {
+        this.info.callTargets.set(expr, { kind: "numericShort" });
+        const argTypes = this.checkUntypedArguments(expr.args, scope);
+        if (argTypes.length > 1) {
+          this.addError(expr.span.start, `Method '.short' expects 0 to 1 arguments, but got ${argTypes.length}`);
+        }
+        return STRING;
+      }
       const ambiguousArrayNames = new Set(["sum","min","max","average","sample","tally","flatten"]);
       if ((isArrayAliasName(callee.property) || isArrayHelperName(callee.property)) && !(callee.object.kind === "Identifier" && callee.object.name === "Math") && !ambiguousArrayNames.has(callee.property)) {
         const name = callee.property as any;
@@ -5628,6 +5647,10 @@ export class TypeChecker {
       return nullableType(innerType);
     }
     if (objectTypeValue.kind === "dynamic") {
+      if (expr.property === "short") {
+        this.info.memberTargets.set(expr, { kind: "numericShort" });
+        return STRING;
+      }
       const ambiguousArrayNames = new Set(["sum","min","max","average","sample","tally","flatten"]);
       if (ARRAY_ZERO_ARG_NAMES.has(expr.property) && !(expr.object.kind === "Identifier" && expr.object.name === "Math") && !ambiguousArrayNames.has(expr.property)) {
         this.info.memberTargets.set(expr, {
@@ -5682,6 +5705,10 @@ export class TypeChecker {
       const method = this.findMethod(info, expr.property);
       if (method) {
         this.checkMemberVisibility(method.owner, method.visibility, expr.property, expr.propertySpan);
+        if (expr.property === "short" && method.signature.minArgs === 0 && method.signature.params.length <= 1) {
+          this.info.memberTargets.set(expr, { kind: "numericShort" });
+          return STRING;
+        }
         this.addError(
           expr.propertySpan.start,
           `Method '${objectTypeValue.name}.${expr.property}' must be called`,
@@ -5795,6 +5822,10 @@ export class TypeChecker {
     }
 
     if ((objectTypeValue as any).kind === "primitive" && (objectTypeValue as any).name !== "bool") {
+      if (expr.property === "short") {
+        this.info.memberTargets.set(expr, { kind: "numericShort" });
+        return STRING;
+      }
       if (["times","upto","downto","toBase","hex","base64","base64url","base32","base58","sha1","sha256","sha512"].includes(expr.property)) return DYNAMIC;
     }
     this.addError(

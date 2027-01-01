@@ -1,4 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSafe } from "./fs-safe.ts";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve, basename } from "node:path";
 
@@ -25,7 +26,7 @@ export function readJsonFile<T>(path: string): T | undefined {
 
 export function writeJsonFile(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(value, null, 2) + "\n", "utf8");
+  writeFileSafe(path, JSON.stringify(value, null, 2) + "\n");
 }
 
 function configPathFor(cwd: string): string {
@@ -97,7 +98,7 @@ export function writeTragConfig(cwd: string, config: TragConfig): void {
   const p = configPathFor(cwd);
   mkdirSync(dirname(p), { recursive: true });
   if (p.endsWith(".json")) writeJsonFile(p, config);
-  else writeFileSync(p, formatTragConfig(config), "utf8");
+  else writeFileSafe(p, formatTragConfig(config));
 }
 
 export function writeTragConfigAs(cwd: string, config: TragConfig, format: "tgs" | "json"): void {
@@ -107,7 +108,7 @@ export function writeTragConfigAs(cwd: string, config: TragConfig, format: "tgs"
   }
   const p = join(cwd, "trag.config.tgs");
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, formatTragConfig(config), "utf8");
+  writeFileSafe(p, formatTragConfig(config));
 }
 
 export function readLock(cwd: string): LavLock {
@@ -189,7 +190,7 @@ export function initProject(cwd: string, opts: { web?: boolean; force?: boolean;
       ? { inputDir: "assets/trag", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} }
       : { inputDir: "src", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} };
     if (opts.json) writeJsonFile(configPath, config);
-    else writeFileSync(configPath, formatTragConfig(config), "utf8");
+    else writeFileSafe(configPath, formatTragConfig(config));
     created.push(configPath);
   }
 
@@ -197,7 +198,7 @@ export function initProject(cwd: string, opts: { web?: boolean; force?: boolean;
     const htmlPath = join(root, "index.html");
     if (opts.force || !existsSync(htmlPath)) {
       ensureDir(dirname(htmlPath));
-      writeFileSync(htmlPath, `<!doctype html>
+      writeFileSafe(htmlPath, `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
@@ -209,7 +210,7 @@ export function initProject(cwd: string, opts: { web?: boolean; force?: boolean;
     <script type="module" src="./assets/trag/app.js"></script>
   </body>
 </html>
-`, "utf8");
+`);
       created.push(htmlPath);
     }
     const appPath = join(root, "assets", "trag", `app.${ext}`);
@@ -222,7 +223,7 @@ export function initProject(cwd: string, opts: { web?: boolean; force?: boolean;
     const mainPath = join(root, "src", `main.${ext}`);
     if (opts.force || !existsSync(mainPath)) {
       ensureDir(dirname(mainPath));
-      writeFileSync(mainPath, `var x = 0\nloop {\n  x += 1\n  puts(x)\n  break if x == 5\n}\n`, "utf8");
+      writeFileSafe(mainPath, `var x = 0\nloop {\n  x += 1\n  puts(x)\n  break if x == 5\n}\n`);
       created.push(mainPath);
     }
   }

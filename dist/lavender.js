@@ -6,26 +6,89 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // src/pkg.ts
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+
+// src/fs-safe.ts
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+class FileWriteConflictError extends Error {
+  constructor(filePath) {
+    super(`Refusing to overwrite '${filePath}' because it changed on disk since it was read. ` + `Re-read the file and re-apply your changes.`);
+    this.name = "FileWriteConflictError";
+  }
+}
+function formatWriteError(filePath, error) {
+  const err = error;
+  const code = err?.code ? ` [${err.code}]` : "";
+  const detail = err?.message ?? String(error);
+  return `Failed to write '${filePath}'${code}: ${detail}`;
+}
+function assertNotModified(filePath, expectedMtimeMs) {
+  if (expectedMtimeMs === undefined)
+    return;
+  let stat;
+  try {
+    stat = statSync(filePath);
+  } catch (error) {
+    const err = error;
+    if (err?.code === "ENOENT") {
+      throw new FileWriteConflictError(filePath);
+    }
+    throw new Error(formatWriteError(filePath, error));
+  }
+  if (Math.abs(stat.mtimeMs - expectedMtimeMs) > 0.0001) {
+    throw new FileWriteConflictError(filePath);
+  }
+}
+function writeFileSafe(filePath, content, expectedMtimeMs) {
+  const dir = dirname(filePath);
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    throw new Error(formatWriteError(filePath, error));
+  }
+  assertNotModified(filePath, expectedMtimeMs);
+  const tmp = join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}-${filePath.split("/").pop() ?? "file"}`);
+  try {
+    writeFileSync(tmp, content, "utf8");
+    assertNotModified(filePath, expectedMtimeMs);
+    renameSync(tmp, filePath);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    if (error instanceof FileWriteConflictError)
+      throw error;
+    throw new Error(formatWriteError(filePath, error));
+  }
+}
+function readFileWithMtime(filePath) {
+  const content = readFileSync(filePath, "utf8");
+  const stat = statSync(filePath);
+  return { content, mtimeMs: stat.mtimeMs };
+}
+
+// src/pkg.ts
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve, basename } from "node:path";
+import { dirname as dirname2, join as join2, resolve, basename } from "node:path";
 function readJsonFile(path) {
   if (!existsSync(path))
     return;
-  return JSON.parse(readFileSync(path, "utf8"));
+  return JSON.parse(readFileSync2(path, "utf8"));
 }
 function writeJsonFile(path, value) {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(value, null, 2) + `
-`, "utf8");
+  mkdirSync2(dirname2(path), { recursive: true });
+  writeFileSafe(path, JSON.stringify(value, null, 2) + `
+`);
 }
 function configPathFor(cwd) {
   for (const name of ["trag.config.tgs", "trag.config.trag", "trag.config.json"]) {
-    const p = join(cwd, name);
+    const p = join2(cwd, name);
     if (existsSync(p))
       return p;
   }
-  return join(cwd, "trag.config.tgs");
+  return join2(cwd, "trag.config.tgs");
 }
 function parseSimpleConfig(source) {
   const stripped = source.replace(/(^|\n)\s*\/\/[^\n]*/g, "$1").replace(/(^|\n)\s*#[^\n]*/g, "$1").trim();
@@ -72,8 +135,8 @@ function parseSimpleConfig(source) {
 function readTragConfig(cwd) {
   const p = configPathFor(cwd);
   if (!existsSync(p))
-    return readJsonFile(join(cwd, "trag.config.json")) ?? {};
-  const raw = readFileSync(p, "utf8");
+    return readJsonFile(join2(cwd, "trag.config.json")) ?? {};
+  const raw = readFileSync2(p, "utf8");
   if (p.endsWith(".json")) {
     try {
       return JSON.parse(raw);
@@ -104,20 +167,20 @@ function formatTragConfig(config) {
 }
 function writeTragConfig(cwd, config) {
   const p = configPathFor(cwd);
-  mkdirSync(dirname(p), { recursive: true });
+  mkdirSync2(dirname2(p), { recursive: true });
   if (p.endsWith(".json"))
     writeJsonFile(p, config);
   else
-    writeFileSync(p, formatTragConfig(config), "utf8");
+    writeFileSafe(p, formatTragConfig(config));
 }
 function readLock(cwd) {
-  return readJsonFile(join(cwd, "lav.lock.json")) ?? { lockVersion: 1, dependencies: {} };
+  return readJsonFile(join2(cwd, "lav.lock.json")) ?? { lockVersion: 1, dependencies: {} };
 }
 function writeLock(cwd, lock) {
-  writeJsonFile(join(cwd, "lav.lock.json"), lock);
+  writeJsonFile(join2(cwd, "lav.lock.json"), lock);
 }
 function ensureDir(path) {
-  mkdirSync(path, { recursive: true });
+  mkdirSync2(path, { recursive: true });
 }
 function parseSpec(spec) {
   if (spec.startsWith("file:")) {
@@ -166,21 +229,21 @@ function initProject(cwd, opts = {}) {
   const created = [];
   const ext = opts.json ? "trag" : "tgs";
   const configName = opts.json ? "trag.config.json" : "trag.config.tgs";
-  const configPath = join(root, configName);
-  const hasAnyConfig = existsSync(join(root, "trag.config.tgs")) || existsSync(join(root, "trag.config.trag")) || existsSync(join(root, "trag.config.json"));
+  const configPath = join2(root, configName);
+  const hasAnyConfig = existsSync(join2(root, "trag.config.tgs")) || existsSync(join2(root, "trag.config.trag")) || existsSync(join2(root, "trag.config.json"));
   if (opts.force || !hasAnyConfig) {
     const config = opts.web ? { inputDir: "assets/trag", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} } : { inputDir: "src", outputDir: "dist", target: "es2022", style: "expanded", dependencies: {} };
     if (opts.json)
       writeJsonFile(configPath, config);
     else
-      writeFileSync(configPath, formatTragConfig(config), "utf8");
+      writeFileSafe(configPath, formatTragConfig(config));
     created.push(configPath);
   }
   if (opts.web) {
-    const htmlPath = join(root, "index.html");
+    const htmlPath = join2(root, "index.html");
     if (opts.force || !existsSync(htmlPath)) {
-      ensureDir(dirname(htmlPath));
-      writeFileSync(htmlPath, `<!doctype html>
+      ensureDir(dirname2(htmlPath));
+      writeFileSafe(htmlPath, `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
@@ -192,13 +255,13 @@ function initProject(cwd, opts = {}) {
     <script type="module" src="./assets/trag/app.js"></script>
   </body>
 </html>
-`, "utf8");
+`);
       created.push(htmlPath);
     }
-    const appPath = join(root, "assets", "trag", `app.${ext}`);
+    const appPath = join2(root, "assets", "trag", `app.${ext}`);
     if (opts.force || !existsSync(appPath)) {
-      ensureDir(dirname(appPath));
-      writeFileSync(appPath, `export function main(): void {
+      ensureDir(dirname2(appPath));
+      writeFileSync2(appPath, `export function main(): void {
   console.log("Hello from TRAGScript")
 }
 
@@ -207,16 +270,16 @@ main()
       created.push(appPath);
     }
   } else {
-    const mainPath = join(root, "src", `main.${ext}`);
+    const mainPath = join2(root, "src", `main.${ext}`);
     if (opts.force || !existsSync(mainPath)) {
-      ensureDir(dirname(mainPath));
-      writeFileSync(mainPath, `var x = 0
+      ensureDir(dirname2(mainPath));
+      writeFileSafe(mainPath, `var x = 0
 loop {
   x += 1
   puts(x)
   break if x == 5
 }
-`, "utf8");
+`);
       created.push(mainPath);
     }
   }
@@ -236,9 +299,9 @@ function addDependency(cwd, spec, opts = {}) {
     return { name: parsed.name || spec, kind: "npm" };
   }
   const name = pkgNameFromSpec(parsed);
-  const dest = join(cwd, ".trag_modules", name);
+  const dest = join2(cwd, ".trag_modules", name);
   rmSync(dest, { recursive: true, force: true });
-  ensureDir(dirname(dest));
+  ensureDir(dirname2(dest));
   if (parsed.kind === "file") {
     const src = resolve(cwd, parsed.path);
     if (!existsSync(src))
@@ -264,7 +327,7 @@ function addDependency(cwd, spec, opts = {}) {
       }
       throw new Error(`git clone failed for ${spec}: ${r.stderr || r.stdout}`);
     }
-    rmSync(join(dest, ".git"), { recursive: true, force: true });
+    rmSync(join2(dest, ".git"), { recursive: true, force: true });
     config.dependencies[name] = parsed.spec;
     lock.dependencies[name] = { spec: parsed.spec, resolved: url + (parsed.ref ? `#${parsed.ref}` : ""), kind: "git" };
   }
@@ -308,7 +371,7 @@ function removeDependency(cwd, name) {
     delete config.dependencies[name];
   if (lock.dependencies)
     delete lock.dependencies[name];
-  rmSync(join(cwd, ".trag_modules", name), { recursive: true, force: true });
+  rmSync(join2(cwd, ".trag_modules", name), { recursive: true, force: true });
   if (typeof spec === "string" && spec.startsWith("npm:")) {
     const pkg = spec.slice("npm:".length);
     const bun = runCapture("bun", ["--version"], cwd);
@@ -322,7 +385,7 @@ function removeDependency(cwd, name) {
 }
 
 // src/lavender.ts
-var VERSION = "1.8.7";
+var VERSION = "1.9.0";
 var USAGE = `Usage: lav <command> [options]
        lavender <command> [options]
 

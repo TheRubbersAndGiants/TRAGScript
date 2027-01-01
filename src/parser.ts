@@ -1791,36 +1791,46 @@ export class Parser {
     }
 
     if (this.isFunctionKeyword(token)) {
-      const start = this.advance();
-      const nameInfo = this.parseNameWithQuestion();
-      if (nameInfo.name === className) {
-        if (isStatic) {
-          this.fail(staticToken!, "A constructor cannot be 'static'");
+      const next = this.peek();
+      // Allow function-keyword aliases (sub/func/procedure/method/fn/def/function)
+      // to be used as method names, e.g. `sub(x): T { ... }`.
+      const keywordUsedAsName =
+        next.kind === "(" ||
+        next.kind === "<" ||
+        (next.kind === "?" && this.peek(2).kind === "(");
+      if (!keywordUsedAsName) {
+        const start = this.advance();
+        const nameInfo = this.parseNameWithQuestion();
+        if (nameInfo.name === className) {
+          if (isStatic) {
+            this.fail(staticToken!, "A constructor cannot be 'static'");
+          }
+          const ctor = this.parseConstructorRest(start.span.start, start.span);
+          if (visibility) ctor.visibility = visibility;
+          if (startToken) ctor.span = { start: startToken.span.start, end: ctor.span.end };
+          return ctor;
         }
-        const ctor = this.parseConstructorRest(start.span.start, start.span);
-        if (visibility) ctor.visibility = visibility;
-        if (startToken) ctor.span = { start: startToken.span.start, end: ctor.span.end };
-        return ctor;
+        const params = this.parseParameterList(false);
+        let returnType: TypeNode | undefined;
+        if (this.match(":")) returnType = this.parseType();
+        const body = this.parseStatementBody();
+        const method: MethodDeclaration = {
+          kind: "MethodDeclaration",
+          name: nameInfo.name,
+          params,
+          returnType,
+          body,
+          span: {
+            start: startToken?.span.start ?? start.span.start,
+            end: body.span.end,
+          },
+        };
+        if (isStatic) method.static = true;
+        if (visibility) method.visibility = visibility;
+        if (isAsync) method.async = true;
+        return method;
       }
-      const params = this.parseParameterList(false);
-      let returnType: TypeNode | undefined;
-      if (this.match(":")) returnType = this.parseType();
-      const body = this.parseStatementBody();
-      const method: MethodDeclaration = {
-        kind: "MethodDeclaration",
-        name: nameInfo.name,
-        params,
-        returnType,
-        body,
-        span: {
-          start: startToken?.span.start ?? start.span.start,
-          end: body.span.end,
-        },
-      };
-      if (isStatic) method.static = true;
-      if (visibility) method.visibility = visibility;
-      if (isAsync) method.async = true;
-      return method;
+      // else fall through to shorthand method parsing below
     }
 
     if (token.kind === "identifier" && token.lexeme === "constructor") {
