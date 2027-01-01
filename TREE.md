@@ -4,7 +4,6 @@ Project file tree (clean) with line counts. Generated for fast navigation (AI/to
 
 ```text
 TRAGScript/
-|-- .env (2 lines)
 |-- .gitignore (42 lines)
 |-- AGENTS.md (56 lines)
 |-- LICENSE (21 lines)
@@ -47,8 +46,11 @@ TRAGScript/
 |   |-- tui.trag (92 lines)
 |   `-- vector.trag (224 lines)
 |-- Makefile (76 lines)
-|-- README.md (538 lines)
-|-- TREE.md (174 lines)
+|-- README.md (587 lines)
+|-- TREE.md (173 lines)
+|-- assets/
+|   |-- readme-ecosystem.svg (83 lines)
+|   `-- readme-pipeline.svg (91 lines)
 |-- bun.lock (131 lines)
 |-- editors/
 |   `-- vscode/
@@ -85,7 +87,7 @@ TRAGScript/
 |-- index.ts (1 lines)
 |-- package.json (41 lines)
 |-- scripts/
-|   |-- make_tree.py (60 lines)
+|   |-- make_tree.py (65 lines)
 |   `-- update-discord-status.ts (53 lines)
 |-- specs/
 |   |-- as4lang/

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="210" viewBox="0 0 860 210" role="img" aria-label="TRAGScript v1.10.0 ecosystem: 7-pillar multi-syntax, core language features, and 36 built-in stdlib modules with tragc lsp and lav tooling">
+  <defs>
+    <style>
+      .bg { fill: #FFFFEF; }
+      .frame { fill: none; stroke: #BFAFAF; stroke-width: 1.5; }
+      .panel { fill: #F7F3EA; stroke: #BFAFAF; stroke-width: 1.2; }
+      .panel-mid { fill: #FBF8F2; stroke: #5c4949; stroke-width: 1.4; }
+      .title { font: 700 13.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #232020; letter-spacing: 0.2px; }
+      .label { font: 600 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #5c4949; }
+      .mono { font: 500 10.5px ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; fill: #232020; }
+      .small { font: 500 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #5c4949; }
+      .item { font: 500 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #3f3333; }
+      .muted { font: 500 9.8px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #7a6a6a; }
+      .accent { fill: #e11d48; }
+      .chip { fill: #FFFFFF; stroke: #D6CACA; stroke-width: 1; }
+      .chip-accent { fill: #FFF9F7; stroke: #e11d48; stroke-width: 1; }
+      .chip-text { font: 600 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #3f3333; }
+      .chip-text-accent { font: 600 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #a01838; }
+      .divider { stroke: #D6CACA; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <!-- background -->
+  <rect class="bg" x="0" y="0" width="860" height="210" rx="14"/>
+  <rect class="frame" x="0.75" y="0.75" width="858.5" height="208.5" rx="13.25"/>
+
+  <!-- header -->
+  <circle class="accent" cx="18" cy="25.5" r="3.5"/>
+  <text class="label" x="30" y="30">TRAGSCRIPT v1.10.0 ECOSYSTEM</text>
+  <text class="muted" x="640" y="30">Multi-syntax language · stdlib · tooling</text>
+
+  <!-- Left panel: 7-Pillar Multi-Syntax -->
+  <rect class="panel" x="30" y="46" width="240" height="140" rx="10"/>
+  <text class="title" x="48" y="70">7-Pillar Multi-Syntax</text>
+  <text class="small" x="48" y="87">One language, many familiar styles</text>
+
+  <rect class="chip" x="48" y="97" width="94" height="20" rx="5"/><text class="chip-text" x="58" y="111">TIMTOWTDI</text>
+  <rect class="chip" x="148" y="97" width="40" height="20" rx="5"/><text class="chip-text" x="158" y="111">DRY</text>
+  <rect class="chip" x="194" y="97" width="44" height="20" rx="5"/><text class="chip-text" x="204" y="111">ELIW</text>
+
+  <rect class="chip" x="48" y="122" width="42" height="20" rx="5"/><text class="chip-text" x="58" y="136">KISS</text>
+  <rect class="chip" x="96" y="122" width="44" height="20" rx="5"/><text class="chip-text" x="106" y="136">POLA</text>
+  <rect class="chip" x="146" y="122" width="48" height="20" rx="5"/><text class="chip-text" x="156" y="136">DWIM</text>
+  <rect class="chip" x="200" y="122" width="48" height="20" rx="5"/><text class="chip-text" x="210" y="136">WIBNI</text>
+
+  <text class="muted" x="48" y="160">JS/TS, Python, Ruby, Lua, C-family,</text>
+  <text class="muted" x="48" y="173">Swift/Kotlin/Dart, R/Q, COBOL &amp; more</text>
+
+  <!-- Center panel: Core Language -->
+  <rect class="panel-mid" x="290" y="46" width="250" height="140" rx="10"/>
+  <text class="title" x="308" y="70">Core Language</text>
+  <text class="small" x="308" y="87">v1.10.0 type-safe ergonomics</text>
+
+  <rect class="chip-accent" x="308" y="98" width="74" height="22" rx="5"/><text class="chip-text-accent" x="318" y="113">Interfaces</text>
+  <text class="item" x="390" y="113">structural conformance</text>
+
+  <rect class="chip-accent" x="308" y="126" width="74" height="22" rx="5"/><text class="chip-text-accent" x="318" y="141">Get / Set</text>
+  <text class="item" x="390" y="141">native ES2022 accessors</text>
+
+  <rect class="chip-accent" x="308" y="154" width="52" height="22" rx="5"/><text class="chip-text-accent" x="318" y="169">Defer</text>
+  <text class="item" x="368" y="169">LIFO block-scope cleanup</text>
+
+  <text class="muted" x="308" y="186" style="font: 500 9.5px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #7a6a6a;">+ fixed-width int wrapping (byte/int/uint/long/ulong)</text>
+
+  <!-- Right panel: Stdlib + tooling -->
+  <rect class="panel" x="560" y="46" width="270" height="140" rx="10"/>
+  <text class="title" x="578" y="70">36 Built-in Stdlib Modules</text>
+  <text class="small" x="578" y="87">Browser-safe, embedded in compiler</text>
+
+  <text class="mono" x="578" y="108">trag/ai</text>
+  <text class="item" x="630" y="108">A*, FSM, BT, steering, chat</text>
+
+  <text class="mono" x="578" y="125">trag/tilemap</text>
+  <text class="item" x="662" y="125">grids, collision, CSV</text>
+  <text class="mono" x="578" y="142">trag/ecs</text>
+  <text class="item" x="630" y="142">lightweight world/systems</text>
+
+  <text class="mono" x="578" y="159">trag/synth  </text>
+  <text class="muted" x="650" y="159">save · bignum · sbm · vector …</text>
+
+  <line class="divider" x1="578" y1="168" x2="812" y2="168"/>
+  <text class="item" x="578" y="182"><tspan style="font-weight:700; fill:#232020;">tragc lsp</tspan>  /  <tspan style="font-weight:700; fill:#232020;">lav</tspan> <tspan fill="#7a6a6a">package manager</tspan></text>
+</svg>

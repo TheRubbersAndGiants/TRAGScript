@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="220" viewBox="0 0 860 220" role="img" aria-label="TRAGScript compiler pipeline: source files and polyglot blocks flow through the tragc compiler to JavaScript, TypeScript, ActionScript, native app, and browser outputs">
+  <defs>
+    <style>
+      .bg { fill: #FFFFEF; }
+      .frame { fill: none; stroke: #BFAFAF; stroke-width: 1.5; }
+      .panel { fill: #F7F3EA; stroke: #BFAFAF; stroke-width: 1.2; }
+      .panel-mid { fill: #FBF8F2; stroke: #5c4949; stroke-width: 1.4; }
+      .title { font: 700 14px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #232020; letter-spacing: 0.2px; }
+      .label { font: 600 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #5c4949; }
+      .mono { font: 500 11.5px ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; fill: #232020; }
+      .small { font: 500 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #5c4949; }
+      .accent { fill: #e11d48; }
+      .accent-stroke { stroke: #e11d48; }
+      .arrow { stroke: #5c4949; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+      .arrow-accent { stroke: #e11d48; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+      .pill { fill: #FFF9F7; stroke: #e11d48; stroke-width: 1; }
+      .step { fill: #FFFFFF; stroke: #D6CACA; stroke-width: 1; }
+      .step-text { font: 600 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #3f3333; }
+      .out { fill: #FFFFFF; stroke: #D6CACA; stroke-width: 1; }
+      .out-text { font: 500 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #3f3333; }
+      .muted { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #7a6a6a; }
+    </style>
+    <marker id="arrowhead" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#5c4949" />
+    </marker>
+    <marker id="arrowhead-accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#e11d48" />
+    </marker>
+  </defs>
+
+  <!-- background -->
+  <rect class="bg" x="0" y="0" width="860" height="220" rx="14"/>
+  <rect class="frame" x="0.75" y="0.75" width="858.5" height="218.5" rx="13.25"/>
+
+  <!-- header -->
+  <text class="label" x="30" y="30">TRAGSCRIPT COMPILER PIPELINE</text>
+  <circle class="accent" cx="18" cy="25.5" r="3.5"/>
+
+  <!-- Source panel -->
+  <rect class="panel" x="30" y="48" width="210" height="142" rx="10"/>
+  <text class="title" x="48" y="72">Source</text>
+  <rect class="pill" x="48" y="84" width="174" height="28" rx="6"/>
+  <text class="mono" x="60" y="102">.tgs  .trag  .tragscript</text>
+  <text class="small" x="48" y="132">Primary formats + legacy aliases</text>
+  <rect class="step" x="48" y="142" width="174" height="34" rx="6"/>
+  <text class="step-text" x="60" y="158">15 Inline Polyglot Blocks</text>
+  <text class="muted" x="60" y="171">js/ts/as/py/rb/lua/cs/sw/kt/dart…</text>
+
+  <!-- Arrow 1 -->
+  <path class="arrow-accent" d="M250,119 L300,119" marker-end="url(#arrowhead-accent)"/>
+  <text class="muted" x="258" y="110" fill="#a44a5a">parse</text>
+
+  <!-- Compiler panel -->
+  <rect class="panel-mid" x="310" y="48" width="240" height="142" rx="10"/>
+  <text class="title" x="328" y="72">tragc Compiler</text>
+  <text class="muted" x="328" y="87">TypeScript transpiler · browser-safe core</text>
+
+  <rect class="step" x="328" y="96" width="96" height="30" rx="6"/>
+  <text class="step-text" x="356" y="115">Lexer</text>
+  <rect class="step" x="432" y="96" width="100" height="30" rx="6"/>
+  <text class="step-text" x="460" y="115">Parser</text>
+
+  <rect class="step" x="328" y="134" width="204" height="30" rx="6"/>
+  <text class="step-text" x="346" y="153">Structural Type Checker</text>
+
+  <path class="arrow" d="M424,126 L424,134" marker-end="url(#arrowhead)"/>
+  <path class="arrow" d="M482,126 L482,134" marker-end="url(#arrowhead)"/>
+
+  <text class="small" x="328" y="181">+ Codegen (ES/TS/AS targets)</text>
+
+  <!-- Arrow 2 -->
+  <path class="arrow-accent" d="M560,119 L610,119" marker-end="url(#arrowhead-accent)"/>
+  <text class="muted" x="567" y="110" fill="#a44a5a">emit</text>
+
+  <!-- Output panel -->
+  <rect class="panel" x="620" y="48" width="210" height="142" rx="10"/>
+  <text class="title" x="638" y="72">Outputs</text>
+
+  <rect class="out" x="638" y="84" width="174" height="24" rx="5"/>
+  <text class="out-text" x="648" y="100">ES2022 &#8211; ES2026 JavaScript</text>
+
+  <rect class="out" x="638" y="114" width="84" height="24" rx="5"/>
+  <text class="out-text" x="650" y="130">TypeScript</text>
+  <rect class="out" x="728" y="114" width="84" height="24" rx="5"/>
+  <text class="out-text" x="737" y="130">AS 2 / 3</text>
+
+  <rect class="out" x="638" y="144" width="174" height="24" rx="5"/>
+  <text class="out-text" x="648" y="160">Native App <tspan fill="#5c4949">(tragc app)</tspan></text>
+
+  <text class="small" x="638" y="183">+ Browser-ready module output</text>
+</svg>
