@@ -1,0 +1,443 @@
+// Puter.js wrapper for TRAGScript (browser + CLI-safe).
+// Import with: import { puterReady, puterChat, puterKvGet } from "trag/puter"
+// Browser: auto-injects https://js.puter.com/v2/ script and uses globalThis.puter.
+// Non-browser (Node/Bun): uses in-memory KV/FS fallback and descriptive errors
+// for browser-only auth/AI calls so tragc check/run tests never crash.
+var _puterReadyPromise: dynamic = null
+var _kvMem: dynamic = {}
+var _fsMem: dynamic = {}
+var _signedIn: bool = false
+var _user: dynamic = null
+
+function _isBrowser(): bool {
+  jscode { return typeof window !== "undefined" && typeof document !== "undefined"; }
+  return false
+}
+
+function _hasPuter(): bool {
+  jscode { return typeof globalThis !== "undefined" && !!globalThis.puter; }
+  return false
+}
+
+function _getPuter(): dynamic {
+  jscode { return (typeof globalThis !== "undefined" ? globalThis.puter : null) ?? null; }
+  return null
+}
+
+function _memHas(obj: dynamic, key: String): bool {
+  jscode { return Object.prototype.hasOwnProperty.call(obj ?? {}, String(key)); }
+  return false
+}
+
+function _memKeys(obj: dynamic): String[] {
+  jscode { return Object.keys(obj ?? {}); }
+  return []
+}
+
+function _memGet(obj: dynamic, key: String): dynamic {
+  jscode {
+    const k = String(key);
+    const o = obj ?? {};
+    return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+  }
+  return null
+}
+
+function _memSet(obj: dynamic, key: String, value: dynamic): void {
+  jscode {
+    const o = obj ?? {};
+    o[String(key)] = value;
+  }
+}
+
+function _memDel(obj: dynamic, key: String): void {
+  jscode {
+    const o = obj ?? {};
+    delete o[String(key)];
+  }
+}
+
+function _normalizePath(path: String): String {
+  var p = String(path ?? "").trim()
+  if (p == "") { return "/" }
+  // collapse backslashes and duplicate slashes
+  jscode {
+    p = String(p).replace(/\\+/g, "/").replace(/\/+/g, "/");
+  }
+  if (!p.startsWith("/")) { p = "/" + p }
+  if (p.length > 1 && p.endsWith("/")) { p = p.slice(0, p.length - 1) }
+  return p
+}
+
+function _parentDir(path: String): String {
+  const p = _normalizePath(path)
+  if (p == "/") { return "/" }
+  const idx = String(p).lastIndexOf("/")
+  if (idx <= 0) { return "/" }
+  return p.slice(0, idx)
+}
+
+function _baseName(path: String): String {
+  const p = _normalizePath(path)
+  if (p == "/") { return "" }
+  const idx = String(p).lastIndexOf("/")
+  return idx >= 0 ? p.slice(idx + 1) : p
+}
+
+function _ensureFsDir(path: String): void {
+  const p = _normalizePath(path)
+  if (p == "/") { return }
+  const parts = p.slice(1).split("/")
+  var cur = ""
+  for (const part of parts) {
+    if (part == "") { continue }
+    cur = cur + "/" + part
+    if (!_memHas(_fsMem, cur)) {
+      _memSet(_fsMem, cur, { __dir: true })
+    } else {
+      const existing: dynamic = _memGet(_fsMem, cur)
+      if (!(existing != null && existing.__dir == true)) {
+        // keep file as-is; directory creation on a file path is a no-op fallback
+      }
+    }
+  }
+}
+
+function _looksLikeHtml(text: String): bool {
+  const t = String(text ?? "").trim().toLowerCase()
+  return t.startsWith("<!doctype html") || t.startsWith("<html")
+}
+
+async function _loadPuterScript(): Promise<dynamic> {
+  if (_hasPuter()) { return true }
+  if (!_isBrowser()) { return false }
+  var __loaded: dynamic = false
+  jscode {
+    __loaded = await new Promise((resolve) => {
+      try {
+        const existing = document.querySelector('script[data-trag-puter="1"]');
+        if (existing) {
+          if (globalThis.puter) { resolve(true); return; }
+          existing.addEventListener("load", () => resolve(!!globalThis.puter), { once: true });
+          existing.addEventListener("error", () => resolve(false), { once: true });
+          return;
+        }
+        const s = document.createElement("script");
+        s.src = "https://js.puter.com/v2/";
+        s.async = true;
+        s.defer = true;
+        s.setAttribute("data-trag-puter", "1");
+        s.onload = () => resolve(!!globalThis.puter);
+        s.onerror = () => resolve(false);
+        (document.head || document.body || document.documentElement).appendChild(s);
+      } catch (_e) {
+        resolve(false);
+      }
+    });
+  }
+  return __loaded
+}
+
+export async function puterReady(): Promise<dynamic> {
+  if (_hasPuter()) { return true }
+  if (!_isBrowser()) { return false }
+  if (_puterReadyPromise == null) {
+    _puterReadyPromise = _loadPuterScript()
+  }
+  const ok = await _puterReadyPromise
+  return ok == true && _hasPuter()
+}
+
+function _requirePuterBrowser(feature: String): dynamic {
+  const p = _getPuter()
+  if (p != null) { return p }
+  if (!_isBrowser()) {
+    throw new Error("trag/puter: " + feature + " requires Puter.js in a browser environment (https://js.puter.com/v2/).")
+  }
+  throw new Error("trag/puter: Puter.js is not loaded. Call await puterReady() in a browser first.")
+}
+
+export async function puterChat(prompt: string, opts: dynamic = null): Promise<String> {
+  await puterReady()
+  if (!_hasPuter()) {
+    if (!_isBrowser()) {
+      throw new Error("trag/puter: puterChat() requires a browser with Puter.js (https://js.puter.com/v2/). No CLI fallback is available for AI chat.")
+    }
+    throw new Error("trag/puter: Puter.js is not available. Could not load https://js.puter.com/v2/.")
+  }
+  const p = _getPuter()
+  var __out: dynamic = ""
+  jscode {
+    const out = await p.ai.chat(prompt, opts);
+    if (typeof out === "string") { __out = out; }
+    else if (out && typeof out === "object") {
+      if (typeof out.message === "string") __out = out.message;
+      else if (out.message && typeof out.message.content === "string") __out = out.message.content;
+      else if (typeof out.text === "string") __out = out.text;
+      else if (typeof out.content === "string") __out = out.content;
+      else if (Array.isArray(out.choices) && out.choices[0]) {
+        const c = out.choices[0];
+        if (typeof c.text === "string") __out = c.text;
+        else if (c.message && typeof c.message.content === "string") __out = c.message.content;
+        else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+      } else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+    } else {
+      __out = String(out ?? "");
+    }
+  }
+  return String(__out)
+}
+
+export async function puterTxt2Img(prompt: string): Promise<String> {
+  await puterReady()
+  if (!_hasPuter()) {
+    if (!_isBrowser()) {
+      throw new Error("trag/puter: puterTxt2Img() requires a browser with Puter.js (https://js.puter.com/v2/). No CLI fallback is available for image generation.")
+    }
+    throw new Error("trag/puter: Puter.js is not available. Could not load https://js.puter.com/v2/.")
+  }
+  const p = _getPuter()
+  var __out: dynamic = ""
+  jscode {
+    const out = await p.ai.txt2img(prompt);
+    if (typeof out === "string") { __out = out; }
+    else if (out && typeof out === "object") {
+      if (typeof out.src === "string") __out = out.src;
+      else if (typeof out.url === "string") __out = out.url;
+      else if (typeof out.href === "string") __out = out.href;
+      else if (typeof out.getAttribute === "function") {
+        const src = out.getAttribute("src");
+        if (src) __out = String(src);
+        else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+      } else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+    } else {
+      __out = String(out ?? "");
+    }
+  }
+  return String(__out)
+}
+
+export async function puterKvSet(key: string, value: any): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.kv.set(String(key), value); return null; }
+    return null
+  }
+  _memSet(_kvMem, String(key), value)
+  return null
+}
+
+export async function puterKvGet(key: string, fallback: dynamic = null): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __v: dynamic = null
+    var __has: bool = false
+    jscode {
+      const v = await p.kv.get(String(key));
+      if (v === null || v === undefined) { __has = false; __v = null; }
+      else { __has = true; __v = v; }
+    }
+    if (__has) { return __v }
+    return fallback
+  }
+  const k = String(key)
+  if (_memHas(_kvMem, k)) { return _memGet(_kvMem, k) }
+  return fallback
+}
+
+export async function puterKvDel(key: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.kv.del(String(key)); return null; }
+    return null
+  }
+  _memDel(_kvMem, String(key))
+  return null
+}
+
+export async function puterKvList(): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __keys: dynamic = []
+    jscode {
+      const out = await p.kv.list();
+      if (Array.isArray(out)) __keys = out.map((x) => String(x));
+      else if (out && Array.isArray(out.keys)) __keys = out.keys.map((x) => String(x));
+      else if (out && typeof out === "object") __keys = Object.keys(out);
+      else __keys = [];
+    }
+    return __keys
+  }
+  const keys = _memKeys(_kvMem)
+  jscode { keys.sort(); }
+  return keys
+}
+
+export async function puterFsWrite(path: string, data: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.fs.write(String(path), String(data)); return null; }
+    return null
+  }
+  const pth = _normalizePath(path)
+  _ensureFsDir(_parentDir(pth))
+  _memSet(_fsMem, pth, String(data))
+  return null
+}
+
+export async function puterFsRead(path: string): Promise<String> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __txt: dynamic = ""
+    jscode {
+      const out = await p.fs.read(String(path));
+      if (typeof out === "string") __txt = out;
+      else if (out && typeof out === "object") {
+        if (typeof out.text === "function") __txt = await out.text();
+        else if (typeof out.value === "string") __txt = out.value;
+        else if (out.content != null) __txt = String(out.content);
+        else __txt = String(out ?? "");
+      } else {
+        __txt = String(out ?? "");
+      }
+    }
+    return String(__txt)
+  }
+  const pth = _normalizePath(path)
+  if (!_memHas(_fsMem, pth)) { throw new Error("trag/puter: fs read fallback: path not found: " + pth) }
+  const v: dynamic = _memGet(_fsMem, pth)
+  if (v != null && v.__dir == true) { throw new Error("trag/puter: fs read fallback: path is a directory: " + pth) }
+  return String(v ?? "")
+}
+
+export async function puterFsMkdir(path: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.fs.mkdir(String(path)); return null; }
+    return null
+  }
+  _ensureFsDir(path)
+  return null
+}
+
+export async function puterFsReadDir(path: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __items: dynamic = []
+    jscode {
+      const out = await p.fs.readdir(String(path));
+      const arr = Array.isArray(out) ? out : (out && Array.isArray(out.items) ? out.items : []);
+      __items = arr.map((x) => {
+        if (typeof x === "string") return x;
+        if (x && typeof x === "object") {
+          if (typeof x.name === "string") return x.name;
+          if (typeof x.path === "string") return x.path;
+        }
+        return String(x);
+      });
+    }
+    return __items
+  }
+  const dir = _normalizePath(path)
+  _ensureFsDir(dir)
+  const prefix = dir == "/" ? "/" : dir + "/"
+  const names: dynamic = {}
+  for (const k of _memKeys(_fsMem)) {
+    const pth = String(k)
+    if (pth == dir) { continue }
+    if (!pth.startsWith(prefix)) { continue }
+    const rest = pth.slice(prefix.length)
+    if (rest == "") { continue }
+    const slash = rest.indexOf("/")
+    const name = slash >= 0 ? rest.slice(0, slash) : rest
+    if (name != "") { names[name] = true }
+  }
+  const out = _memKeys(names)
+  jscode { out.sort(); }
+  return out
+}
+
+export async function puterSignIn(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) {
+    if (!_isBrowser()) {
+      // CLI-safe fallback: simulate local sign-in so tests don't crash
+      _signedIn = true
+      _user = { username: "local-user", source: "trag/puter-fallback" }
+      return _user
+    }
+    throw new Error("trag/puter: Puter.js is not available. Could not load https://js.puter.com/v2/.")
+  }
+  const p = _getPuter()
+  var __out: dynamic = null
+  jscode {
+    const out = await p.auth.signIn();
+    __out = out ?? null;
+  }
+  return __out
+}
+
+export async function puterSignOut(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) {
+    _signedIn = false
+    _user = null
+    return null
+  }
+  const p = _getPuter()
+  jscode { await p.auth.signOut(); }
+  return null
+}
+
+export async function puterUser(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) {
+    return _signedIn ? _user : null
+  }
+  const p = _getPuter()
+  var __user: dynamic = null
+  jscode {
+    try {
+      if (p.auth && typeof p.auth.getUser === "function") {
+        __user = await p.auth.getUser();
+      } else if (p.auth && typeof p.auth.whoami === "function") {
+        __user = await p.auth.whoami();
+      } else {
+        __user = null;
+      }
+    } catch (_e) {
+      __user = null;
+    }
+  }
+  return __user
+}
+
+export async function puterIsSignedIn(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) { return _signedIn }
+  const p = _getPuter()
+  var __signed: dynamic = false
+  jscode {
+    try {
+      if (p.auth && typeof p.auth.isSignedIn === "function") {
+        __signed = !!(await p.auth.isSignedIn());
+      } else if (p.auth && typeof p.auth.getUser === "function") {
+        const u = await p.auth.getUser();
+        __signed = !!u;
+      } else {
+        __signed = false;
+      }
+    } catch (_e) {
+      __signed = false;
+    }
+  }
+  return __signed == true
+}

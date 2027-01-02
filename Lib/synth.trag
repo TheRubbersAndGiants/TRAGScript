@@ -262,75 +262,289 @@ export function playChiptune(score: String, options: dynamic = {}): dynamic {
   var g: dynamic = globalThis
   var Ctor: dynamic = g.AudioContext
   if (Ctor == null) Ctor = g.webkitAudioContext
-  if (Ctor == null) {
+  if (Ctor != null) {
+    try {
+      var ctx: dynamic = new Ctor()
+      var opts: dynamic = options ?? {}
+      var waveform = String(opts.waveform ?? "square")
+      var bpm = Number(opts.bpm ?? 140)
+      if (!isFinite(bpm) || bpm <= 0) bpm = 140
+      var volume = Number(opts.volume ?? 0.2)
+      if (!isFinite(volume)) volume = 0.2
+      volume = clamp01(volume)
+      var defaultOctave = Number(Math.floor(Number(opts.defaultOctave ?? 4)))
+      if (!isFinite(defaultOctave)) defaultOctave = 4
+
+      var notes = parseScore(score, defaultOctave)
+      var t = ctx.currentTime + 0.02
+      var secondsPerBeat = 60.0 / bpm
+
+      for (var n of notes) {
+        var freq = Number(n.freq ?? 0)
+        var beats = Number(n.beats ?? 1)
+        if (!isFinite(freq) || freq < 0) freq = 0
+        if (!isFinite(beats) || beats <= 0) beats = 1
+        var dur = beats * secondsPerBeat
+        if (freq > 0) {
+          var osc: dynamic = ctx.createOscillator()
+          var gain: dynamic = ctx.createGain()
+          var wf = String(waveform).toLowerCase()
+          if (wf == "noise") {
+            // Approximate noise via a detuned square fallback in WebAudio mode.
+            osc.type = "square"
+          } else if (wf == "saw" || wf == "sawtooth") {
+            osc.type = "sawtooth"
+          } else if (wf == "triangle") {
+            osc.type = "triangle"
+          } else if (wf == "sine") {
+            osc.type = "sine"
+          } else {
+            osc.type = "square"
+          }
+          osc.frequency.value = freq
+          gain.gain.setValueAtTime(0.0001, t)
+          gain.gain.linearRampToValueAtTime(volume, t + 0.01)
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.02, dur - 0.01))
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.start(t)
+          osc.stop(t + dur)
+        }
+        t += dur
+      }
+
+      // best-effort close after playback
+      var totalMs = Number(Math.floor((Number(t) - Number(ctx.currentTime)) * 1000)) + 100
+      var hasSetTimeout = (g.setTimeout != null)
+      if (hasSetTimeout && ctx.close != null) {
+        g.setTimeout(() => {
+          try { ctx.close() } catch (e) { /* ignore */ }
+        }, totalMs)
+      }
+
+      return { ok: true, reason: "playing", durationMs: totalMs }
+    } catch (e) {
+      var msg = "AudioContext unavailable"
+      try { msg = String(e.message ?? e) } catch (e2) { msg = "AudioContext unavailable" }
+      return { ok: false, reason: msg }
+    }
+  }
+
+  // Native CLI fallback (Node/Bun): render WAV to a temp file and spawn a system player.
+  var proc: dynamic = null
+  try { proc = g.process } catch (_e0) { proc = null }
+  var isNodeLike = (proc != null) && (proc.versions != null) && ((proc.versions.node != null) || (proc.versions.bun != null))
+  if (!isNodeLike) {
     return { ok: false, reason: "AudioContext unavailable" }
   }
 
-  try {
-    var ctx: dynamic = new Ctor()
-    var opts: dynamic = options ?? {}
-    var waveform = String(opts.waveform ?? "square")
-    var bpm = Number(opts.bpm ?? 140)
-    if (!isFinite(bpm) || bpm <= 0) bpm = 140
-    var volume = Number(opts.volume ?? 0.2)
-    if (!isFinite(volume)) volume = 0.2
-    volume = clamp01(volume)
-    var defaultOctave = Number(Math.floor(Number(opts.defaultOctave ?? 4)))
-    if (!isFinite(defaultOctave)) defaultOctave = 4
-
-    var notes = parseScore(score, defaultOctave)
-    var t = ctx.currentTime + 0.02
-    var secondsPerBeat = 60.0 / bpm
-
-    for (var n of notes) {
-      var freq = Number(n.freq ?? 0)
-      var beats = Number(n.beats ?? 1)
-      if (!isFinite(freq) || freq < 0) freq = 0
-      if (!isFinite(beats) || beats <= 0) beats = 1
-      var dur = beats * secondsPerBeat
-      if (freq > 0) {
-        var osc: dynamic = ctx.createOscillator()
-        var gain: dynamic = ctx.createGain()
-        var wf = String(waveform).toLowerCase()
-        if (wf == "noise") {
-          // Approximate noise via a detuned square fallback in WebAudio mode.
-          osc.type = "square"
-        } else if (wf == "saw" || wf == "sawtooth") {
-          osc.type = "sawtooth"
-        } else if (wf == "triangle") {
-          osc.type = "triangle"
-        } else if (wf == "sine") {
-          osc.type = "sine"
-        } else {
-          osc.type = "square"
-        }
-        osc.frequency.value = freq
-        gain.gain.setValueAtTime(0.0001, t)
-        gain.gain.linearRampToValueAtTime(volume, t + 0.01)
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.02, dur - 0.01))
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.start(t)
-        osc.stop(t + dur)
+  var plat = String(proc.platform ?? "")
+  var playerCmd = ""
+  var playerArgs: dynamic[] = []
+  var useShell = false
+  if (plat == "darwin") {
+    playerCmd = "afplay"
+    // Synchronous preflight: if afplay is missing, fail gracefully.
+    try {
+      var cpSyncD: dynamic = proc.getBuiltinModule?.("node:" + "child_" + "process")
+      if (cpSyncD != null && cpSyncD["spawn" + "Sync"] != null) {
+        var afCheck: dynamic = cpSyncD["spawn" + "Sync"]("sh", ["-lc", "command -v afplay >/dev/null 2>&1"], { stdio: "ignore" })
+        if (afCheck != null && afCheck.status != 0) return null
       }
-      t += dur
-    }
-
-    // best-effort close after playback
-    var totalMs = Number(Math.floor((Number(t) - Number(ctx.currentTime)) * 1000)) + 100
-    var hasSetTimeout = (g.setTimeout != null)
-    if (hasSetTimeout && ctx.close != null) {
-      g.setTimeout(() => {
-        try { ctx.close() } catch (e) { /* ignore */ }
-      }, totalMs)
-    }
-
-    return { ok: true, reason: "playing", durationMs: totalMs }
-  } catch (e) {
-    var msg = "AudioContext unavailable"
-    try { msg = String(e.message ?? e) } catch (e2) { msg = "AudioContext unavailable" }
-    return { ok: false, reason: msg }
+    } catch (_eAf) { /* if preflight fails, try anyway */ }
+  } else if (plat == "linux") {
+    // Prefer paplay (PulseAudio) then aplay (ALSA). Synchronous preflight so we can return null.
+    playerCmd = "paplay"
+    try {
+      var cpSync: dynamic = proc.getBuiltinModule?.("node:" + "child_" + "process")
+      if (cpSync != null && cpSync["spawn" + "Sync"] != null) {
+        var hasPaplay = false
+        try {
+          var whichP: dynamic = cpSync["spawn" + "Sync"]("sh", ["-lc", "command -v paplay >/dev/null 2>&1"], { stdio: "ignore" })
+          hasPaplay = (whichP != null && whichP.status == 0)
+        } catch (_eP) { hasPaplay = false }
+        if (hasPaplay) {
+          playerCmd = "paplay"
+        } else {
+          var hasAplay = false
+          try {
+            var whichA: dynamic = cpSync["spawn" + "Sync"]("sh", ["-lc", "command -v aplay >/dev/null 2>&1"], { stdio: "ignore" })
+            hasAplay = (whichA != null && whichA.status == 0)
+          } catch (_eA) { hasAplay = false }
+          if (hasAplay) {
+            playerCmd = "aplay"
+          } else {
+            return null
+          }
+        }
+      }
+    } catch (_eCp) { /* if preflight fails, try anyway in async path */ }
+  } else if (plat == "win32") {
+    playerCmd = "powershell"
+    useShell = false
+  } else {
+    return null
   }
+
+  var handle: dynamic = { ok: true, playing: true, reason: "playing", stop: null }
+  var child: dynamic = null
+  var stopped = false
+  var cleaned = false
+  var tmpPath: dynamic = null
+  var onExitCleanup: dynamic = null
+
+  var cleanupFile = () => {
+    if (cleaned) return
+    if (tmpPath == null) return
+    cleaned = true
+    try {
+      // best-effort sync cleanup using getBuiltinModule if available
+      var fsSync: dynamic = null
+      try { fsSync = proc.getBuiltinModule?.("node:" + "fs") } catch (_e1) { fsSync = null }
+      if (fsSync != null && fsSync["unlink" + "Sync"] != null) {
+        try { fsSync["unlink" + "Sync"](tmpPath) } catch (_e2) { /* ignore */ }
+      }
+    } catch (_e3) { /* ignore */ }
+  }
+
+  var finish = () => {
+    if (!handle.playing) {
+      // still attempt temp-file cleanup in case stop() ran before tmpPath was created
+      cleanupFile()
+      return
+    }
+    handle.playing = false
+    try {
+      if (onExitCleanup != null && proc != null && proc.removeListener != null) {
+        proc.removeListener("exit", onExitCleanup)
+      }
+    } catch (_e4) { /* ignore */ }
+    cleanupFile()
+    var cb: dynamic = options?.onEnd
+    if (cb != null) {
+      try { cb() } catch (_e5) { /* ignore */ }
+    }
+  }
+
+  handle.stop = () => {
+    if (stopped) return
+    stopped = true
+    try {
+      if (child != null && child.kill != null) child.kill()
+    } catch (_e6) { /* ignore */ }
+    finish()
+  }
+
+  var start: dynamic = async () => {
+    try {
+      var fsMod: dynamic = await js("import('node:'+'fs')")
+      var osMod: dynamic = await js("import('node:'+'os')")
+      var cpMod: dynamic = await js("import('node:'+'child_'+'process')")
+      var pathMod: dynamic = await js("import('node:'+'path')")
+
+      var wav: dynamic = renderWav(score, options)
+      var bytes: dynamic = wav
+      if (wav != null && wav.wav != null) bytes = wav.wav
+      // Ensure we have a Uint8Array/Buffer-like view
+      if (bytes == null) { finish(); return }
+
+      var base = "trag-synth-" + String(Date.now()) + "-" + String(Math.floor(Number(Math.random()) * 1000000000)) + ".wav"
+      var joinFn: dynamic = pathMod["join"]
+      tmpPath = joinFn(osMod.tmpdir(), base)
+      fsMod.writeFileSync(tmpPath, bytes)
+
+      // Register exit cleanup so temp file is removed even on abrupt exit.
+      onExitCleanup = () => {
+        try { fsMod["unlink" + "Sync"](tmpPath) } catch (_e8) { /* ignore */ }
+      }
+      try { if (proc.on != null) proc.on("exit", onExitCleanup) } catch (_e9) { /* ignore */ }
+
+      if (stopped) { finish(); return }
+
+      var cmd = playerCmd
+      var args: dynamic[] = []
+      if (plat == "darwin") {
+        cmd = "afplay"
+        args = [tmpPath]
+      } else if (plat == "linux") {
+        // Pick paplay if present, else aplay.
+        cmd = "paplay"
+        args = [tmpPath]
+        var hasPaplay = false
+        try {
+          var which: dynamic = cpMod["spawn" + "Sync"]("sh", ["-lc", "command -v paplay >/dev/null 2>&1"], { stdio: "ignore" })
+          hasPaplay = (which != null && which.status == 0)
+        } catch (_e10) { hasPaplay = false }
+        if (!hasPaplay) {
+          var hasAplay = false
+          try {
+            var which2: dynamic = cpMod["spawn" + "Sync"]("sh", ["-lc", "command -v aplay >/dev/null 2>&1"], { stdio: "ignore" })
+            hasAplay = (which2 != null && which2.status == 0)
+          } catch (_e11) { hasAplay = false }
+          if (hasAplay) {
+            cmd = "aplay"
+            args = ["-q", tmpPath]
+          } else {
+            // No player binary installed - fail gracefully.
+            stopped = true
+            handle.ok = false
+            handle.reason = "No audio player found (install pulseaudio-utils or alsa-utils)"
+            finish()
+            return
+          }
+        }
+      } else if (plat == "win32") {
+        cmd = "powershell"
+        var safePath = String(tmpPath).replace(/'/g, "''")
+        args = ["-NoProfile", "-NonInteractive", "-Command", "(New-Object Media.SoundPlayer '" + safePath + "').PlaySync()"]
+      } else {
+        stopped = true
+        handle.ok = false
+        handle.reason = "Unsupported platform for CLI audio playback"
+        finish()
+        return
+      }
+
+      child = cpMod.spawn(cmd, args, { stdio: "ignore" })
+      var done = false
+      var onDone = () => {
+        if (done) return
+        done = true
+        child = null
+        finish()
+      }
+      if (child != null && child.on != null) {
+        child.on("error", () => { onDone() })
+        child.on("exit", () => { onDone() })
+      } else {
+        onDone()
+      }
+    } catch (_e12) {
+      handle.ok = false
+      try { handle.reason = String(_e12?.message ?? _e12) } catch (_e13) { handle.reason = "CLI audio playback failed" }
+      finish()
+    }
+  }
+
+  // Kick off async playback; return handle synchronously.
+  try {
+    var p: dynamic = start()
+    if (p != null && p.catch != null) {
+      p.catch(() => {
+        handle.ok = false
+        handle.playing = false
+        try { cleanupFile() } catch (_e14) { /* ignore */ }
+      })
+    }
+  } catch (_e15) {
+    handle.ok = false
+    handle.playing = false
+    handle.reason = "CLI audio playback failed"
+    cleanupFile()
+    return null
+  }
+
+  return handle
 }
 
 export function renderKeygenWav(bpm: double = 150.0, sampleRate: int = 44100): Uint8Array {

@@ -1,0 +1,531 @@
+// sbm_puter_studio.trag
+// Live Sunlit Bitmap 2.0 + Puter Pixel Studio demo.
+// Showcases trag/sbm (SBM v2 parsing/animation/SVG) + trag/puter (AI chat, KV, FS).
+
+import { parseSbmText, getSbmAnimFrames, sbmToSvg } from "trag/sbm"
+import { puterReady, puterChat, puterKvSet, puterKvGet, puterKvList, puterKvDel, puterFsWrite } from "trag/puter"
+
+declare var globalThis: dynamic
+declare var document: dynamic
+declare var URL: dynamic
+declare var Blob: dynamic
+declare var setInterval: dynamic
+declare var clearInterval: dynamic
+
+const PRESET_COIN = "sbm8!\n@title Sunlit Coin\n@fps 6\n@palette\n  gold = #fbbf24\n  dark = #b45309\n  shine = #fff6bf\n\n@frame f1\n  . . dark gold gold dark . .\n  . dark gold shine gold gold dark .\n  dark gold shine gold gold gold gold dark\n  dark gold*6 dark\n  dark gold*5 dark dark\n  . dark gold gold gold dark dark .\n  . . dark dark dark dark . .\n  . . . . . . . .\n\n@frame f2\n  . . . dark dark . . .\n  . . dark gold gold dark . .\n  . dark gold shine gold dark . .\n  . dark gold gold gold dark . .\n  . dark gold gold gold dark . .\n  . . dark gold dark . . .\n  . . . dark dark . . .\n  . . . . . . . .\n\n@anim spin f1,f2 6\n"
+
+const PRESET_CUBE = "sbm8!\n@title Isometric Cube\n@fps 1\n@palette\n  top = #fef3c7\n  left = #f59e0b\n  right = #b45309\n  edge = #232020\n\n@frame f1\n  . . . edge edge . . .\n  . . edge top top edge . .\n  . edge top top top top edge .\n  edge top top top top top top edge\n  edge left left top top right right edge\n  edge left left left right right right edge\n  . edge left left right right edge .\n  . . edge edge edge edge . .\n\n@anim idle f1 1\n"
+
+const PRESET_HEART = "sbm8!\n@title Sunlit Heart\n@fps 4\n@palette\n  red = #ef4444\n  pink = #fda4af\n  dark = #7f1d1d\n\n@frame f1\n  . dark dark . . dark dark .\n  dark red red dark dark red red dark\n  dark red pink red red red red dark\n  dark red red red red red red dark\n  . dark red red red red dark .\n  . . dark red red dark . .\n  . . . dark dark . . .\n  . . . . . . . . .\n\n@frame f2\n  . . dark dark dark dark . .\n  . dark red red red red dark .\n  dark red pink red red pink red dark\n  dark red red red red red red dark\n  dark red red red red red red dark\n  . dark red red red red dark .\n  . . dark red red dark . .\n  . . . dark dark . . .\n\n@anim pulse f1,f2 4\n"
+
+fn byId(id: String): dynamic {
+  return document.getElementById(id)
+}
+
+fn esc(s: dynamic): String {
+  var out = String(s ?? "")
+  out = out.replaceAll("&", "&amp;")
+  out = out.replaceAll("<", "&lt;")
+  out = out.replaceAll(">", "&gt;")
+  out = out.replaceAll("\"", "&quot;")
+  return out
+}
+
+fn setStatus(msg: String, kind: String = "info"): void {
+  const el = byId("status")
+  if !el { return }
+  el.textContent = msg
+  el.style.color = kind == "error" ? "#fca5a5" : (kind == "ok" ? "#86efac" : "#fcd34d")
+}
+
+fn stripCodeFences(text: String): String {
+  var t = String(text ?? "").trim()
+  // Remove ```...``` fences if the model wrapped the SBM.
+  jscode {
+    const m = t.match(/```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)```/);
+    if (m && m[1]) t = m[1].trim();
+  }
+  return t
+}
+
+fn ensureSbm(text: String): String {
+  const t = stripCodeFences(text)
+  if t.length >= 3 and t.slice(0, 3) == "sbm" { return t }
+  // If model returned just pixels/frames without prefix, keep as-is but let parser throw clearly.
+  return t
+}
+
+fn makeButton(label: String, bg: String = "#2f2b2b", fg: String = "#FFFFEF"): dynamic {
+  const btn = document.createElement("button")
+  btn.textContent = label
+  btn.style.cssText = "padding:8px 12px;border-radius:10px;border:1px solid #5a5555;background:#{bg};color:#{fg};cursor:pointer;font:600 13px/1.2 system-ui,sans-serif;"
+  return btn
+}
+
+fn makeSmallButton(label: String): dynamic {
+  const btn = makeButton(label, "#3a3535", "#FFFFEF")
+  btn.style.padding = "6px 10px"
+  btn.style.fontSize = "12px"
+  return btn
+}
+
+export function main(): void {
+  const root = byId("app")
+  if !root { return }
+
+  var currentSource = PRESET_COIN
+  var currentAnim = "spin"
+  var frames: dynamic[] = []
+  var frameIndex = 0
+  var playing = true
+  var timer: dynamic = null
+  var zoom = 10
+
+  root.innerHTML = ""
+  root.style.cssText = "max-width:1180px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#FFFFEF;"
+
+  const header = document.createElement("div")
+  header.innerHTML = "<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap;'><div style='width:14px;height:14px;border-radius:4px;background:#FBBF24;box-shadow:0 0 0 4px rgba(251,191,36,0.15);'></div><h1 style='margin:0;font-size:28px;line-height:1.1;color:#FFFFEF;'>Sunlit Bitmap 2.0 + Puter Pixel Studio</h1></div><p style='margin:10px 0 0;color:#d6d1c8;max-width:860px;'>Edit <code style='color:#FBBF24;'>SBM v2</code> sprites, animate frames, generate new pixel art with <code style='color:#FBBF24;'>puterChat()</code>, and save/load assets with Puter KV + Cloud FS.</p>"
+  root.appendChild(header)
+
+  const status = document.createElement("div")
+  status.id = "status"
+  status.style.cssText = "margin:14px 0 0;min-height:20px;color:#fcd34d;font-size:13px;"
+  status.textContent = "Ready."
+  root.appendChild(status)
+
+  const layout = document.createElement("div")
+  layout.style.cssText = "display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,0.9fr);gap:18px;margin-top:18px;align-items:start;"
+  root.appendChild(layout)
+
+  const left = document.createElement("div")
+  left.style.cssText = "background:#2b2727;border:1px solid #3f3a3a;border-radius:18px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,0.18);"
+  const right = document.createElement("div")
+  right.style.cssText = "background:#2b2727;border:1px solid #3f3a3a;border-radius:18px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,0.18);"
+  layout.appendChild(left)
+  layout.appendChild(right)
+
+  // Left: editor
+  const editorTitle = document.createElement("div")
+  editorTitle.innerHTML = "<div style='font-weight:700;color:#FBBF24;margin-bottom:6px;'>SBM 2.0 Source (image.txt v2)</div><div style='color:#cfc8bc;font-size:12px;margin-bottom:10px;'>Supports directives, named colors, RLE, frames, and @anim.</div>"
+  left.appendChild(editorTitle)
+
+  const presetRow = document.createElement("div")
+  presetRow.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"
+  left.appendChild(presetRow)
+
+  const editor = document.createElement("textarea")
+  editor.id = "sbm-source"
+  editor.value = PRESET_COIN
+  editor.spellcheck = false
+  editor.style.cssText = "width:100%;min-height:360px;resize:vertical;border-radius:12px;border:1px solid #4a4545;background:#1b1919;color:#FFFFEF;padding:12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;box-sizing:border-box;"
+  left.appendChild(editor)
+
+  const editorActions = document.createElement("div")
+  editorActions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"
+  left.appendChild(editorActions)
+
+  const renderBtn = makeButton("Render", "#FBBF24", "#232020")
+  const downloadSvgBtn = makeSmallButton("Download SVG")
+  editorActions.appendChild(renderBtn)
+  editorActions.appendChild(downloadSvgBtn)
+
+  // Right: preview + controls
+  const previewTitle = document.createElement("div")
+  previewTitle.innerHTML = "<div style='font-weight:700;color:#FBBF24;margin-bottom:6px;'>Crisp Pixel Preview</div><div style='color:#cfc8bc;font-size:12px;margin-bottom:10px;'>Rendered via <code>sbmToSvg()</code> / parsed SBM frames.</div>"
+  right.appendChild(previewTitle)
+
+  const previewWrap = document.createElement("div")
+  previewWrap.style.cssText = "display:flex;align-items:center;justify-content:center;min-height:280px;background:linear-gradient(180deg,#1a1818,#141212);border:1px solid #4a4545;border-radius:14px;padding:16px;overflow:auto;"
+  right.appendChild(previewWrap)
+
+  const preview = document.createElement("div")
+  preview.id = "preview"
+  preview.style.cssText = "image-rendering:pixelated; line-height:0;"
+  previewWrap.appendChild(preview)
+
+  const controls = document.createElement("div")
+  controls.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px;"
+  right.appendChild(controls)
+
+  fn field(label: String, inputEl: dynamic): dynamic {
+    const wrap = document.createElement("label")
+    wrap.style.cssText = "display:flex;flex-direction:column;gap:6px;font-size:12px;color:#d6d1c8;"
+    const span = document.createElement("span")
+    span.textContent = label
+    wrap.appendChild(span)
+    wrap.appendChild(inputEl)
+    return wrap
+  }
+
+  const zoomSel = document.createElement("select")
+  zoomSel.innerHTML = "<option value='6'>6x</option><option value='10' selected>10x</option><option value='14'>14x</option>"
+  zoomSel.style.cssText = "padding:8px 10px;border-radius:10px;border:1px solid #4a4545;background:#1b1919;color:#FFFFEF;"
+  controls.appendChild(field("Zoom", zoomSel))
+
+  const animSel = document.createElement("select")
+  animSel.style.cssText = zoomSel.style.cssText
+  controls.appendChild(field("Animation", animSel))
+
+  const playPauseBtn = makeSmallButton("Pause")
+  const frameLabel = document.createElement("div")
+  frameLabel.style.cssText = "padding:8px 10px;border-radius:10px;border:1px solid #4a4545;background:#1b1919;color:#d6d1c8;font-size:12px;display:flex;align-items:center;"
+  frameLabel.textContent = "Frame: -"
+  controls.appendChild(field("Playback", playPauseBtn))
+  controls.appendChild(field("Frame", frameLabel))
+
+  // AI section
+  const aiBox = document.createElement("div")
+  aiBox.style.cssText = "margin-top:18px;padding-top:16px;border-top:1px solid #3f3a3a;"
+  left.appendChild(aiBox)
+  aiBox.innerHTML = "<div style='font-weight:700;color:#FBBF24;margin-bottom:6px;'>Puter AI Sprite Generator</div><div style='color:#cfc8bc;font-size:12px;margin-bottom:10px;'>Uses <code>puterChat()</code> to generate SBM v2 markup. Output is validated by <code>parseSbmText()</code>.</div>"
+
+  const prompt = document.createElement("textarea")
+  prompt.value = "Create an 8x8 SBM v2 animated sprite of a blinking star. Use sbm8!, @palette, @frame f1/f2, and @anim blink f1,f2 4. Output ONLY the SBM markup."
+  prompt.style.cssText = "width:100%;min-height:84px;resize:vertical;border-radius:12px;border:1px solid #4a4545;background:#1b1919;color:#FFFFEF;padding:10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;box-sizing:border-box;"
+  aiBox.appendChild(prompt)
+
+  const aiRow = document.createElement("div")
+  aiRow.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"
+  aiBox.appendChild(aiRow)
+  const genBtn = makeButton("Generate Sprite with AI", "#FBBF24", "#232020")
+  const aiStatus = document.createElement("span")
+  aiStatus.style.cssText = "font-size:12px;color:#d6d1c8;align-self:center;"
+  aiStatus.textContent = "Puter AI ready when requested."
+  aiRow.appendChild(genBtn)
+  aiRow.appendChild(aiStatus)
+
+  // Cloud library section
+  const cloudBox = document.createElement("div")
+  cloudBox.style.cssText = "margin-top:18px;padding-top:16px;border-top:1px solid #3f3a3a;"
+  right.appendChild(cloudBox)
+  cloudBox.innerHTML = "<div style='font-weight:700;color:#FBBF24;margin-bottom:6px;'>Puter Cloud Sprite Library</div><div style='color:#cfc8bc;font-size:12px;margin-bottom:10px;'>Save/load sprites via Puter KV and export .txt files to Puter FS.</div>"
+
+  const nameInput = document.createElement("input")
+  nameInput.value = "sunlit-coin"
+  nameInput.placeholder = "sprite name"
+  nameInput.style.cssText = "width:100%;padding:9px 10px;border-radius:10px;border:1px solid #4a4545;background:#1b1919;color:#FFFFEF;box-sizing:border-box;font:13px system-ui,sans-serif;"
+  cloudBox.appendChild(field("Sprite name", nameInput))
+
+  const cloudRow = document.createElement("div")
+  cloudRow.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"
+  cloudBox.appendChild(cloudRow)
+  const saveKvBtn = makeSmallButton("Save to KV")
+  const refreshKvBtn = makeSmallButton("Refresh List")
+  const exportFsBtn = makeSmallButton("Export .txt to Cloud FS")
+  cloudRow.appendChild(saveKvBtn)
+  cloudRow.appendChild(refreshKvBtn)
+  cloudRow.appendChild(exportFsBtn)
+
+  const list = document.createElement("div")
+  list.style.cssText = "margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto;"
+  cloudBox.appendChild(list)
+
+  fn stopAnim(): void {
+    if timer != null {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+
+  fn renderFrameAt(index: int): void {
+    if frames.length == 0 {
+      preview.innerHTML = "<div style='color:#fca5a5;font:13px ui-monospace,monospace;'>No frames to render.</div>"
+      frameLabel.textContent = "Frame: -"
+      return
+    }
+    const safeIndex = ((index % frames.length) + frames.length) % frames.length
+    frameIndex = safeIndex
+    const fr = frames[frameIndex]
+    // Render using sbmToSvg for crisp output. Fall back to manual SVG if needed.
+    var svg = ""
+    try {
+      // Build a minimal v1-style SBM string from the parsed frame pixels when possible.
+      // Prefer rendering from source via parseSbmText result frame pixels by constructing a temp sbm<width>! string.
+      const w = fr.width ?? 8
+      const h = fr.height ?? 8
+      const pixels = fr.pixels ?? []
+      // Convert pixels array to a v2-less direct svg using generated markup through toSbm-like manual path.
+      jscode {
+        // Build a synthetic SBM v1 string from RGBA pixels for sbmToSvg compatibility.
+        const toHex2 = (n) => Math.max(0, Math.min(255, Math.round(Number(n) || 0))).toString(16).padStart(2, "0");
+        const rows = [];
+        for (let y = 0; y < h; y++) {
+          let row = "";
+          for (let x = 0; x < w; x++) {
+            const p = pixels[y * w + x] || { r:0,g:0,b:0,a:0 };
+            row += "#" + toHex2(p.r) + toHex2(p.g) + toHex2(p.b) + toHex2(p.a);
+          }
+          rows.push(row);
+        }
+        const src = "sbm" + String(w) + "!" + rows.join("");
+        svg = sbmToSvg(src, zoom, "");
+      }
+    } catch (e) {
+      svg = "<div style='color:#fca5a5'>Render error: " + esc(String(e)) + "</div>"
+    }
+    preview.innerHTML = svg
+    frameLabel.textContent = "Frame: " + String(frameIndex + 1) + " / " + String(frames.length)
+  }
+
+  fn syncAnimOptions(parsed: dynamic): void {
+    animSel.innerHTML = ""
+    const anims = parsed?.anims ?? {}
+    var names: String[] = []
+    jscode { names = Object.keys(anims || {}); }
+    if names.length == 0 {
+      const opt = document.createElement("option")
+      opt.value = "__all__"
+      opt.textContent = "(all frames)"
+      animSel.appendChild(opt)
+      currentAnim = "__all__"
+      return
+    }
+    for (name of names) {
+      const opt = document.createElement("option")
+      opt.value = name
+      opt.textContent = name
+      animSel.appendChild(opt)
+    }
+    if names.includes(currentAnim) {
+      animSel.value = currentAnim
+    } else {
+      currentAnim = names[0]
+      animSel.value = currentAnim
+    }
+  }
+
+  fn loadSource(src: String): void {
+    const cleaned = ensureSbm(src)
+    currentSource = cleaned
+    editor.value = cleaned
+    try {
+      const parsed = parseSbmText(cleaned)
+      syncAnimOptions(parsed)
+      var nextFrames: dynamic[] = []
+      if currentAnim == "__all__" {
+        nextFrames = getSbmAnimFrames(parsed, "")
+        if nextFrames.length == 0 {
+          jscode {
+            // fallback: collect frames object values
+            const f = parsed && parsed.frames ? parsed.frames : {};
+            nextFrames = Object.keys(f).map((k) => f[k]).filter(Boolean);
+          }
+        }
+      } else {
+        nextFrames = getSbmAnimFrames(parsed, currentAnim)
+      }
+      frames = nextFrames
+      frameIndex = 0
+      renderFrameAt(0)
+      stopAnim()
+      if playing && frames.length > 1 {
+        const fps = parsed?.fps ?? 6
+        const ms = Math.max(40, Math.floor(1000 / Math.max(1, Number(fps) || 6)))
+        timer = setInterval(() => {
+          frameIndex = (frameIndex + 1) % frames.length
+          renderFrameAt(frameIndex)
+        }, ms)
+      }
+      const title = parsed?.title ?? "Untitled"
+      setStatus("Rendered SBM: " + String(title) + " (" + String(frames.length) + " frame(s))", "ok")
+    } catch (e) {
+      frames = []
+      stopAnim()
+      preview.innerHTML = "<pre style='color:#fca5a5;white-space:pre-wrap;margin:0;font:12px/1.4 ui-monospace,monospace;'>" + esc(String(e?.message ?? e)) + "</pre>"
+      frameLabel.textContent = "Frame: -"
+      setStatus("SBM parse/render error: " + String(e?.message ?? e), "error")
+    }
+  }
+
+  fn currentName(): String {
+    const n = String(nameInput.value ?? "").trim()
+    return n == "" ? "sprite" : n
+  }
+
+  async fn refreshCloudList(): void {
+    try {
+      setStatus("Loading cloud sprites from Puter KV...", "info")
+      const keys = await puterKvList()
+      list.innerHTML = ""
+      var names: dynamic[] = []
+      jscode {
+        names = Array.isArray(keys) ? keys.filter((k) => String(k).startsWith("sbm_sprite:")) : [];
+      }
+      if names.length == 0 {
+        list.innerHTML = "<div style='color:#cfc8bc;font-size:12px;'>No saved sprites yet.</div>"
+        setStatus("No cloud sprites found.", "ok")
+        return
+      }
+      for (k of names) {
+        const key = String(k)
+        const spriteName = key.replace("sbm_sprite:", "")
+        const row = document.createElement("div")
+        row.style.cssText = "display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:10px;background:#1b1919;border:1px solid #3f3a3a;"
+        const label = document.createElement("div")
+        label.textContent = spriteName
+        label.style.cssText = "font-size:13px;color:#FFFFEF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+        const actions = document.createElement("div")
+        actions.style.cssText = "display:flex;gap:6px;flex-shrink:0;"
+        const loadBtn = makeSmallButton("Load")
+        const delBtn = makeSmallButton("Delete")
+        loadBtn.addEventListener("click", async () => {
+          try {
+            setStatus("Loading '" + spriteName + "' from KV...", "info")
+            const val = await puterKvGet(key, "")
+            loadSource(String(val ?? ""))
+            nameInput.value = spriteName
+            setStatus("Loaded '" + spriteName + "' from Puter KV.", "ok")
+          } catch (err) {
+            setStatus("Load failed: " + String(err?.message ?? err), "error")
+          }
+        })
+        delBtn.addEventListener("click", async () => {
+          try {
+            await puterKvDel(key)
+            setStatus("Deleted '" + spriteName + "'.", "ok")
+            await refreshCloudList()
+          } catch (err) {
+            setStatus("Delete failed: " + String(err?.message ?? err), "error")
+          }
+        })
+        actions.appendChild(loadBtn)
+        actions.appendChild(delBtn)
+        row.appendChild(label)
+        row.appendChild(actions)
+        list.appendChild(row)
+      }
+      setStatus("Loaded " + String(names.length) + " cloud sprite(s).", "ok")
+    } catch (e) {
+      setStatus("KV list failed: " + String(e?.message ?? e), "error")
+    }
+  }
+
+  // Presets
+  const presetCoinBtn = makeSmallButton("Animated Coin")
+  const presetCubeBtn = makeSmallButton("Isometric Cube")
+  const presetHeartBtn = makeSmallButton("Heart")
+  presetRow.appendChild(presetCoinBtn)
+  presetRow.appendChild(presetCubeBtn)
+  presetRow.appendChild(presetHeartBtn)
+
+  presetCoinBtn.addEventListener("click", () => { currentAnim = "spin"; loadSource(PRESET_COIN) })
+  presetCubeBtn.addEventListener("click", () => { currentAnim = "idle"; loadSource(PRESET_CUBE) })
+  presetHeartBtn.addEventListener("click", () => { currentAnim = "pulse"; loadSource(PRESET_HEART) })
+
+  renderBtn.addEventListener("click", () => { loadSource(String(editor.value ?? "")) })
+  editor.addEventListener("input", () => {
+    // lightweight live render on pause/typing; errors shown in status
+    loadSource(String(editor.value ?? ""))
+  })
+
+  zoomSel.addEventListener("change", () => {
+    zoom = Number(zoomSel.value) || 10
+    renderFrameAt(frameIndex)
+  })
+
+  animSel.addEventListener("change", () => {
+    currentAnim = String(animSel.value ?? "__all__")
+    loadSource(String(editor.value ?? ""))
+  })
+
+  playPauseBtn.addEventListener("click", () => {
+    playing = !playing
+    playPauseBtn.textContent = playing ? "Pause" : "Play"
+    loadSource(String(editor.value ?? ""))
+  })
+
+  downloadSvgBtn.addEventListener("click", () => {
+    try {
+      // export current frame as SVG
+      const fr = frames[frameIndex]
+      if !fr { setStatus("Nothing to export.", "error"); return }
+      var svg = ""
+      jscode {
+        const w = fr.width ?? 8; const h = fr.height ?? 8; const pixels = fr.pixels ?? [];
+        const toHex2 = (n) => Math.max(0, Math.min(255, Math.round(Number(n) || 0))).toString(16).padStart(2, "0");
+        const rows = [];
+        for (let y = 0; y < h; y++) { let row = ""; for (let x = 0; x < w; x++) { const p = pixels[y*w+x] || {r:0,g:0,b:0,a:0}; row += "#" + toHex2(p.r)+toHex2(p.g)+toHex2(p.b)+toHex2(p.a); } rows.push(row); }
+        svg = sbmToSvg("sbm" + String(w) + "!" + rows.join(""), zoom, "");
+      }
+      const blob = js("new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })")
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = currentName() + ".svg"
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      setStatus("Downloaded SVG.", "ok")
+    } catch (e) {
+      setStatus("SVG export failed: " + String(e?.message ?? e), "error")
+    }
+  })
+
+  genBtn.addEventListener("click", async () => {
+    const userPrompt = String(prompt.value ?? "").trim()
+    if userPrompt == "" {
+      setStatus("Enter a prompt first.", "error")
+      return
+    }
+    genBtn.disabled = true
+    genBtn.textContent = "Generating..."
+    aiStatus.textContent = "Asking Puter AI..."
+    setStatus("Generating sprite with Puter AI...", "info")
+    try {
+      await puterReady()
+      const fullPrompt = "You generate Sunlit Bitmap 2.0 (SBM v2) pixel art. Return ONLY valid SBM v2 markup. No markdown, no explanation.\nRules:\n- Start with sbm<width>! (for example sbm8!)\n- Use @title, @fps, @palette, @frame, @anim when useful\n- Keep sprites small (8x8 or 16x16)\n- Use named palette colors or hex colors\n- Output must be parseable as SBM v2 text\n\nUser request: " + userPrompt
+      const reply = await puterChat(fullPrompt)
+      const sbmText = ensureSbm(String(reply ?? ""))
+      // Validate before loading
+      parseSbmText(sbmText)
+      loadSource(sbmText)
+      aiStatus.textContent = "AI sprite loaded."
+      setStatus("AI sprite generated and loaded.", "ok")
+    } catch (e) {
+      aiStatus.textContent = "AI generation failed."
+      setStatus("AI generation failed: " + String(e?.message ?? e), "error")
+    } finally {
+      genBtn.disabled = false
+      genBtn.textContent = "Generate Sprite with AI"
+    }
+  })
+
+  saveKvBtn.addEventListener("click", async () => {
+    const name = currentName()
+    try {
+      await puterReady()
+      await puterKvSet("sbm_sprite:" + name, String(editor.value ?? ""))
+      setStatus("Saved '" + name + "' to Puter KV.", "ok")
+      await refreshCloudList()
+    } catch (e) {
+      setStatus("KV save failed: " + String(e?.message ?? e), "error")
+    }
+  })
+
+  refreshKvBtn.addEventListener("click", async () => {
+    await refreshCloudList()
+  })
+
+  exportFsBtn.addEventListener("click", async () => {
+    const name = currentName()
+    try {
+      await puterReady()
+      const path = "/SunlitBitmap/" + name + ".txt"
+      await puterFsWrite(path, String(editor.value ?? ""))
+      setStatus("Exported to Puter FS: " + path, "ok")
+    } catch (e) {
+      setStatus("FS export failed: " + String(e?.message ?? e), "error")
+    }
+  })
+
+  // Initial render
+  loadSource(PRESET_COIN)
+  // Try to load cloud list (non-fatal)
+  jscode {
+    refreshCloudList().catch(() => {});
+  }
+}
+
+main()

@@ -40,3 +40,7 @@ Makefile
 RELEASE_SCHEDULE.json
 scripts/
 *.vsix
+
+# compiled example JS (generated on demand)
+examples/*.js
+examples/*.js.map

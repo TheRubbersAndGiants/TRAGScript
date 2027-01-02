@@ -184309,8 +184309,10 @@ export function dump(value: dynamic): dynamic {
 
 // Lib/sbm.trag
 var sbm_default = `// Sunlit Bitmap (SBM) helpers for TRAGScript.
-// Format: sbm<width>!<pixels>
-// Import with: import { parseSbm, toSbm, sbmToSvg } from "trag/sbm"
+// v1: sbm<width>!<pixels>  (parseSbm/toSbm/sbmToSvg)
+// v2: directives (@title/@author/@fps/@pivot/@hitbox/@tags/@custom/@palette/@layer/@frame/@anim),
+//     named colors, RLE (color*N / N*color / Ncolor), repeat N:, alpha compositing, and SBM\\x02 binary decode.
+// Import with: import { parseSbm, toSbm, sbmToSvg, parseSbmText, decodeSbmBinary, getSbmAnimFrames } from "trag/sbm"
 // Spec: https://github.com/TheRubbersAndGiants/sbm
 
 const SBM_PRESETS: dynamic = {
@@ -184329,6 +184331,25 @@ const SBM_PRESETS: dynamic = {
   x: { r: 0, g: 0, b: 0, a: 0 },
 }
 const SBM_PRESET_KEYS: dynamic = ["r","o","y","g","t","u","i","v","p","h","l","w","x"]
+
+const SBM_NAMED_COLORS: dynamic = {
+  red: "ff0000ff",
+  green: "00ff00ff",
+  blue: "0000ffff",
+  black: "000000ff",
+  white: "ffffffff",
+  transparent: "00000000",
+  orange: "ffa500ff",
+  yellow: "ffff00ff",
+  purple: "800080ff",
+  indigo: "4b0082ff",
+  teal: "00ffffff",
+  brown: "a52a2aff",
+  navy: "000080ff",
+  violet: "ee82eeff",
+  lavender: "e6e6faff",
+  beige: "f5f5dcff",
+}
 
 const HEX_DIGITS = "0123456789abcdef"
 
@@ -184355,7 +184376,6 @@ function rgbaToCss(r: dynamic, g: dynamic, b: dynamic, a: dynamic = 255): String
   const alpha = clampByte(a)
   if (alpha === 255) { return "rgb(" + clampByte(r) + "," + clampByte(g) + "," + clampByte(b) + ")" }
   const alphaNum = alpha / 255
-  // trim trailing zeros a bit
   const alphaStr = String(Math.round(alphaNum * 1000) / 1000)
   return "rgba(" + clampByte(r) + "," + clampByte(g) + "," + clampByte(b) + "," + alphaStr + ")"
 }
@@ -184401,6 +184421,22 @@ function applyChannelMod(color: dynamic, channel: String, delta: dynamic): void 
   else { throw new Error("Unknown color channel: " + channel) }
 }
 
+function _hex8ToPixel(hx: String): dynamic {
+  const raw = String(hx).replace("#", "").toLowerCase()
+  const rr = parseInt(raw.slice(0, 2), 16)
+  const gg = parseInt(raw.slice(2, 4), 16)
+  const bb = parseInt(raw.slice(4, 6), 16)
+  const aa = raw.length >= 8 ? parseInt(raw.slice(6, 8), 16) : 255
+  return {
+    r: clampByte(rr),
+    g: clampByte(gg),
+    b: clampByte(bb),
+    a: clampByte(aa),
+    hex: rgbaToHex(rr, gg, bb, aa),
+    rgba: rgbaToCss(rr, gg, bb, aa),
+  }
+}
+
 function parsePixelToken(token: String, customHex: String): dynamic {
   const t = String(token).trim()
   if (t.length === 0) { throw new Error("Empty SBM pixel token") }
@@ -184425,6 +184461,58 @@ function parsePixelToken(token: String, customHex: String): dynamic {
     const p = SBM_PRESETS[presetKey]
     base = { r: p.r, g: p.g, b: p.b, a: p.a }
   } else {
+    // v2 named color (e.g. "red", "red+g22") — only when no modifiers in the simple preset path
+    const lower = t.toLowerCase()
+    // try whole-token named color first
+    if (SBM_NAMED_COLORS[lower]) {
+      return _hex8ToPixel(String(SBM_NAMED_COLORS[lower]))
+    }
+    // try named color with math suffix
+    var splitAt = -1
+    var j = 1
+    while (j < lower.length) {
+      const ch = lower.charAt(j)
+      if (ch == "+" || ch == "-") { splitAt = j; break }
+      j = j + 1
+    }
+    if (splitAt > 0) {
+      const namePart = lower.slice(0, splitAt)
+      if (SBM_NAMED_COLORS[namePart]) {
+        const hx = String(SBM_NAMED_COLORS[namePart])
+        base = { r: parseInt(hx.slice(0,2),16), g: parseInt(hx.slice(2,4),16), b: parseInt(hx.slice(4,6),16), a: parseInt(hx.slice(6,8),16) }
+        // apply modifiers below by reusing the modifier loop on the original token's suffix
+        // fall through with base set and adjust i to splitAt
+        var i2 = splitAt
+        while (i2 < t.length) {
+          const op = t.charAt(i2)
+          if (op !== "+" && op !== "-") { throw new Error("Invalid SBM modifier in token: " + t) }
+          i2 = i2 + 1
+          if (i2 >= t.length) { throw new Error("Incomplete SBM modifier in token: " + t) }
+          const channel = t.charAt(i2).toLowerCase()
+          i2 = i2 + 1
+          var numStr2 = ""
+          while (i2 < t.length) {
+            const ch2 = t.slice(i2, i2 + 1)
+            if (ch2 == "0" || ch2 == "1" || ch2 == "2" || ch2 == "3" || ch2 == "4" || ch2 == "5" || ch2 == "6" || ch2 == "7" || ch2 == "8" || ch2 == "9") {
+              numStr2 = numStr2 + ch2
+              i2 = i2 + 1
+            } else { break }
+          }
+          if (numStr2.length === 0) { throw new Error("Missing SBM modifier amount in token: " + t) }
+          const amount2 = parseInt(numStr2, 10)
+          const delta2 = op === "-" ? -amount2 : amount2
+          applyChannelMod(base, channel, delta2)
+        }
+        return {
+          r: clampByte(base.r),
+          g: clampByte(base.g),
+          b: clampByte(base.b),
+          a: clampByte(base.a),
+          hex: rgbaToHex(base.r, base.g, base.b, base.a),
+          rgba: rgbaToCss(base.r, base.g, base.b, base.a),
+        }
+      }
+    }
     throw new Error("Unknown SBM color preset: " + presetKey)
   }
 
@@ -184464,7 +184552,18 @@ function parsePixelToken(token: String, customHex: String): dynamic {
   }
 }
 
-export function parseSbm(source: String, customHex: String = ""): dynamic {
+function _isSbmV2Text(source: String): bool {
+  const s = String(source ?? "")
+  if (s.indexOf("\\n") >= 0 || s.indexOf("\\r") >= 0) { return true }
+  if (s.indexOf("@") >= 0) { return true }
+  // RLE/repeat hints
+  if (s.indexOf("*") >= 0) { return true }
+  const lower = s.toLowerCase()
+  if (String(lower).indexOf("repeat ") >= 0) { return true }
+  return false
+}
+
+function _parseSbmV1(source: String, customHex: String = ""): dynamic {
   const raw = String(source).trim()
   if (!raw.startsWith("sbm")) {
     throw new Error("Invalid SBM source: missing 'sbm' prefix")
@@ -184485,7 +184584,605 @@ export function parseSbm(source: String, customHex: String = ""): dynamic {
     pixels.push(parsePixelToken(token, customHex))
   }
   const height = pixels.length === 0 ? 0 : Math.ceil(pixels.length / width)
-  return { width: width, height: height, pixels: pixels }
+  return { width: width, height: height, pixels: pixels, fps: null, meta: {}, layers: ["base"], frames: ["default"], animations: {} }
+}
+
+// --- v2 text parser (JS impl for correctness/compactness) ---
+function _parseSbmV2TextImpl(source: String, customHex: String = ""): dynamic {
+  jscode {
+    const PRESETS = { r:"ff0000ff", o:"ffa500ff", y:"ffff00ff", g:"00ff00ff", t:"00ffffff", u:"000080ff", i:"4b0082ff", v:"ee82eeff", p:"800080ff", h:"a52a2aff", l:"000000ff", w:"ffffffff", x:"00000000" };
+    const NAMED = { red:"ff0000ff", green:"00ff00ff", blue:"0000ffff", black:"000000ff", white:"ffffffff", transparent:"00000000", orange:"ffa500ff", yellow:"ffff00ff", purple:"800080ff", indigo:"4b0082ff", teal:"00ffffff", brown:"a52a2aff", navy:"000080ff", violet:"ee82eeff", lavender:"e6e6faff", beige:"f5f5dcff" };
+    const clamp = (v) => Math.max(0, Math.min(255, v|0));
+    const normHex = (v) => {
+      let s = String(v ?? "").trim().toLowerCase();
+      if (s.startsWith("#")) s = s.slice(1);
+      if (/^[0-9a-f]{3}$/.test(s)) s = s.split("").map(c=>c+c).join("") + "ff";
+      if (/^[0-9a-f]{6}$/.test(s)) return s + "ff";
+      if (/^[0-9a-f]{8}$/.test(s)) return s;
+      return null;
+    };
+    const isHexColor = (tok) => { let v=tok.toLowerCase(); if(v.startsWith("#")) v=v.slice(1); return /^[0-9a-f]{6}$/.test(v) || /^[0-9a-f]{8}$/.test(v); };
+    const applyMath = (hex, op, channel, amount) => {
+      let r=parseInt(hex.slice(0,2),16), g=parseInt(hex.slice(2,4),16), b=parseInt(hex.slice(4,6),16), a=hex.slice(6,8);
+      const opfn = (x)=> clamp(op==='+' ? x+amount : x-amount);
+      if(channel==='r') r=opfn(r); else if(channel==='g') g=opfn(g); else if(channel==='b') b=opfn(b); else { r=opfn(r); g=opfn(g); b=opfn(b); }
+      const hh=(n)=>n.toString(16).padStart(2,"0");
+      return hh(r)+hh(g)+hh(b)+a;
+    };
+    const resolveBase = (rawBase, palette, customHexVal, token) => {
+      const key = rawBase.toLowerCase();
+      if (PRESETS[key]) return PRESETS[key];
+      if (NAMED[key]) return NAMED[key];
+      if (palette[key]) return palette[key];
+      if (key === "s") return customHexVal || "000000ff";
+      const hx = normHex(rawBase);
+      if (hx) return hx;
+      throw new Error("Invalid SBM token '" + token + "': unknown color '" + rawBase + "'");
+    };
+    const splitMath = (token) => {
+      const plus = token.indexOf("+");
+      const minus = token.indexOf("-", 1);
+      let idx = -1; let op = null;
+      if (plus !== -1 && (minus === -1 || plus < minus)) { idx = plus; op = "+"; }
+      else if (minus !== -1) { idx = minus; op = "-"; }
+      if (idx === -1) return [token, null, null, 0];
+      const base = token.slice(0, idx);
+      const rest = token.slice(idx+1);
+      if (!rest) throw new Error("Invalid SBM math in token '" + token + "'");
+      let channel = null; let amtStr = rest;
+      if ((rest[0] === "r" || rest[0] === "g" || rest[0] === "b" || rest[0] === "R" || rest[0] === "G" || rest[0] === "B") && rest.length > 1) {
+        channel = rest[0].toLowerCase(); amtStr = rest.slice(1);
+      }
+      const amount = parseInt(amtStr, 10);
+      if (!Number.isFinite(amount) || String(amount) !== String(amtStr).replace(/^\\+/, "")) {
+        // be lenient: try parseInt result
+      }
+      if (Number.isNaN(amount)) throw new Error("Invalid SBM math amount in token '" + token + "'");
+      return [base, op, channel, amount];
+    };
+    const resolveToken = (token, palette, customHexVal) => {
+      let base = String(token).trim();
+      if (!base) throw new Error("Empty SBM token");
+      let forceSolid = false;
+      // legacy 6-char hex + x
+      if (base.toLowerCase().endsWith("x") && base.length === 7 && isHexColor(base.slice(0, -1))) {
+        base = base.slice(0, -1) + "ff";
+      } else if (base.toLowerCase().endsWith("x") && base.length > 1 && !base.toLowerCase().startsWith("s") && !base.includes("+") && !base.slice(1).includes("-")) {
+        const cand = base.slice(0, -1);
+        const ck = cand.toLowerCase();
+        if (PRESETS[ck] || NAMED[ck] || palette[ck] || isHexColor(cand)) { base = cand; forceSolid = true; }
+      }
+      const [rawBase, op, channel, amount] = splitMath(base);
+      let hex = resolveBase(rawBase, palette, customHexVal, token);
+      if (op) hex = applyMath(hex, op, channel, amount);
+      if (forceSolid) hex = hex.slice(0,6) + "ff";
+      return hex.toLowerCase();
+    };
+    const expandRle = (token) => {
+      const t = String(token).trim();
+      if (!t) return [];
+      if (t.includes("*")) {
+        const parts = t.split("*");
+        if (parts.length === 2) {
+          const left = parts[0].trim();
+          const right = parts[1].trim();
+          if (/^\\d+$/.test(left) && right) return Array(parseInt(left,10)).fill(right);
+          if (/^\\d+$/.test(right) && left) return Array(parseInt(right,10)).fill(left);
+        }
+        return [t];
+      }
+      if (!isHexColor(t)) {
+        let i = 0; while (i < t.length && /[0-9]/.test(t[i])) i++;
+        if (i > 0 && i < t.length) {
+          const rest = t.slice(i);
+          if (/[a-zA-Z#]/.test(rest[0])) return Array(parseInt(t.slice(0,i),10)).fill(rest);
+        }
+      }
+      return [t];
+    };
+    const expandTokens = (tokens) => { const out=[]; for(const t of tokens) for(const x of expandRle(t)) out.push(x); return out; };
+    const tokenizeLine = (line) => String(line).replace(/,/g," ").trim().split(/\\s+/).filter(Boolean);
+    const parsePoint = (rest, name, expected) => {
+      const parts = String(rest).split(",").map(s=>s.trim()).filter(Boolean);
+      if (parts.length !== expected) throw new Error(name + " expects " + expected + " values");
+      return parts.map(p => p.includes(".") ? parseFloat(p) : parseInt(p,10));
+    };
+    const hex8ToPixel = (hx) => {
+      const s = hx.replace("#","").toLowerCase();
+      const r=parseInt(s.slice(0,2),16), g=parseInt(s.slice(2,4),16), b=parseInt(s.slice(4,6),16), a=s.length>=8?parseInt(s.slice(6,8),16):255;
+      const hex = "#" + s.slice(0,6) + (a===255 ? "" : s.slice(6,8));
+      const rgba = a===255 ? \`rgb(\${r},\${g},\${b})\` : \`rgba(\${r},\${g},\${b},\${Math.round((a/255)*1000)/1000})\`;
+      return { r, g, b, a, hex, rgba };
+    };
+    const compositeFrame = (doc, frameName) => {
+      const w=doc.width, h=doc.height, size=w*h;
+      const out = Array.from({length:size}, ()=>({r:0,g:0,b:0,a:0}));
+      const frame = doc.frameLayers[frameName] || doc.frameLayers[doc.frames[0]] || {};
+      for (const layerName of doc.layers) {
+        const pixels = frame[layerName];
+        if (!pixels) continue;
+        for (let i=0;i<size;i++) {
+          const hx = pixels[i] || "00000000";
+          const sr=parseInt(hx.slice(0,2),16), sg=parseInt(hx.slice(2,4),16), sb=parseInt(hx.slice(4,6),16), sa=parseInt(hx.slice(6,8),16);
+          const dr=out[i].r, dg=out[i].g, db=out[i].b, da=out[i].a;
+          const saF=sa/255, daF=da/255, oa=saF + daF*(1-saF);
+          if (oa <= 0) { out[i]={r:0,g:0,b:0,a:0}; continue; }
+          out[i] = {
+            r: clamp(Math.round((sr*saF + dr*daF*(1-saF))/oa)),
+            g: clamp(Math.round((sg*saF + dg*daF*(1-saF))/oa)),
+            b: clamp(Math.round((sb*saF + db*daF*(1-saF))/oa)),
+            a: clamp(Math.round(oa*255)),
+          };
+        }
+      }
+      return out.map(p => hex8ToPixel(((p.r).toString(16).padStart(2,"0")+(p.g).toString(16).padStart(2,"0")+(p.b).toString(16).padStart(2,"0")+(p.a).toString(16).padStart(2,"0"))));
+    };
+
+    let text = String(source ?? "");
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    const m = text.match(/sbm\\s*(\\d+)\\s*!/i);
+    if (!m) throw new Error("Invalid SBM source: missing or invalid 'sbm<width>!' header");
+    const width = parseInt(m[1], 10);
+    if (!Number.isFinite(width) || width <= 0) throw new Error("Invalid SBM width: " + m[1]);
+    const body = text.slice(m.index + m[0].length);
+    const lines = body.replace(/\\r\\n/g,"\\n").replace(/\\r/g,"\\n").split("\\n");
+    const palette = {};
+    let customHexVal = normHex(customHex || "") || (String(customHex||"").trim()==="" ? null : null);
+    if (String(customHex||"").trim() !== "") {
+      const n = normHex(customHex); if (!n) throw new Error("Invalid custom hex: " + customHex); customHexVal = n;
+    }
+
+    // pre-scan palette/custom
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith("@")) continue;
+      const dm = line.match(/^@([A-Za-z_][A-Za-z0-9_-]*)\\s*(.*)$/);
+      if (!dm) continue;
+      const dname = dm[1].toLowerCase();
+      const rest = dm[2].trim();
+      if (dname === "palette") {
+        for (const part of rest.split(/\\s+/).filter(Boolean)) {
+          const eq = part.indexOf("="); if (eq <= 0) continue;
+          const name = part.slice(0,eq).trim().toLowerCase();
+          const hx = normHex(part.slice(eq+1).trim());
+          if (name && hx) palette[name] = hx;
+        }
+      } else if (dname === "custom") {
+        const hx = normHex(rest);
+        if (!hx) throw new Error("Invalid @custom hex: " + rest);
+        customHexVal = hx;
+      }
+    }
+
+    const doc = { width, height: 0, fps: null, meta: {}, layers: [], frames: [], animations: {}, frameLayers: {} };
+    const ensureFrame = (name) => { if (!doc.frameLayers[name]) { doc.frameLayers[name] = {}; doc.frames.push(name); } return name; };
+    const ensureLayer = (name) => { if (!doc.layers.includes(name)) doc.layers.push(name); return name; };
+    const cur = { frame: null, layer: null };
+    const resolveAndStore = (tokenList, frameName, layerName) => {
+      if (!tokenList.length) return;
+      const f = frameName || ensureFrame("default");
+      const l = layerName || ensureLayer("base");
+      ensureFrame(f); ensureLayer(l);
+      if (!doc.frameLayers[f]) doc.frameLayers[f] = {};
+      if (!doc.frameLayers[f][l]) doc.frameLayers[f][l] = [];
+      for (const tok of tokenList) doc.frameLayers[f][l].push(resolveToken(tok, palette, customHexVal));
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("//")) continue;
+      if (line.startsWith("@")) {
+        const dm = line.match(/^@([A-Za-z_][A-Za-z0-9_-]*)\\s*(.*)$/);
+        if (!dm) throw new Error("Invalid SBM directive: " + line);
+        const dname = dm[1].toLowerCase();
+        const rest = dm[2].trim();
+        if (dname === "title") doc.meta.title = rest;
+        else if (dname === "author") doc.meta.author = rest;
+        else if (dname === "fps") { const v=parseFloat(rest); if(!Number.isFinite(v)) throw new Error("Invalid @fps: "+rest); doc.fps = v; }
+        else if (dname === "pivot") doc.meta.pivot = parsePoint(rest, "@pivot", 2);
+        else if (dname === "hitbox") doc.meta.hitbox = parsePoint(rest, "@hitbox", 4);
+        else if (dname === "tags") doc.meta.tags = rest.split(",").map(s=>s.trim()).filter(Boolean);
+        else if (dname === "custom") { const hx=normHex(rest); if(!hx) throw new Error("Invalid @custom: "+rest); customHexVal=hx; doc.meta.custom=hx; }
+        else if (dname === "palette") { doc.meta.palette = { ...(doc.meta.palette||{}), ...palette }; }
+        else if (dname === "layer") { cur.layer = ensureLayer(rest || "base"); if (!cur.frame) cur.frame = ensureFrame("default"); if(!doc.frameLayers[cur.frame][cur.layer]) doc.frameLayers[cur.frame][cur.layer]=[]; }
+        else if (dname === "frame") { cur.frame = ensureFrame(rest || "default"); cur.layer = null; if(!doc.frameLayers[cur.frame]) doc.frameLayers[cur.frame] = {}; }
+        else if (dname === "anim") {
+          const parts = rest.split(/\\s+/).filter(Boolean);
+          if (parts.length < 2) throw new Error("Invalid @anim: " + line);
+          const name = parts[0];
+          const frames = parts[1].split(",").map(s=>s.trim()).filter(Boolean);
+          const fps = parts.length >= 3 ? parseFloat(parts[2]) : void 0;
+          const def = { frames };
+          if (Number.isFinite(fps)) def.fps = fps;
+          doc.animations[name] = def;
+        } else {
+          if (!doc.meta.extra) doc.meta.extra = {};
+          doc.meta.extra[dname] = rest;
+        }
+        continue;
+      }
+      const rm = line.match(/^repeat\\s+(\\d+)\\s*:\\s*(.*)$/i);
+      if (rm) {
+        const count = parseInt(rm[1],10);
+        const rowTokens = expandTokens(tokenizeLine(rm[2]));
+        for (let i=0;i<count;i++) resolveAndStore(rowTokens.slice(), cur.frame, cur.layer);
+        continue;
+      }
+      const rowTokens = expandTokens(tokenizeLine(line));
+      if (rowTokens.length) resolveAndStore(rowTokens, cur.frame, cur.layer);
+    }
+
+    if (!doc.frames.length) ensureFrame("default");
+    if (!doc.layers.length) ensureLayer("base");
+    for (const f of doc.frames) { if (!doc.frameLayers[f]) doc.frameLayers[f] = {}; for (const l of doc.layers) { if (!doc.frameLayers[f][l]) doc.frameLayers[f][l] = []; } }
+    let maxPixels = 0;
+    for (const f of doc.frames) for (const l of doc.layers) maxPixels = Math.max(maxPixels, (doc.frameLayers[f][l]||[]).length);
+    if (maxPixels === 0) throw new Error("Invalid SBM source: no pixel data");
+    if (maxPixels % width !== 0) throw new Error("SBM grid mismatch: pixel count " + maxPixels + " not divisible by width " + width);
+    const height = Math.floor(maxPixels / width);
+    doc.height = height;
+    const expected = width * height;
+    for (const f of doc.frames) for (const l of doc.layers) {
+      const arr = doc.frameLayers[f][l] || [];
+      if (arr.length === 0) doc.frameLayers[f][l] = Array(expected).fill("00000000");
+      else if (arr.length !== expected) throw new Error("SBM grid mismatch in frame '"+f+"' layer '"+l+"': got " + arr.length + " expected " + expected);
+    }
+    const defaultFrame = doc.frames[0] || "default";
+    const pixels = compositeFrame(doc, defaultFrame);
+    return {
+      width: doc.width,
+      height: doc.height,
+      fps: doc.fps ?? null,
+      meta: doc.meta || {},
+      layers: doc.layers.slice(),
+      frames: doc.frames.slice(),
+      animations: doc.animations || {},
+      pixels: pixels,
+      frameLayers: doc.frameLayers,
+    };
+  }
+  return null
+}
+
+export function parseSbmText(source: String, customHex: String = ""): dynamic {
+  const raw = String(source ?? "")
+  if (!raw.trim().startsWith("sbm")) {
+    throw new Error("Invalid SBM source: missing 'sbm' prefix")
+  }
+  // Use v2 parser for v2-ish inputs, but it also handles v1 single-line fine.
+  return _parseSbmV2TextImpl(raw, customHex)
+}
+
+export function parseSbm(source: String, customHex: String = ""): dynamic {
+  const raw = String(source ?? "")
+  // Keep old v1 fast path for simple single-line legacy sources to preserve exact behavior.
+  if (!_isSbmV2Text(raw)) {
+    return _parseSbmV1(raw, customHex)
+  }
+  // v2-capable path (also accepts v1)
+  const doc = parseSbmText(raw, customHex)
+  // Ensure legacy fields are present
+  if (!doc.meta) doc.meta = {}
+  if (!doc.layers) doc.layers = ["base"]
+  if (!doc.frames) doc.frames = ["default"]
+  if (!doc.animations) doc.animations = {}
+  if (doc.fps == null) doc.fps = null
+  return doc
+}
+
+function _decompressZlibBytes(bytes: dynamic): dynamic {
+  jscode {
+    const toU8 = (b) => {
+      if (b instanceof Uint8Array) return b;
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      if (Array.isArray(b)) return Uint8Array.from(b);
+      throw new Error("decodeSbmBinary: expected Uint8Array/ArrayBuffer bytes");
+    };
+    const u8 = toU8(bytes);
+    // Try browser/Node DecompressionStream first (async only) — but this function is sync in shape.
+    // We'll throw a special marker; caller should use async path. Instead handle sync fallbacks here.
+    // Node/Bun zlib sync:
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const zlib = (typeof globalThis !== "undefined" && globalThis.Bun) ? null : null;
+    } catch (_e) {}
+    // Try Node's zlib via createRequire / dynamic import not available sync. Use Bun/Node sync if present.
+    try {
+      const g = globalThis;
+      if (g && g.process && g.process.versions && g.process.versions.node) {
+        // node:zlib sync
+        // Use Function constructor to avoid bundler static resolution issues in browser builds.
+        const req = Function("return typeof require !== 'undefined' ? require : null")();
+        if (req) {
+          try { const z = req('zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+          try { const z = req('node:zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+        }
+      }
+    } catch (_e) {}
+    // Bun has Bun.inflateSync / node:zlib compat
+    try {
+      const B = globalThis.Bun;
+      if (B && typeof B.inflateSync === "function") {
+        return new Uint8Array(B.inflateSync(u8));
+      }
+    } catch (_e) {}
+    // Browser sync fallback unavailable; return null to signal async needed.
+    return null;
+  }
+  return null
+}
+
+async function _decompressZlibBytesAsync(bytes: dynamic): Promise<dynamic> {
+  jscode {
+    const toU8 = (b) => {
+      if (b instanceof Uint8Array) return b;
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      if (Array.isArray(b)) return Uint8Array.from(b);
+      throw new Error("decodeSbmBinary: expected Uint8Array/ArrayBuffer bytes");
+    };
+    const u8 = toU8(bytes);
+    if (typeof DecompressionStream !== "undefined") {
+      try {
+        const ds = new DecompressionStream("deflate");
+        const stream = new Blob([u8]).stream().pipeThrough(ds);
+        const ab = await new Response(stream).arrayBuffer();
+        return new Uint8Array(ab);
+      } catch (_e) {
+        // fall through
+      }
+    }
+    // Node/Bun fallback
+    try {
+      const req = Function("return typeof require !== 'undefined' ? require : null")();
+      if (req) {
+        try { const z = req('zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+        try { const z = req('node:zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+      }
+    } catch (_e) {}
+    try {
+      const B = globalThis.Bun;
+      if (B && typeof B.inflateSync === "function") return new Uint8Array(B.inflateSync(u8));
+    } catch (_e) {}
+    throw new Error("decodeSbmBinary: zlib decompression is not available in this environment");
+  }
+  return null
+}
+
+export async function decodeSbmBinary(bytes: dynamic): Promise<dynamic> {
+  jscode {
+    const toU8 = (b) => {
+      if (b instanceof Uint8Array) return b;
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      if (Array.isArray(b)) return Uint8Array.from(b);
+      throw new Error("decodeSbmBinary: expected Uint8Array/ArrayBuffer/byte array");
+    };
+    const data = toU8(bytes);
+    const magic = String.fromCharCode(data[0]||0, data[1]||0, data[2]||0, data[3]||0);
+    if (magic === "SBM\\u0002") {
+      if (data.length < 8) throw new Error("Invalid SBM v2 binary: truncated header");
+      const manLen = (data[4]) | (data[5]<<8) | (data[6]<<16) | ((data[7]<<24)>>>0);
+      const manStart = 8;
+      const manEnd = manStart + manLen;
+      if (manEnd > data.length) throw new Error("Invalid SBM v2 binary: truncated manifest");
+      const manText = new TextDecoder().decode(data.slice(manStart, manEnd));
+      let manifest;
+      try { manifest = JSON.parse(manText); } catch (_e) { throw new Error("Invalid SBM v2 binary: bad manifest JSON"); }
+      const comp = data.slice(manEnd);
+      const compression = manifest.compression || "zlib";
+      let payload;
+      if (compression === "lzma") {
+        // Try node lzma via dynamic require (not in browsers)
+        let ok = false;
+        try {
+          const req = Function("return typeof require !== 'undefined' ? require : null")();
+          if (req) {
+            try { const lz = req('lzma-native'); payload = new Uint8Array(lz.decompress(Buffer.from(comp))); ok = true; } catch (_e) {}
+          }
+        } catch (_e) {}
+        if (!ok) throw new Error("SBM v2 lzma decompression is not supported in this environment (use zlib-compressed .sbm)");
+      } else {
+        // zlib/deflate
+        let dec = null;
+        if (typeof DecompressionStream !== "undefined") {
+          try {
+            const ds = new DecompressionStream("deflate");
+            const ab = await new Response(new Blob([comp]).stream().pipeThrough(ds)).arrayBuffer();
+            dec = new Uint8Array(ab);
+          } catch (_e) { dec = null; }
+        }
+        if (!dec) {
+          try {
+            const req = Function("return typeof require !== 'undefined' ? require : null")();
+            if (req) {
+              try { const z = req('zlib'); dec = new Uint8Array(z.inflateSync(Buffer.from(comp))); } catch (_e) {}
+              if (!dec) { try { const z = req('node:zlib'); dec = new Uint8Array(z.inflateSync(Buffer.from(comp))); } catch (_e) {} }
+            }
+          } catch (_e) {}
+        }
+        if (!dec) {
+          try { const B = globalThis.Bun; if (B && typeof B.inflateSync === "function") dec = new Uint8Array(B.inflateSync(comp)); } catch (_e) {}
+        }
+        if (!dec) throw new Error("SBM v2 zlib decompression is not available in this environment");
+        payload = dec;
+      }
+
+      const width = manifest.width|0;
+      const height = manifest.height|0;
+      const layers = Array.isArray(manifest.layers) && manifest.layers.length ? manifest.layers.slice() : ["base"];
+      const frames = Array.isArray(manifest.frames) && manifest.frames.length ? manifest.frames.slice() : ["default"];
+      const animations = manifest.animations || {};
+      const meta = manifest.meta || {};
+      const fps = manifest.fps ?? null;
+      const size = width * height;
+      const expected = size * 4 * frames.length * layers.length;
+      if (payload.length < expected) throw new Error("Invalid SBM v2 binary: payload truncated");
+
+      const frameLayers = {};
+      let off = 0;
+      for (const frame of frames) {
+        frameLayers[frame] = {};
+        for (const layer of layers) {
+          const pixels = [];
+          for (let i=0;i<size;i++) {
+            const o = off + i*4;
+            const r=payload[o], g=payload[o+1], b=payload[o+2], a=payload[o+3];
+            const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+            const hex8 = hh(r)+hh(g)+hh(b)+hh(a);
+            const hex = "#" + hex8.slice(0,6) + (a===255 ? "" : hex8.slice(6,8));
+            const rgba = a===255 ? \`rgb(\${r},\${g},\${b})\` : \`rgba(\${r},\${g},\${b},\${Math.round((a/255)*1000)/1000})\`;
+            pixels.push({ r, g, b, a, hex, rgba });
+          }
+          frameLayers[frame][layer] = pixels;
+          off += size * 4;
+        }
+      }
+      // composite default frame
+      const composite = (frameName) => {
+        const out = Array.from({length:size}, ()=>({r:0,g:0,b:0,a:0}));
+        const frame = frameLayers[frameName] || frameLayers[frames[0]] || {};
+        for (const ln of layers) {
+          const src = frame[ln]; if(!src) continue;
+          for (let i=0;i<size;i++) {
+            const s = src[i]; const sa=s.a/255, da=out[i].a/255, oa=sa+da*(1-sa);
+            if (oa<=0) { out[i]={r:0,g:0,b:0,a:0}; continue; }
+            out[i] = {
+              r: Math.max(0,Math.min(255,Math.round((s.r*sa + out[i].r*da*(1-sa))/oa))),
+              g: Math.max(0,Math.min(255,Math.round((s.g*sa + out[i].g*da*(1-sa))/oa))),
+              b: Math.max(0,Math.min(255,Math.round((s.b*sa + out[i].b*da*(1-sa))/oa))),
+              a: Math.max(0,Math.min(255,Math.round(oa*255))),
+            };
+          }
+        }
+        return out.map(p => {
+          const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+          const hex8 = hh(p.r)+hh(p.g)+hh(p.b)+hh(p.a);
+          return { r:p.r,g:p.g,b:p.b,a:p.a, hex: "#" + hex8.slice(0,6) + (p.a===255?"":hex8.slice(6,8)), rgba: p.a===255?\`rgb(\${p.r},\${p.g},\${p.b})\`:\`rgba(\${p.r},\${p.g},\${p.b},\${Math.round((p.a/255)*1000)/1000})\` };
+        });
+      };
+      return { width, height, fps, meta, layers, frames, animations, pixels: composite(frames[0]), frameLayers };
+    }
+
+    // v1 binary fallback: raw bytes may be lzma-compressed "sbm<width>!<rgba...>" (legacy)
+    // Try to decompress as lzma via node if available, else treat as raw uncompressed.
+    let raw = data;
+    // Heuristic: if doesn't start with 'sbm' ASCII, try lzma (node only) or fail gracefully
+    const startsSbm = (magic === "sbm3" || magic.toLowerCase().startsWith("sbm"));
+    if (!startsSbm) {
+      let lzOk = false;
+      try {
+        const req = Function("return typeof require !== 'undefined' ? require : null")();
+        if (req) {
+          try { const lz = req('lzma-native'); raw = new Uint8Array(lz.decompress(Buffer.from(data))); lzOk = true; } catch (_e) {}
+        }
+      } catch (_e) {}
+      if (!lzOk) {
+        // maybe raw already
+        raw = data;
+      }
+    }
+    // parse v1 raw
+    let headerEnd = -1;
+    for (let i=0;i<raw.length;i++) { if (raw[i] === 33 /* ! */) { headerEnd = i; break; } }
+    if (headerEnd < 0) throw new Error("Invalid SBM binary: missing header terminator '!'");
+    const header = new TextDecoder().decode(raw.slice(0, headerEnd));
+    if (!header.toLowerCase().startsWith("sbm")) throw new Error("Invalid SBM binary: bad header");
+    const width = parseInt(header.slice(3), 10);
+    if (!Number.isFinite(width) || width <= 0) throw new Error("Invalid SBM binary width");
+    const pixelBytes = raw.slice(headerEnd + 1);
+    if (pixelBytes.length % 4 !== 0) throw new Error("Invalid SBM v1 binary: pixel byte length mismatch");
+    const total = Math.floor(pixelBytes.length / 4);
+    if (total % width !== 0) throw new Error("Invalid SBM v1 binary: grid mismatch");
+    const height = Math.floor(total / width);
+    const pixels = [];
+    for (let i=0;i<total;i++) {
+      const o=i*4; const r=pixelBytes[o], g=pixelBytes[o+1], b=pixelBytes[o+2], a=pixelBytes[o+3];
+      const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+      const hex8=hh(r)+hh(g)+hh(b)+hh(a);
+      pixels.push({ r,g,b,a, hex: "#" + hex8.slice(0,6) + (a===255?"":hex8.slice(6,8)), rgba: a===255?\`rgb(\${r},\${g},\${b})\`:\`rgba(\${r},\${g},\${b},\${Math.round((a/255)*1000)/1000})\` });
+    }
+    return { width, height, fps: null, meta: {}, layers: ["base"], frames: ["default"], animations: {}, pixels, frameLayers: { default: { base: pixels.slice() } } };
+  }
+  return null
+}
+
+export function getSbmAnimFrames(parsed: dynamic, animName: String): dynamic[] {
+  const doc: any = parsed ?? {}
+  const name = String(animName ?? "")
+  const animations: any = doc.animations ?? {}
+  const anim: any = animations[name]
+  if (!anim) { return [] }
+  const frameNames: any[] = Array.isArray(anim.frames) ? anim.frames : []
+  const frames: any[] = Array.isArray(doc.frames) ? doc.frames : []
+  const frameLayers: any = doc.frameLayers ?? null
+  const layers: any[] = Array.isArray(doc.layers) ? doc.layers : ["base"]
+  const width = Number(doc.width ?? 0)
+  const height = Number(doc.height ?? 0)
+  const size = width * height
+
+  // If we have frameLayers, composite each requested frame.
+  if (frameLayers && width > 0 && height > 0) {
+    const out: any[] = []
+    for (const fname of frameNames) {
+      const frameNameStr = String(fname)
+      const frameObj = frameLayers[frameNameStr]
+      if (!frameObj) { continue }
+      // composite
+      jscode {
+        const res = Array.from({length: size}, () => ({r:0,g:0,b:0,a:0}));
+        const toRgba = (v) => {
+          if (!v) return {r:0,g:0,b:0,a:0};
+          if (typeof v === "string") {
+            const ss = v.replace("#","").trim().toLowerCase();
+            if (ss.length === 6) return { r: parseInt(ss.slice(0,2),16)||0, g: parseInt(ss.slice(2,4),16)||0, b: parseInt(ss.slice(4,6),16)||0, a: 255 };
+            if (ss.length >= 8) return { r: parseInt(ss.slice(0,2),16)||0, g: parseInt(ss.slice(2,4),16)||0, b: parseInt(ss.slice(4,6),16)||0, a: parseInt(ss.slice(6,8),16)||0 };
+            return {r:0,g:0,b:0,a:0};
+          }
+          return { r: Number(v.r||0), g: Number(v.g||0), b: Number(v.b||0), a: (v.a==null?255:Number(v.a)) };
+        };
+        for (const ln of layers) {
+          const src = frameObj[ln];
+          if (!src) continue;
+          for (let i=0;i<size;i++) {
+            const s = toRgba(src[i]);
+            const sa = (s.a||0)/255, da = res[i].a/255, oa = sa + da*(1-sa);
+            if (oa <= 0) { res[i] = {r:0,g:0,b:0,a:0}; continue; }
+            res[i] = {
+              r: Math.max(0,Math.min(255,Math.round(((s.r||0)*sa + res[i].r*da*(1-sa))/oa))),
+              g: Math.max(0,Math.min(255,Math.round(((s.g||0)*sa + res[i].g*da*(1-sa))/oa))),
+              b: Math.max(0,Math.min(255,Math.round(((s.b||0)*sa + res[i].b*da*(1-sa))/oa))),
+              a: Math.max(0,Math.min(255,Math.round(oa*255))),
+            };
+          }
+        }
+        const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+        const pixels = res.map(p => {
+          const hex8 = hh(p.r)+hh(p.g)+hh(p.b)+hh(p.a);
+          return { r:p.r,g:p.g,b:p.b,a:p.a, hex: "#" + hex8.slice(0,6) + (p.a===255?"":hex8.slice(6,8)), rgba: p.a===255?\`rgb(\${p.r},\${p.g},\${p.b})\`:\`rgba(\${p.r},\${p.g},\${p.b},\${Math.round((p.a/255)*1000)/1000})\` };
+        });
+        out.push({ name: frameNameStr, width: width, height: height, pixels: pixels, fps: (anim && anim.fps != null ? anim.fps : (doc.fps ?? null)) });
+      }
+    }
+    return out
+  }
+
+  // Fallback: no frameLayers (v1-like parsed) — return the main pixels for each named frame if it matches.
+  const outFrames: dynamic[] = []
+  for (const fname2 of frameNames) {
+    const frameNameStr2 = String(fname2)
+    var foundFrame = frames.length == 0
+    if (!foundFrame) {
+      for (const fr of frames) {
+        if (String(fr) == frameNameStr2) { foundFrame = true; break }
+      }
+    }
+    if (foundFrame) {
+      outFrames.push({ name: frameNameStr2, width: width, height: height, pixels: Array.isArray(doc.pixels) ? doc.pixels : [], fps: (anim && anim.fps != null ? anim.fps : (doc.fps ?? null)) })
+    }
+  }
+  return outFrames
 }
 
 function pixelToToken(pixel: dynamic, customHex: String = ""): String {
@@ -185063,75 +185760,289 @@ export function playChiptune(score: String, options: dynamic = {}): dynamic {
   var g: dynamic = globalThis
   var Ctor: dynamic = g.AudioContext
   if (Ctor == null) Ctor = g.webkitAudioContext
-  if (Ctor == null) {
+  if (Ctor != null) {
+    try {
+      var ctx: dynamic = new Ctor()
+      var opts: dynamic = options ?? {}
+      var waveform = String(opts.waveform ?? "square")
+      var bpm = Number(opts.bpm ?? 140)
+      if (!isFinite(bpm) || bpm <= 0) bpm = 140
+      var volume = Number(opts.volume ?? 0.2)
+      if (!isFinite(volume)) volume = 0.2
+      volume = clamp01(volume)
+      var defaultOctave = Number(Math.floor(Number(opts.defaultOctave ?? 4)))
+      if (!isFinite(defaultOctave)) defaultOctave = 4
+
+      var notes = parseScore(score, defaultOctave)
+      var t = ctx.currentTime + 0.02
+      var secondsPerBeat = 60.0 / bpm
+
+      for (var n of notes) {
+        var freq = Number(n.freq ?? 0)
+        var beats = Number(n.beats ?? 1)
+        if (!isFinite(freq) || freq < 0) freq = 0
+        if (!isFinite(beats) || beats <= 0) beats = 1
+        var dur = beats * secondsPerBeat
+        if (freq > 0) {
+          var osc: dynamic = ctx.createOscillator()
+          var gain: dynamic = ctx.createGain()
+          var wf = String(waveform).toLowerCase()
+          if (wf == "noise") {
+            // Approximate noise via a detuned square fallback in WebAudio mode.
+            osc.type = "square"
+          } else if (wf == "saw" || wf == "sawtooth") {
+            osc.type = "sawtooth"
+          } else if (wf == "triangle") {
+            osc.type = "triangle"
+          } else if (wf == "sine") {
+            osc.type = "sine"
+          } else {
+            osc.type = "square"
+          }
+          osc.frequency.value = freq
+          gain.gain.setValueAtTime(0.0001, t)
+          gain.gain.linearRampToValueAtTime(volume, t + 0.01)
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.02, dur - 0.01))
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.start(t)
+          osc.stop(t + dur)
+        }
+        t += dur
+      }
+
+      // best-effort close after playback
+      var totalMs = Number(Math.floor((Number(t) - Number(ctx.currentTime)) * 1000)) + 100
+      var hasSetTimeout = (g.setTimeout != null)
+      if (hasSetTimeout && ctx.close != null) {
+        g.setTimeout(() => {
+          try { ctx.close() } catch (e) { /* ignore */ }
+        }, totalMs)
+      }
+
+      return { ok: true, reason: "playing", durationMs: totalMs }
+    } catch (e) {
+      var msg = "AudioContext unavailable"
+      try { msg = String(e.message ?? e) } catch (e2) { msg = "AudioContext unavailable" }
+      return { ok: false, reason: msg }
+    }
+  }
+
+  // Native CLI fallback (Node/Bun): render WAV to a temp file and spawn a system player.
+  var proc: dynamic = null
+  try { proc = g.process } catch (_e0) { proc = null }
+  var isNodeLike = (proc != null) && (proc.versions != null) && ((proc.versions.node != null) || (proc.versions.bun != null))
+  if (!isNodeLike) {
     return { ok: false, reason: "AudioContext unavailable" }
   }
 
-  try {
-    var ctx: dynamic = new Ctor()
-    var opts: dynamic = options ?? {}
-    var waveform = String(opts.waveform ?? "square")
-    var bpm = Number(opts.bpm ?? 140)
-    if (!isFinite(bpm) || bpm <= 0) bpm = 140
-    var volume = Number(opts.volume ?? 0.2)
-    if (!isFinite(volume)) volume = 0.2
-    volume = clamp01(volume)
-    var defaultOctave = Number(Math.floor(Number(opts.defaultOctave ?? 4)))
-    if (!isFinite(defaultOctave)) defaultOctave = 4
-
-    var notes = parseScore(score, defaultOctave)
-    var t = ctx.currentTime + 0.02
-    var secondsPerBeat = 60.0 / bpm
-
-    for (var n of notes) {
-      var freq = Number(n.freq ?? 0)
-      var beats = Number(n.beats ?? 1)
-      if (!isFinite(freq) || freq < 0) freq = 0
-      if (!isFinite(beats) || beats <= 0) beats = 1
-      var dur = beats * secondsPerBeat
-      if (freq > 0) {
-        var osc: dynamic = ctx.createOscillator()
-        var gain: dynamic = ctx.createGain()
-        var wf = String(waveform).toLowerCase()
-        if (wf == "noise") {
-          // Approximate noise via a detuned square fallback in WebAudio mode.
-          osc.type = "square"
-        } else if (wf == "saw" || wf == "sawtooth") {
-          osc.type = "sawtooth"
-        } else if (wf == "triangle") {
-          osc.type = "triangle"
-        } else if (wf == "sine") {
-          osc.type = "sine"
-        } else {
-          osc.type = "square"
-        }
-        osc.frequency.value = freq
-        gain.gain.setValueAtTime(0.0001, t)
-        gain.gain.linearRampToValueAtTime(volume, t + 0.01)
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.02, dur - 0.01))
-        osc.connect(gain)
-        gain.connect(ctx.destination)
-        osc.start(t)
-        osc.stop(t + dur)
+  var plat = String(proc.platform ?? "")
+  var playerCmd = ""
+  var playerArgs: dynamic[] = []
+  var useShell = false
+  if (plat == "darwin") {
+    playerCmd = "afplay"
+    // Synchronous preflight: if afplay is missing, fail gracefully.
+    try {
+      var cpSyncD: dynamic = proc.getBuiltinModule?.("node:" + "child_" + "process")
+      if (cpSyncD != null && cpSyncD["spawn" + "Sync"] != null) {
+        var afCheck: dynamic = cpSyncD["spawn" + "Sync"]("sh", ["-lc", "command -v afplay >/dev/null 2>&1"], { stdio: "ignore" })
+        if (afCheck != null && afCheck.status != 0) return null
       }
-      t += dur
-    }
-
-    // best-effort close after playback
-    var totalMs = Number(Math.floor((Number(t) - Number(ctx.currentTime)) * 1000)) + 100
-    var hasSetTimeout = (g.setTimeout != null)
-    if (hasSetTimeout && ctx.close != null) {
-      g.setTimeout(() => {
-        try { ctx.close() } catch (e) { /* ignore */ }
-      }, totalMs)
-    }
-
-    return { ok: true, reason: "playing", durationMs: totalMs }
-  } catch (e) {
-    var msg = "AudioContext unavailable"
-    try { msg = String(e.message ?? e) } catch (e2) { msg = "AudioContext unavailable" }
-    return { ok: false, reason: msg }
+    } catch (_eAf) { /* if preflight fails, try anyway */ }
+  } else if (plat == "linux") {
+    // Prefer paplay (PulseAudio) then aplay (ALSA). Synchronous preflight so we can return null.
+    playerCmd = "paplay"
+    try {
+      var cpSync: dynamic = proc.getBuiltinModule?.("node:" + "child_" + "process")
+      if (cpSync != null && cpSync["spawn" + "Sync"] != null) {
+        var hasPaplay = false
+        try {
+          var whichP: dynamic = cpSync["spawn" + "Sync"]("sh", ["-lc", "command -v paplay >/dev/null 2>&1"], { stdio: "ignore" })
+          hasPaplay = (whichP != null && whichP.status == 0)
+        } catch (_eP) { hasPaplay = false }
+        if (hasPaplay) {
+          playerCmd = "paplay"
+        } else {
+          var hasAplay = false
+          try {
+            var whichA: dynamic = cpSync["spawn" + "Sync"]("sh", ["-lc", "command -v aplay >/dev/null 2>&1"], { stdio: "ignore" })
+            hasAplay = (whichA != null && whichA.status == 0)
+          } catch (_eA) { hasAplay = false }
+          if (hasAplay) {
+            playerCmd = "aplay"
+          } else {
+            return null
+          }
+        }
+      }
+    } catch (_eCp) { /* if preflight fails, try anyway in async path */ }
+  } else if (plat == "win32") {
+    playerCmd = "powershell"
+    useShell = false
+  } else {
+    return null
   }
+
+  var handle: dynamic = { ok: true, playing: true, reason: "playing", stop: null }
+  var child: dynamic = null
+  var stopped = false
+  var cleaned = false
+  var tmpPath: dynamic = null
+  var onExitCleanup: dynamic = null
+
+  var cleanupFile = () => {
+    if (cleaned) return
+    if (tmpPath == null) return
+    cleaned = true
+    try {
+      // best-effort sync cleanup using getBuiltinModule if available
+      var fsSync: dynamic = null
+      try { fsSync = proc.getBuiltinModule?.("node:" + "fs") } catch (_e1) { fsSync = null }
+      if (fsSync != null && fsSync["unlink" + "Sync"] != null) {
+        try { fsSync["unlink" + "Sync"](tmpPath) } catch (_e2) { /* ignore */ }
+      }
+    } catch (_e3) { /* ignore */ }
+  }
+
+  var finish = () => {
+    if (!handle.playing) {
+      // still attempt temp-file cleanup in case stop() ran before tmpPath was created
+      cleanupFile()
+      return
+    }
+    handle.playing = false
+    try {
+      if (onExitCleanup != null && proc != null && proc.removeListener != null) {
+        proc.removeListener("exit", onExitCleanup)
+      }
+    } catch (_e4) { /* ignore */ }
+    cleanupFile()
+    var cb: dynamic = options?.onEnd
+    if (cb != null) {
+      try { cb() } catch (_e5) { /* ignore */ }
+    }
+  }
+
+  handle.stop = () => {
+    if (stopped) return
+    stopped = true
+    try {
+      if (child != null && child.kill != null) child.kill()
+    } catch (_e6) { /* ignore */ }
+    finish()
+  }
+
+  var start: dynamic = async () => {
+    try {
+      var fsMod: dynamic = await js("import('node:'+'fs')")
+      var osMod: dynamic = await js("import('node:'+'os')")
+      var cpMod: dynamic = await js("import('node:'+'child_'+'process')")
+      var pathMod: dynamic = await js("import('node:'+'path')")
+
+      var wav: dynamic = renderWav(score, options)
+      var bytes: dynamic = wav
+      if (wav != null && wav.wav != null) bytes = wav.wav
+      // Ensure we have a Uint8Array/Buffer-like view
+      if (bytes == null) { finish(); return }
+
+      var base = "trag-synth-" + String(Date.now()) + "-" + String(Math.floor(Number(Math.random()) * 1000000000)) + ".wav"
+      var joinFn: dynamic = pathMod["join"]
+      tmpPath = joinFn(osMod.tmpdir(), base)
+      fsMod.writeFileSync(tmpPath, bytes)
+
+      // Register exit cleanup so temp file is removed even on abrupt exit.
+      onExitCleanup = () => {
+        try { fsMod["unlink" + "Sync"](tmpPath) } catch (_e8) { /* ignore */ }
+      }
+      try { if (proc.on != null) proc.on("exit", onExitCleanup) } catch (_e9) { /* ignore */ }
+
+      if (stopped) { finish(); return }
+
+      var cmd = playerCmd
+      var args: dynamic[] = []
+      if (plat == "darwin") {
+        cmd = "afplay"
+        args = [tmpPath]
+      } else if (plat == "linux") {
+        // Pick paplay if present, else aplay.
+        cmd = "paplay"
+        args = [tmpPath]
+        var hasPaplay = false
+        try {
+          var which: dynamic = cpMod["spawn" + "Sync"]("sh", ["-lc", "command -v paplay >/dev/null 2>&1"], { stdio: "ignore" })
+          hasPaplay = (which != null && which.status == 0)
+        } catch (_e10) { hasPaplay = false }
+        if (!hasPaplay) {
+          var hasAplay = false
+          try {
+            var which2: dynamic = cpMod["spawn" + "Sync"]("sh", ["-lc", "command -v aplay >/dev/null 2>&1"], { stdio: "ignore" })
+            hasAplay = (which2 != null && which2.status == 0)
+          } catch (_e11) { hasAplay = false }
+          if (hasAplay) {
+            cmd = "aplay"
+            args = ["-q", tmpPath]
+          } else {
+            // No player binary installed - fail gracefully.
+            stopped = true
+            handle.ok = false
+            handle.reason = "No audio player found (install pulseaudio-utils or alsa-utils)"
+            finish()
+            return
+          }
+        }
+      } else if (plat == "win32") {
+        cmd = "powershell"
+        var safePath = String(tmpPath).replace(/'/g, "''")
+        args = ["-NoProfile", "-NonInteractive", "-Command", "(New-Object Media.SoundPlayer '" + safePath + "').PlaySync()"]
+      } else {
+        stopped = true
+        handle.ok = false
+        handle.reason = "Unsupported platform for CLI audio playback"
+        finish()
+        return
+      }
+
+      child = cpMod.spawn(cmd, args, { stdio: "ignore" })
+      var done = false
+      var onDone = () => {
+        if (done) return
+        done = true
+        child = null
+        finish()
+      }
+      if (child != null && child.on != null) {
+        child.on("error", () => { onDone() })
+        child.on("exit", () => { onDone() })
+      } else {
+        onDone()
+      }
+    } catch (_e12) {
+      handle.ok = false
+      try { handle.reason = String(_e12?.message ?? _e12) } catch (_e13) { handle.reason = "CLI audio playback failed" }
+      finish()
+    }
+  }
+
+  // Kick off async playback; return handle synchronously.
+  try {
+    var p: dynamic = start()
+    if (p != null && p.catch != null) {
+      p.catch(() => {
+        handle.ok = false
+        handle.playing = false
+        try { cleanupFile() } catch (_e14) { /* ignore */ }
+      })
+    }
+  } catch (_e15) {
+    handle.ok = false
+    handle.playing = false
+    handle.reason = "CLI audio playback failed"
+    cleanupFile()
+    return null
+  }
+
+  return handle
 }
 
 export function renderKeygenWav(bpm: double = 150.0, sampleRate: int = 44100): Uint8Array {
@@ -186559,6 +187470,452 @@ export fun createChatSession(systemPrompt: String = "", options: dynamic = {}): 
 }
 `;
 
+// Lib/puter.trag
+var puter_default = `// Puter.js wrapper for TRAGScript (browser + CLI-safe).
+// Import with: import { puterReady, puterChat, puterKvGet } from "trag/puter"
+// Browser: auto-injects https://js.puter.com/v2/ script and uses globalThis.puter.
+// Non-browser (Node/Bun): uses in-memory KV/FS fallback and descriptive errors
+// for browser-only auth/AI calls so tragc check/run tests never crash.
+var _puterReadyPromise: dynamic = null
+var _kvMem: dynamic = {}
+var _fsMem: dynamic = {}
+var _signedIn: bool = false
+var _user: dynamic = null
+
+function _isBrowser(): bool {
+  jscode { return typeof window !== "undefined" && typeof document !== "undefined"; }
+  return false
+}
+
+function _hasPuter(): bool {
+  jscode { return typeof globalThis !== "undefined" && !!globalThis.puter; }
+  return false
+}
+
+function _getPuter(): dynamic {
+  jscode { return (typeof globalThis !== "undefined" ? globalThis.puter : null) ?? null; }
+  return null
+}
+
+function _memHas(obj: dynamic, key: String): bool {
+  jscode { return Object.prototype.hasOwnProperty.call(obj ?? {}, String(key)); }
+  return false
+}
+
+function _memKeys(obj: dynamic): String[] {
+  jscode { return Object.keys(obj ?? {}); }
+  return []
+}
+
+function _memGet(obj: dynamic, key: String): dynamic {
+  jscode {
+    const k = String(key);
+    const o = obj ?? {};
+    return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+  }
+  return null
+}
+
+function _memSet(obj: dynamic, key: String, value: dynamic): void {
+  jscode {
+    const o = obj ?? {};
+    o[String(key)] = value;
+  }
+}
+
+function _memDel(obj: dynamic, key: String): void {
+  jscode {
+    const o = obj ?? {};
+    delete o[String(key)];
+  }
+}
+
+function _normalizePath(path: String): String {
+  var p = String(path ?? "").trim()
+  if (p == "") { return "/" }
+  // collapse backslashes and duplicate slashes
+  jscode {
+    p = String(p).replace(/\\\\+/g, "/").replace(/\\/+/g, "/");
+  }
+  if (!p.startsWith("/")) { p = "/" + p }
+  if (p.length > 1 && p.endsWith("/")) { p = p.slice(0, p.length - 1) }
+  return p
+}
+
+function _parentDir(path: String): String {
+  const p = _normalizePath(path)
+  if (p == "/") { return "/" }
+  const idx = String(p).lastIndexOf("/")
+  if (idx <= 0) { return "/" }
+  return p.slice(0, idx)
+}
+
+function _baseName(path: String): String {
+  const p = _normalizePath(path)
+  if (p == "/") { return "" }
+  const idx = String(p).lastIndexOf("/")
+  return idx >= 0 ? p.slice(idx + 1) : p
+}
+
+function _ensureFsDir(path: String): void {
+  const p = _normalizePath(path)
+  if (p == "/") { return }
+  const parts = p.slice(1).split("/")
+  var cur = ""
+  for (const part of parts) {
+    if (part == "") { continue }
+    cur = cur + "/" + part
+    if (!_memHas(_fsMem, cur)) {
+      _memSet(_fsMem, cur, { __dir: true })
+    } else {
+      const existing: dynamic = _memGet(_fsMem, cur)
+      if (!(existing != null && existing.__dir == true)) {
+        // keep file as-is; directory creation on a file path is a no-op fallback
+      }
+    }
+  }
+}
+
+function _looksLikeHtml(text: String): bool {
+  const t = String(text ?? "").trim().toLowerCase()
+  return t.startsWith("<!doctype html") || t.startsWith("<html")
+}
+
+async function _loadPuterScript(): Promise<dynamic> {
+  if (_hasPuter()) { return true }
+  if (!_isBrowser()) { return false }
+  var __loaded: dynamic = false
+  jscode {
+    __loaded = await new Promise((resolve) => {
+      try {
+        const existing = document.querySelector('script[data-trag-puter="1"]');
+        if (existing) {
+          if (globalThis.puter) { resolve(true); return; }
+          existing.addEventListener("load", () => resolve(!!globalThis.puter), { once: true });
+          existing.addEventListener("error", () => resolve(false), { once: true });
+          return;
+        }
+        const s = document.createElement("script");
+        s.src = "https://js.puter.com/v2/";
+        s.async = true;
+        s.defer = true;
+        s.setAttribute("data-trag-puter", "1");
+        s.onload = () => resolve(!!globalThis.puter);
+        s.onerror = () => resolve(false);
+        (document.head || document.body || document.documentElement).appendChild(s);
+      } catch (_e) {
+        resolve(false);
+      }
+    });
+  }
+  return __loaded
+}
+
+export async function puterReady(): Promise<dynamic> {
+  if (_hasPuter()) { return true }
+  if (!_isBrowser()) { return false }
+  if (_puterReadyPromise == null) {
+    _puterReadyPromise = _loadPuterScript()
+  }
+  const ok = await _puterReadyPromise
+  return ok == true && _hasPuter()
+}
+
+function _requirePuterBrowser(feature: String): dynamic {
+  const p = _getPuter()
+  if (p != null) { return p }
+  if (!_isBrowser()) {
+    throw new Error("trag/puter: " + feature + " requires Puter.js in a browser environment (https://js.puter.com/v2/).")
+  }
+  throw new Error("trag/puter: Puter.js is not loaded. Call await puterReady() in a browser first.")
+}
+
+export async function puterChat(prompt: string, opts: dynamic = null): Promise<String> {
+  await puterReady()
+  if (!_hasPuter()) {
+    if (!_isBrowser()) {
+      throw new Error("trag/puter: puterChat() requires a browser with Puter.js (https://js.puter.com/v2/). No CLI fallback is available for AI chat.")
+    }
+    throw new Error("trag/puter: Puter.js is not available. Could not load https://js.puter.com/v2/.")
+  }
+  const p = _getPuter()
+  var __out: dynamic = ""
+  jscode {
+    const out = await p.ai.chat(prompt, opts);
+    if (typeof out === "string") { __out = out; }
+    else if (out && typeof out === "object") {
+      if (typeof out.message === "string") __out = out.message;
+      else if (out.message && typeof out.message.content === "string") __out = out.message.content;
+      else if (typeof out.text === "string") __out = out.text;
+      else if (typeof out.content === "string") __out = out.content;
+      else if (Array.isArray(out.choices) && out.choices[0]) {
+        const c = out.choices[0];
+        if (typeof c.text === "string") __out = c.text;
+        else if (c.message && typeof c.message.content === "string") __out = c.message.content;
+        else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+      } else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+    } else {
+      __out = String(out ?? "");
+    }
+  }
+  return String(__out)
+}
+
+export async function puterTxt2Img(prompt: string): Promise<String> {
+  await puterReady()
+  if (!_hasPuter()) {
+    if (!_isBrowser()) {
+      throw new Error("trag/puter: puterTxt2Img() requires a browser with Puter.js (https://js.puter.com/v2/). No CLI fallback is available for image generation.")
+    }
+    throw new Error("trag/puter: Puter.js is not available. Could not load https://js.puter.com/v2/.")
+  }
+  const p = _getPuter()
+  var __out: dynamic = ""
+  jscode {
+    const out = await p.ai.txt2img(prompt);
+    if (typeof out === "string") { __out = out; }
+    else if (out && typeof out === "object") {
+      if (typeof out.src === "string") __out = out.src;
+      else if (typeof out.url === "string") __out = out.url;
+      else if (typeof out.href === "string") __out = out.href;
+      else if (typeof out.getAttribute === "function") {
+        const src = out.getAttribute("src");
+        if (src) __out = String(src);
+        else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+      } else { try { __out = JSON.stringify(out); } catch (_e) { __out = String(out); } }
+    } else {
+      __out = String(out ?? "");
+    }
+  }
+  return String(__out)
+}
+
+export async function puterKvSet(key: string, value: any): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.kv.set(String(key), value); return null; }
+    return null
+  }
+  _memSet(_kvMem, String(key), value)
+  return null
+}
+
+export async function puterKvGet(key: string, fallback: dynamic = null): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __v: dynamic = null
+    var __has: bool = false
+    jscode {
+      const v = await p.kv.get(String(key));
+      if (v === null || v === undefined) { __has = false; __v = null; }
+      else { __has = true; __v = v; }
+    }
+    if (__has) { return __v }
+    return fallback
+  }
+  const k = String(key)
+  if (_memHas(_kvMem, k)) { return _memGet(_kvMem, k) }
+  return fallback
+}
+
+export async function puterKvDel(key: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.kv.del(String(key)); return null; }
+    return null
+  }
+  _memDel(_kvMem, String(key))
+  return null
+}
+
+export async function puterKvList(): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __keys: dynamic = []
+    jscode {
+      const out = await p.kv.list();
+      if (Array.isArray(out)) __keys = out.map((x) => String(x));
+      else if (out && Array.isArray(out.keys)) __keys = out.keys.map((x) => String(x));
+      else if (out && typeof out === "object") __keys = Object.keys(out);
+      else __keys = [];
+    }
+    return __keys
+  }
+  const keys = _memKeys(_kvMem)
+  jscode { keys.sort(); }
+  return keys
+}
+
+export async function puterFsWrite(path: string, data: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.fs.write(String(path), String(data)); return null; }
+    return null
+  }
+  const pth = _normalizePath(path)
+  _ensureFsDir(_parentDir(pth))
+  _memSet(_fsMem, pth, String(data))
+  return null
+}
+
+export async function puterFsRead(path: string): Promise<String> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __txt: dynamic = ""
+    jscode {
+      const out = await p.fs.read(String(path));
+      if (typeof out === "string") __txt = out;
+      else if (out && typeof out === "object") {
+        if (typeof out.text === "function") __txt = await out.text();
+        else if (typeof out.value === "string") __txt = out.value;
+        else if (out.content != null) __txt = String(out.content);
+        else __txt = String(out ?? "");
+      } else {
+        __txt = String(out ?? "");
+      }
+    }
+    return String(__txt)
+  }
+  const pth = _normalizePath(path)
+  if (!_memHas(_fsMem, pth)) { throw new Error("trag/puter: fs read fallback: path not found: " + pth) }
+  const v: dynamic = _memGet(_fsMem, pth)
+  if (v != null && v.__dir == true) { throw new Error("trag/puter: fs read fallback: path is a directory: " + pth) }
+  return String(v ?? "")
+}
+
+export async function puterFsMkdir(path: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    jscode { await p.fs.mkdir(String(path)); return null; }
+    return null
+  }
+  _ensureFsDir(path)
+  return null
+}
+
+export async function puterFsReadDir(path: string): Promise<dynamic> {
+  await puterReady()
+  if (_hasPuter()) {
+    const p = _getPuter()
+    var __items: dynamic = []
+    jscode {
+      const out = await p.fs.readdir(String(path));
+      const arr = Array.isArray(out) ? out : (out && Array.isArray(out.items) ? out.items : []);
+      __items = arr.map((x) => {
+        if (typeof x === "string") return x;
+        if (x && typeof x === "object") {
+          if (typeof x.name === "string") return x.name;
+          if (typeof x.path === "string") return x.path;
+        }
+        return String(x);
+      });
+    }
+    return __items
+  }
+  const dir = _normalizePath(path)
+  _ensureFsDir(dir)
+  const prefix = dir == "/" ? "/" : dir + "/"
+  const names: dynamic = {}
+  for (const k of _memKeys(_fsMem)) {
+    const pth = String(k)
+    if (pth == dir) { continue }
+    if (!pth.startsWith(prefix)) { continue }
+    const rest = pth.slice(prefix.length)
+    if (rest == "") { continue }
+    const slash = rest.indexOf("/")
+    const name = slash >= 0 ? rest.slice(0, slash) : rest
+    if (name != "") { names[name] = true }
+  }
+  const out = _memKeys(names)
+  jscode { out.sort(); }
+  return out
+}
+
+export async function puterSignIn(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) {
+    if (!_isBrowser()) {
+      // CLI-safe fallback: simulate local sign-in so tests don't crash
+      _signedIn = true
+      _user = { username: "local-user", source: "trag/puter-fallback" }
+      return _user
+    }
+    throw new Error("trag/puter: Puter.js is not available. Could not load https://js.puter.com/v2/.")
+  }
+  const p = _getPuter()
+  var __out: dynamic = null
+  jscode {
+    const out = await p.auth.signIn();
+    __out = out ?? null;
+  }
+  return __out
+}
+
+export async function puterSignOut(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) {
+    _signedIn = false
+    _user = null
+    return null
+  }
+  const p = _getPuter()
+  jscode { await p.auth.signOut(); }
+  return null
+}
+
+export async function puterUser(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) {
+    return _signedIn ? _user : null
+  }
+  const p = _getPuter()
+  var __user: dynamic = null
+  jscode {
+    try {
+      if (p.auth && typeof p.auth.getUser === "function") {
+        __user = await p.auth.getUser();
+      } else if (p.auth && typeof p.auth.whoami === "function") {
+        __user = await p.auth.whoami();
+      } else {
+        __user = null;
+      }
+    } catch (_e) {
+      __user = null;
+    }
+  }
+  return __user
+}
+
+export async function puterIsSignedIn(): Promise<dynamic> {
+  await puterReady()
+  if (!_hasPuter()) { return _signedIn }
+  const p = _getPuter()
+  var __signed: dynamic = false
+  jscode {
+    try {
+      if (p.auth && typeof p.auth.isSignedIn === "function") {
+        __signed = !!(await p.auth.isSignedIn());
+      } else if (p.auth && typeof p.auth.getUser === "function") {
+        const u = await p.auth.getUser();
+        __signed = !!u;
+      } else {
+        __signed = false;
+      }
+    } catch (_e) {
+      __signed = false;
+    }
+  }
+  return __signed == true
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -186596,7 +187953,8 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["bignum", bignum_default],
   ["tilemap", tilemap_default],
   ["ecs", ecs_default],
-  ["ai", ai_default]
+  ["ai", ai_default],
+  ["puter", puter_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -189030,7 +190388,7 @@ class LspServer {
             referencesProvider: true,
             renameProvider: { prepareProvider: true }
           },
-          serverInfo: { name: "tragscript-lsp", version: "1.10.0" }
+          serverInfo: { name: "tragscript-lsp", version: "1.11.0" }
         });
         return;
       }
@@ -190889,7 +192247,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.10.0";
+var VERSION = "1.11.1";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 

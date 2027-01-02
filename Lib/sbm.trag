@@ -1,6 +1,8 @@
 // Sunlit Bitmap (SBM) helpers for TRAGScript.
-// Format: sbm<width>!<pixels>
-// Import with: import { parseSbm, toSbm, sbmToSvg } from "trag/sbm"
+// v1: sbm<width>!<pixels>  (parseSbm/toSbm/sbmToSvg)
+// v2: directives (@title/@author/@fps/@pivot/@hitbox/@tags/@custom/@palette/@layer/@frame/@anim),
+//     named colors, RLE (color*N / N*color / Ncolor), repeat N:, alpha compositing, and SBM\x02 binary decode.
+// Import with: import { parseSbm, toSbm, sbmToSvg, parseSbmText, decodeSbmBinary, getSbmAnimFrames } from "trag/sbm"
 // Spec: https://github.com/TheRubbersAndGiants/sbm
 
 const SBM_PRESETS: dynamic = {
@@ -19,6 +21,25 @@ const SBM_PRESETS: dynamic = {
   x: { r: 0, g: 0, b: 0, a: 0 },
 }
 const SBM_PRESET_KEYS: dynamic = ["r","o","y","g","t","u","i","v","p","h","l","w","x"]
+
+const SBM_NAMED_COLORS: dynamic = {
+  red: "ff0000ff",
+  green: "00ff00ff",
+  blue: "0000ffff",
+  black: "000000ff",
+  white: "ffffffff",
+  transparent: "00000000",
+  orange: "ffa500ff",
+  yellow: "ffff00ff",
+  purple: "800080ff",
+  indigo: "4b0082ff",
+  teal: "00ffffff",
+  brown: "a52a2aff",
+  navy: "000080ff",
+  violet: "ee82eeff",
+  lavender: "e6e6faff",
+  beige: "f5f5dcff",
+}
 
 const HEX_DIGITS = "0123456789abcdef"
 
@@ -45,7 +66,6 @@ function rgbaToCss(r: dynamic, g: dynamic, b: dynamic, a: dynamic = 255): String
   const alpha = clampByte(a)
   if (alpha === 255) { return "rgb(" + clampByte(r) + "," + clampByte(g) + "," + clampByte(b) + ")" }
   const alphaNum = alpha / 255
-  // trim trailing zeros a bit
   const alphaStr = String(Math.round(alphaNum * 1000) / 1000)
   return "rgba(" + clampByte(r) + "," + clampByte(g) + "," + clampByte(b) + "," + alphaStr + ")"
 }
@@ -91,6 +111,22 @@ function applyChannelMod(color: dynamic, channel: String, delta: dynamic): void 
   else { throw new Error("Unknown color channel: " + channel) }
 }
 
+function _hex8ToPixel(hx: String): dynamic {
+  const raw = String(hx).replace("#", "").toLowerCase()
+  const rr = parseInt(raw.slice(0, 2), 16)
+  const gg = parseInt(raw.slice(2, 4), 16)
+  const bb = parseInt(raw.slice(4, 6), 16)
+  const aa = raw.length >= 8 ? parseInt(raw.slice(6, 8), 16) : 255
+  return {
+    r: clampByte(rr),
+    g: clampByte(gg),
+    b: clampByte(bb),
+    a: clampByte(aa),
+    hex: rgbaToHex(rr, gg, bb, aa),
+    rgba: rgbaToCss(rr, gg, bb, aa),
+  }
+}
+
 function parsePixelToken(token: String, customHex: String): dynamic {
   const t = String(token).trim()
   if (t.length === 0) { throw new Error("Empty SBM pixel token") }
@@ -115,6 +151,58 @@ function parsePixelToken(token: String, customHex: String): dynamic {
     const p = SBM_PRESETS[presetKey]
     base = { r: p.r, g: p.g, b: p.b, a: p.a }
   } else {
+    // v2 named color (e.g. "red", "red+g22") — only when no modifiers in the simple preset path
+    const lower = t.toLowerCase()
+    // try whole-token named color first
+    if (SBM_NAMED_COLORS[lower]) {
+      return _hex8ToPixel(String(SBM_NAMED_COLORS[lower]))
+    }
+    // try named color with math suffix
+    var splitAt = -1
+    var j = 1
+    while (j < lower.length) {
+      const ch = lower.charAt(j)
+      if (ch == "+" || ch == "-") { splitAt = j; break }
+      j = j + 1
+    }
+    if (splitAt > 0) {
+      const namePart = lower.slice(0, splitAt)
+      if (SBM_NAMED_COLORS[namePart]) {
+        const hx = String(SBM_NAMED_COLORS[namePart])
+        base = { r: parseInt(hx.slice(0,2),16), g: parseInt(hx.slice(2,4),16), b: parseInt(hx.slice(4,6),16), a: parseInt(hx.slice(6,8),16) }
+        // apply modifiers below by reusing the modifier loop on the original token's suffix
+        // fall through with base set and adjust i to splitAt
+        var i2 = splitAt
+        while (i2 < t.length) {
+          const op = t.charAt(i2)
+          if (op !== "+" && op !== "-") { throw new Error("Invalid SBM modifier in token: " + t) }
+          i2 = i2 + 1
+          if (i2 >= t.length) { throw new Error("Incomplete SBM modifier in token: " + t) }
+          const channel = t.charAt(i2).toLowerCase()
+          i2 = i2 + 1
+          var numStr2 = ""
+          while (i2 < t.length) {
+            const ch2 = t.slice(i2, i2 + 1)
+            if (ch2 == "0" || ch2 == "1" || ch2 == "2" || ch2 == "3" || ch2 == "4" || ch2 == "5" || ch2 == "6" || ch2 == "7" || ch2 == "8" || ch2 == "9") {
+              numStr2 = numStr2 + ch2
+              i2 = i2 + 1
+            } else { break }
+          }
+          if (numStr2.length === 0) { throw new Error("Missing SBM modifier amount in token: " + t) }
+          const amount2 = parseInt(numStr2, 10)
+          const delta2 = op === "-" ? -amount2 : amount2
+          applyChannelMod(base, channel, delta2)
+        }
+        return {
+          r: clampByte(base.r),
+          g: clampByte(base.g),
+          b: clampByte(base.b),
+          a: clampByte(base.a),
+          hex: rgbaToHex(base.r, base.g, base.b, base.a),
+          rgba: rgbaToCss(base.r, base.g, base.b, base.a),
+        }
+      }
+    }
     throw new Error("Unknown SBM color preset: " + presetKey)
   }
 
@@ -154,7 +242,18 @@ function parsePixelToken(token: String, customHex: String): dynamic {
   }
 }
 
-export function parseSbm(source: String, customHex: String = ""): dynamic {
+function _isSbmV2Text(source: String): bool {
+  const s = String(source ?? "")
+  if (s.indexOf("\n") >= 0 || s.indexOf("\r") >= 0) { return true }
+  if (s.indexOf("@") >= 0) { return true }
+  // RLE/repeat hints
+  if (s.indexOf("*") >= 0) { return true }
+  const lower = s.toLowerCase()
+  if (String(lower).indexOf("repeat ") >= 0) { return true }
+  return false
+}
+
+function _parseSbmV1(source: String, customHex: String = ""): dynamic {
   const raw = String(source).trim()
   if (!raw.startsWith("sbm")) {
     throw new Error("Invalid SBM source: missing 'sbm' prefix")
@@ -175,7 +274,605 @@ export function parseSbm(source: String, customHex: String = ""): dynamic {
     pixels.push(parsePixelToken(token, customHex))
   }
   const height = pixels.length === 0 ? 0 : Math.ceil(pixels.length / width)
-  return { width: width, height: height, pixels: pixels }
+  return { width: width, height: height, pixels: pixels, fps: null, meta: {}, layers: ["base"], frames: ["default"], animations: {} }
+}
+
+// --- v2 text parser (JS impl for correctness/compactness) ---
+function _parseSbmV2TextImpl(source: String, customHex: String = ""): dynamic {
+  jscode {
+    const PRESETS = { r:"ff0000ff", o:"ffa500ff", y:"ffff00ff", g:"00ff00ff", t:"00ffffff", u:"000080ff", i:"4b0082ff", v:"ee82eeff", p:"800080ff", h:"a52a2aff", l:"000000ff", w:"ffffffff", x:"00000000" };
+    const NAMED = { red:"ff0000ff", green:"00ff00ff", blue:"0000ffff", black:"000000ff", white:"ffffffff", transparent:"00000000", orange:"ffa500ff", yellow:"ffff00ff", purple:"800080ff", indigo:"4b0082ff", teal:"00ffffff", brown:"a52a2aff", navy:"000080ff", violet:"ee82eeff", lavender:"e6e6faff", beige:"f5f5dcff" };
+    const clamp = (v) => Math.max(0, Math.min(255, v|0));
+    const normHex = (v) => {
+      let s = String(v ?? "").trim().toLowerCase();
+      if (s.startsWith("#")) s = s.slice(1);
+      if (/^[0-9a-f]{3}$/.test(s)) s = s.split("").map(c=>c+c).join("") + "ff";
+      if (/^[0-9a-f]{6}$/.test(s)) return s + "ff";
+      if (/^[0-9a-f]{8}$/.test(s)) return s;
+      return null;
+    };
+    const isHexColor = (tok) => { let v=tok.toLowerCase(); if(v.startsWith("#")) v=v.slice(1); return /^[0-9a-f]{6}$/.test(v) || /^[0-9a-f]{8}$/.test(v); };
+    const applyMath = (hex, op, channel, amount) => {
+      let r=parseInt(hex.slice(0,2),16), g=parseInt(hex.slice(2,4),16), b=parseInt(hex.slice(4,6),16), a=hex.slice(6,8);
+      const opfn = (x)=> clamp(op==='+' ? x+amount : x-amount);
+      if(channel==='r') r=opfn(r); else if(channel==='g') g=opfn(g); else if(channel==='b') b=opfn(b); else { r=opfn(r); g=opfn(g); b=opfn(b); }
+      const hh=(n)=>n.toString(16).padStart(2,"0");
+      return hh(r)+hh(g)+hh(b)+a;
+    };
+    const resolveBase = (rawBase, palette, customHexVal, token) => {
+      const key = rawBase.toLowerCase();
+      if (PRESETS[key]) return PRESETS[key];
+      if (NAMED[key]) return NAMED[key];
+      if (palette[key]) return palette[key];
+      if (key === "s") return customHexVal || "000000ff";
+      const hx = normHex(rawBase);
+      if (hx) return hx;
+      throw new Error("Invalid SBM token '" + token + "': unknown color '" + rawBase + "'");
+    };
+    const splitMath = (token) => {
+      const plus = token.indexOf("+");
+      const minus = token.indexOf("-", 1);
+      let idx = -1; let op = null;
+      if (plus !== -1 && (minus === -1 || plus < minus)) { idx = plus; op = "+"; }
+      else if (minus !== -1) { idx = minus; op = "-"; }
+      if (idx === -1) return [token, null, null, 0];
+      const base = token.slice(0, idx);
+      const rest = token.slice(idx+1);
+      if (!rest) throw new Error("Invalid SBM math in token '" + token + "'");
+      let channel = null; let amtStr = rest;
+      if ((rest[0] === "r" || rest[0] === "g" || rest[0] === "b" || rest[0] === "R" || rest[0] === "G" || rest[0] === "B") && rest.length > 1) {
+        channel = rest[0].toLowerCase(); amtStr = rest.slice(1);
+      }
+      const amount = parseInt(amtStr, 10);
+      if (!Number.isFinite(amount) || String(amount) !== String(amtStr).replace(/^\+/, "")) {
+        // be lenient: try parseInt result
+      }
+      if (Number.isNaN(amount)) throw new Error("Invalid SBM math amount in token '" + token + "'");
+      return [base, op, channel, amount];
+    };
+    const resolveToken = (token, palette, customHexVal) => {
+      let base = String(token).trim();
+      if (!base) throw new Error("Empty SBM token");
+      let forceSolid = false;
+      // legacy 6-char hex + x
+      if (base.toLowerCase().endsWith("x") && base.length === 7 && isHexColor(base.slice(0, -1))) {
+        base = base.slice(0, -1) + "ff";
+      } else if (base.toLowerCase().endsWith("x") && base.length > 1 && !base.toLowerCase().startsWith("s") && !base.includes("+") && !base.slice(1).includes("-")) {
+        const cand = base.slice(0, -1);
+        const ck = cand.toLowerCase();
+        if (PRESETS[ck] || NAMED[ck] || palette[ck] || isHexColor(cand)) { base = cand; forceSolid = true; }
+      }
+      const [rawBase, op, channel, amount] = splitMath(base);
+      let hex = resolveBase(rawBase, palette, customHexVal, token);
+      if (op) hex = applyMath(hex, op, channel, amount);
+      if (forceSolid) hex = hex.slice(0,6) + "ff";
+      return hex.toLowerCase();
+    };
+    const expandRle = (token) => {
+      const t = String(token).trim();
+      if (!t) return [];
+      if (t.includes("*")) {
+        const parts = t.split("*");
+        if (parts.length === 2) {
+          const left = parts[0].trim();
+          const right = parts[1].trim();
+          if (/^\d+$/.test(left) && right) return Array(parseInt(left,10)).fill(right);
+          if (/^\d+$/.test(right) && left) return Array(parseInt(right,10)).fill(left);
+        }
+        return [t];
+      }
+      if (!isHexColor(t)) {
+        let i = 0; while (i < t.length && /[0-9]/.test(t[i])) i++;
+        if (i > 0 && i < t.length) {
+          const rest = t.slice(i);
+          if (/[a-zA-Z#]/.test(rest[0])) return Array(parseInt(t.slice(0,i),10)).fill(rest);
+        }
+      }
+      return [t];
+    };
+    const expandTokens = (tokens) => { const out=[]; for(const t of tokens) for(const x of expandRle(t)) out.push(x); return out; };
+    const tokenizeLine = (line) => String(line).replace(/,/g," ").trim().split(/\s+/).filter(Boolean);
+    const parsePoint = (rest, name, expected) => {
+      const parts = String(rest).split(",").map(s=>s.trim()).filter(Boolean);
+      if (parts.length !== expected) throw new Error(name + " expects " + expected + " values");
+      return parts.map(p => p.includes(".") ? parseFloat(p) : parseInt(p,10));
+    };
+    const hex8ToPixel = (hx) => {
+      const s = hx.replace("#","").toLowerCase();
+      const r=parseInt(s.slice(0,2),16), g=parseInt(s.slice(2,4),16), b=parseInt(s.slice(4,6),16), a=s.length>=8?parseInt(s.slice(6,8),16):255;
+      const hex = "#" + s.slice(0,6) + (a===255 ? "" : s.slice(6,8));
+      const rgba = a===255 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${Math.round((a/255)*1000)/1000})`;
+      return { r, g, b, a, hex, rgba };
+    };
+    const compositeFrame = (doc, frameName) => {
+      const w=doc.width, h=doc.height, size=w*h;
+      const out = Array.from({length:size}, ()=>({r:0,g:0,b:0,a:0}));
+      const frame = doc.frameLayers[frameName] || doc.frameLayers[doc.frames[0]] || {};
+      for (const layerName of doc.layers) {
+        const pixels = frame[layerName];
+        if (!pixels) continue;
+        for (let i=0;i<size;i++) {
+          const hx = pixels[i] || "00000000";
+          const sr=parseInt(hx.slice(0,2),16), sg=parseInt(hx.slice(2,4),16), sb=parseInt(hx.slice(4,6),16), sa=parseInt(hx.slice(6,8),16);
+          const dr=out[i].r, dg=out[i].g, db=out[i].b, da=out[i].a;
+          const saF=sa/255, daF=da/255, oa=saF + daF*(1-saF);
+          if (oa <= 0) { out[i]={r:0,g:0,b:0,a:0}; continue; }
+          out[i] = {
+            r: clamp(Math.round((sr*saF + dr*daF*(1-saF))/oa)),
+            g: clamp(Math.round((sg*saF + dg*daF*(1-saF))/oa)),
+            b: clamp(Math.round((sb*saF + db*daF*(1-saF))/oa)),
+            a: clamp(Math.round(oa*255)),
+          };
+        }
+      }
+      return out.map(p => hex8ToPixel(((p.r).toString(16).padStart(2,"0")+(p.g).toString(16).padStart(2,"0")+(p.b).toString(16).padStart(2,"0")+(p.a).toString(16).padStart(2,"0"))));
+    };
+
+    let text = String(source ?? "");
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    const m = text.match(/sbm\s*(\d+)\s*!/i);
+    if (!m) throw new Error("Invalid SBM source: missing or invalid 'sbm<width>!' header");
+    const width = parseInt(m[1], 10);
+    if (!Number.isFinite(width) || width <= 0) throw new Error("Invalid SBM width: " + m[1]);
+    const body = text.slice(m.index + m[0].length);
+    const lines = body.replace(/\r\n/g,"\n").replace(/\r/g,"\n").split("\n");
+    const palette = {};
+    let customHexVal = normHex(customHex || "") || (String(customHex||"").trim()==="" ? null : null);
+    if (String(customHex||"").trim() !== "") {
+      const n = normHex(customHex); if (!n) throw new Error("Invalid custom hex: " + customHex); customHexVal = n;
+    }
+
+    // pre-scan palette/custom
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith("@")) continue;
+      const dm = line.match(/^@([A-Za-z_][A-Za-z0-9_-]*)\s*(.*)$/);
+      if (!dm) continue;
+      const dname = dm[1].toLowerCase();
+      const rest = dm[2].trim();
+      if (dname === "palette") {
+        for (const part of rest.split(/\s+/).filter(Boolean)) {
+          const eq = part.indexOf("="); if (eq <= 0) continue;
+          const name = part.slice(0,eq).trim().toLowerCase();
+          const hx = normHex(part.slice(eq+1).trim());
+          if (name && hx) palette[name] = hx;
+        }
+      } else if (dname === "custom") {
+        const hx = normHex(rest);
+        if (!hx) throw new Error("Invalid @custom hex: " + rest);
+        customHexVal = hx;
+      }
+    }
+
+    const doc = { width, height: 0, fps: null, meta: {}, layers: [], frames: [], animations: {}, frameLayers: {} };
+    const ensureFrame = (name) => { if (!doc.frameLayers[name]) { doc.frameLayers[name] = {}; doc.frames.push(name); } return name; };
+    const ensureLayer = (name) => { if (!doc.layers.includes(name)) doc.layers.push(name); return name; };
+    const cur = { frame: null, layer: null };
+    const resolveAndStore = (tokenList, frameName, layerName) => {
+      if (!tokenList.length) return;
+      const f = frameName || ensureFrame("default");
+      const l = layerName || ensureLayer("base");
+      ensureFrame(f); ensureLayer(l);
+      if (!doc.frameLayers[f]) doc.frameLayers[f] = {};
+      if (!doc.frameLayers[f][l]) doc.frameLayers[f][l] = [];
+      for (const tok of tokenList) doc.frameLayers[f][l].push(resolveToken(tok, palette, customHexVal));
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("//")) continue;
+      if (line.startsWith("@")) {
+        const dm = line.match(/^@([A-Za-z_][A-Za-z0-9_-]*)\s*(.*)$/);
+        if (!dm) throw new Error("Invalid SBM directive: " + line);
+        const dname = dm[1].toLowerCase();
+        const rest = dm[2].trim();
+        if (dname === "title") doc.meta.title = rest;
+        else if (dname === "author") doc.meta.author = rest;
+        else if (dname === "fps") { const v=parseFloat(rest); if(!Number.isFinite(v)) throw new Error("Invalid @fps: "+rest); doc.fps = v; }
+        else if (dname === "pivot") doc.meta.pivot = parsePoint(rest, "@pivot", 2);
+        else if (dname === "hitbox") doc.meta.hitbox = parsePoint(rest, "@hitbox", 4);
+        else if (dname === "tags") doc.meta.tags = rest.split(",").map(s=>s.trim()).filter(Boolean);
+        else if (dname === "custom") { const hx=normHex(rest); if(!hx) throw new Error("Invalid @custom: "+rest); customHexVal=hx; doc.meta.custom=hx; }
+        else if (dname === "palette") { doc.meta.palette = { ...(doc.meta.palette||{}), ...palette }; }
+        else if (dname === "layer") { cur.layer = ensureLayer(rest || "base"); if (!cur.frame) cur.frame = ensureFrame("default"); if(!doc.frameLayers[cur.frame][cur.layer]) doc.frameLayers[cur.frame][cur.layer]=[]; }
+        else if (dname === "frame") { cur.frame = ensureFrame(rest || "default"); cur.layer = null; if(!doc.frameLayers[cur.frame]) doc.frameLayers[cur.frame] = {}; }
+        else if (dname === "anim") {
+          const parts = rest.split(/\s+/).filter(Boolean);
+          if (parts.length < 2) throw new Error("Invalid @anim: " + line);
+          const name = parts[0];
+          const frames = parts[1].split(",").map(s=>s.trim()).filter(Boolean);
+          const fps = parts.length >= 3 ? parseFloat(parts[2]) : void 0;
+          const def = { frames };
+          if (Number.isFinite(fps)) def.fps = fps;
+          doc.animations[name] = def;
+        } else {
+          if (!doc.meta.extra) doc.meta.extra = {};
+          doc.meta.extra[dname] = rest;
+        }
+        continue;
+      }
+      const rm = line.match(/^repeat\s+(\d+)\s*:\s*(.*)$/i);
+      if (rm) {
+        const count = parseInt(rm[1],10);
+        const rowTokens = expandTokens(tokenizeLine(rm[2]));
+        for (let i=0;i<count;i++) resolveAndStore(rowTokens.slice(), cur.frame, cur.layer);
+        continue;
+      }
+      const rowTokens = expandTokens(tokenizeLine(line));
+      if (rowTokens.length) resolveAndStore(rowTokens, cur.frame, cur.layer);
+    }
+
+    if (!doc.frames.length) ensureFrame("default");
+    if (!doc.layers.length) ensureLayer("base");
+    for (const f of doc.frames) { if (!doc.frameLayers[f]) doc.frameLayers[f] = {}; for (const l of doc.layers) { if (!doc.frameLayers[f][l]) doc.frameLayers[f][l] = []; } }
+    let maxPixels = 0;
+    for (const f of doc.frames) for (const l of doc.layers) maxPixels = Math.max(maxPixels, (doc.frameLayers[f][l]||[]).length);
+    if (maxPixels === 0) throw new Error("Invalid SBM source: no pixel data");
+    if (maxPixels % width !== 0) throw new Error("SBM grid mismatch: pixel count " + maxPixels + " not divisible by width " + width);
+    const height = Math.floor(maxPixels / width);
+    doc.height = height;
+    const expected = width * height;
+    for (const f of doc.frames) for (const l of doc.layers) {
+      const arr = doc.frameLayers[f][l] || [];
+      if (arr.length === 0) doc.frameLayers[f][l] = Array(expected).fill("00000000");
+      else if (arr.length !== expected) throw new Error("SBM grid mismatch in frame '"+f+"' layer '"+l+"': got " + arr.length + " expected " + expected);
+    }
+    const defaultFrame = doc.frames[0] || "default";
+    const pixels = compositeFrame(doc, defaultFrame);
+    return {
+      width: doc.width,
+      height: doc.height,
+      fps: doc.fps ?? null,
+      meta: doc.meta || {},
+      layers: doc.layers.slice(),
+      frames: doc.frames.slice(),
+      animations: doc.animations || {},
+      pixels: pixels,
+      frameLayers: doc.frameLayers,
+    };
+  }
+  return null
+}
+
+export function parseSbmText(source: String, customHex: String = ""): dynamic {
+  const raw = String(source ?? "")
+  if (!raw.trim().startsWith("sbm")) {
+    throw new Error("Invalid SBM source: missing 'sbm' prefix")
+  }
+  // Use v2 parser for v2-ish inputs, but it also handles v1 single-line fine.
+  return _parseSbmV2TextImpl(raw, customHex)
+}
+
+export function parseSbm(source: String, customHex: String = ""): dynamic {
+  const raw = String(source ?? "")
+  // Keep old v1 fast path for simple single-line legacy sources to preserve exact behavior.
+  if (!_isSbmV2Text(raw)) {
+    return _parseSbmV1(raw, customHex)
+  }
+  // v2-capable path (also accepts v1)
+  const doc = parseSbmText(raw, customHex)
+  // Ensure legacy fields are present
+  if (!doc.meta) doc.meta = {}
+  if (!doc.layers) doc.layers = ["base"]
+  if (!doc.frames) doc.frames = ["default"]
+  if (!doc.animations) doc.animations = {}
+  if (doc.fps == null) doc.fps = null
+  return doc
+}
+
+function _decompressZlibBytes(bytes: dynamic): dynamic {
+  jscode {
+    const toU8 = (b) => {
+      if (b instanceof Uint8Array) return b;
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      if (Array.isArray(b)) return Uint8Array.from(b);
+      throw new Error("decodeSbmBinary: expected Uint8Array/ArrayBuffer bytes");
+    };
+    const u8 = toU8(bytes);
+    // Try browser/Node DecompressionStream first (async only) — but this function is sync in shape.
+    // We'll throw a special marker; caller should use async path. Instead handle sync fallbacks here.
+    // Node/Bun zlib sync:
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const zlib = (typeof globalThis !== "undefined" && globalThis.Bun) ? null : null;
+    } catch (_e) {}
+    // Try Node's zlib via createRequire / dynamic import not available sync. Use Bun/Node sync if present.
+    try {
+      const g = globalThis;
+      if (g && g.process && g.process.versions && g.process.versions.node) {
+        // node:zlib sync
+        // Use Function constructor to avoid bundler static resolution issues in browser builds.
+        const req = Function("return typeof require !== 'undefined' ? require : null")();
+        if (req) {
+          try { const z = req('zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+          try { const z = req('node:zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+        }
+      }
+    } catch (_e) {}
+    // Bun has Bun.inflateSync / node:zlib compat
+    try {
+      const B = globalThis.Bun;
+      if (B && typeof B.inflateSync === "function") {
+        return new Uint8Array(B.inflateSync(u8));
+      }
+    } catch (_e) {}
+    // Browser sync fallback unavailable; return null to signal async needed.
+    return null;
+  }
+  return null
+}
+
+async function _decompressZlibBytesAsync(bytes: dynamic): Promise<dynamic> {
+  jscode {
+    const toU8 = (b) => {
+      if (b instanceof Uint8Array) return b;
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      if (Array.isArray(b)) return Uint8Array.from(b);
+      throw new Error("decodeSbmBinary: expected Uint8Array/ArrayBuffer bytes");
+    };
+    const u8 = toU8(bytes);
+    if (typeof DecompressionStream !== "undefined") {
+      try {
+        const ds = new DecompressionStream("deflate");
+        const stream = new Blob([u8]).stream().pipeThrough(ds);
+        const ab = await new Response(stream).arrayBuffer();
+        return new Uint8Array(ab);
+      } catch (_e) {
+        // fall through
+      }
+    }
+    // Node/Bun fallback
+    try {
+      const req = Function("return typeof require !== 'undefined' ? require : null")();
+      if (req) {
+        try { const z = req('zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+        try { const z = req('node:zlib'); return new Uint8Array(z.inflateSync(Buffer.from(u8))); } catch (_e) {}
+      }
+    } catch (_e) {}
+    try {
+      const B = globalThis.Bun;
+      if (B && typeof B.inflateSync === "function") return new Uint8Array(B.inflateSync(u8));
+    } catch (_e) {}
+    throw new Error("decodeSbmBinary: zlib decompression is not available in this environment");
+  }
+  return null
+}
+
+export async function decodeSbmBinary(bytes: dynamic): Promise<dynamic> {
+  jscode {
+    const toU8 = (b) => {
+      if (b instanceof Uint8Array) return b;
+      if (b instanceof ArrayBuffer) return new Uint8Array(b);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      if (Array.isArray(b)) return Uint8Array.from(b);
+      throw new Error("decodeSbmBinary: expected Uint8Array/ArrayBuffer/byte array");
+    };
+    const data = toU8(bytes);
+    const magic = String.fromCharCode(data[0]||0, data[1]||0, data[2]||0, data[3]||0);
+    if (magic === "SBM\u0002") {
+      if (data.length < 8) throw new Error("Invalid SBM v2 binary: truncated header");
+      const manLen = (data[4]) | (data[5]<<8) | (data[6]<<16) | ((data[7]<<24)>>>0);
+      const manStart = 8;
+      const manEnd = manStart + manLen;
+      if (manEnd > data.length) throw new Error("Invalid SBM v2 binary: truncated manifest");
+      const manText = new TextDecoder().decode(data.slice(manStart, manEnd));
+      let manifest;
+      try { manifest = JSON.parse(manText); } catch (_e) { throw new Error("Invalid SBM v2 binary: bad manifest JSON"); }
+      const comp = data.slice(manEnd);
+      const compression = manifest.compression || "zlib";
+      let payload;
+      if (compression === "lzma") {
+        // Try node lzma via dynamic require (not in browsers)
+        let ok = false;
+        try {
+          const req = Function("return typeof require !== 'undefined' ? require : null")();
+          if (req) {
+            try { const lz = req('lzma-native'); payload = new Uint8Array(lz.decompress(Buffer.from(comp))); ok = true; } catch (_e) {}
+          }
+        } catch (_e) {}
+        if (!ok) throw new Error("SBM v2 lzma decompression is not supported in this environment (use zlib-compressed .sbm)");
+      } else {
+        // zlib/deflate
+        let dec = null;
+        if (typeof DecompressionStream !== "undefined") {
+          try {
+            const ds = new DecompressionStream("deflate");
+            const ab = await new Response(new Blob([comp]).stream().pipeThrough(ds)).arrayBuffer();
+            dec = new Uint8Array(ab);
+          } catch (_e) { dec = null; }
+        }
+        if (!dec) {
+          try {
+            const req = Function("return typeof require !== 'undefined' ? require : null")();
+            if (req) {
+              try { const z = req('zlib'); dec = new Uint8Array(z.inflateSync(Buffer.from(comp))); } catch (_e) {}
+              if (!dec) { try { const z = req('node:zlib'); dec = new Uint8Array(z.inflateSync(Buffer.from(comp))); } catch (_e) {} }
+            }
+          } catch (_e) {}
+        }
+        if (!dec) {
+          try { const B = globalThis.Bun; if (B && typeof B.inflateSync === "function") dec = new Uint8Array(B.inflateSync(comp)); } catch (_e) {}
+        }
+        if (!dec) throw new Error("SBM v2 zlib decompression is not available in this environment");
+        payload = dec;
+      }
+
+      const width = manifest.width|0;
+      const height = manifest.height|0;
+      const layers = Array.isArray(manifest.layers) && manifest.layers.length ? manifest.layers.slice() : ["base"];
+      const frames = Array.isArray(manifest.frames) && manifest.frames.length ? manifest.frames.slice() : ["default"];
+      const animations = manifest.animations || {};
+      const meta = manifest.meta || {};
+      const fps = manifest.fps ?? null;
+      const size = width * height;
+      const expected = size * 4 * frames.length * layers.length;
+      if (payload.length < expected) throw new Error("Invalid SBM v2 binary: payload truncated");
+
+      const frameLayers = {};
+      let off = 0;
+      for (const frame of frames) {
+        frameLayers[frame] = {};
+        for (const layer of layers) {
+          const pixels = [];
+          for (let i=0;i<size;i++) {
+            const o = off + i*4;
+            const r=payload[o], g=payload[o+1], b=payload[o+2], a=payload[o+3];
+            const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+            const hex8 = hh(r)+hh(g)+hh(b)+hh(a);
+            const hex = "#" + hex8.slice(0,6) + (a===255 ? "" : hex8.slice(6,8));
+            const rgba = a===255 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${Math.round((a/255)*1000)/1000})`;
+            pixels.push({ r, g, b, a, hex, rgba });
+          }
+          frameLayers[frame][layer] = pixels;
+          off += size * 4;
+        }
+      }
+      // composite default frame
+      const composite = (frameName) => {
+        const out = Array.from({length:size}, ()=>({r:0,g:0,b:0,a:0}));
+        const frame = frameLayers[frameName] || frameLayers[frames[0]] || {};
+        for (const ln of layers) {
+          const src = frame[ln]; if(!src) continue;
+          for (let i=0;i<size;i++) {
+            const s = src[i]; const sa=s.a/255, da=out[i].a/255, oa=sa+da*(1-sa);
+            if (oa<=0) { out[i]={r:0,g:0,b:0,a:0}; continue; }
+            out[i] = {
+              r: Math.max(0,Math.min(255,Math.round((s.r*sa + out[i].r*da*(1-sa))/oa))),
+              g: Math.max(0,Math.min(255,Math.round((s.g*sa + out[i].g*da*(1-sa))/oa))),
+              b: Math.max(0,Math.min(255,Math.round((s.b*sa + out[i].b*da*(1-sa))/oa))),
+              a: Math.max(0,Math.min(255,Math.round(oa*255))),
+            };
+          }
+        }
+        return out.map(p => {
+          const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+          const hex8 = hh(p.r)+hh(p.g)+hh(p.b)+hh(p.a);
+          return { r:p.r,g:p.g,b:p.b,a:p.a, hex: "#" + hex8.slice(0,6) + (p.a===255?"":hex8.slice(6,8)), rgba: p.a===255?`rgb(${p.r},${p.g},${p.b})`:`rgba(${p.r},${p.g},${p.b},${Math.round((p.a/255)*1000)/1000})` };
+        });
+      };
+      return { width, height, fps, meta, layers, frames, animations, pixels: composite(frames[0]), frameLayers };
+    }
+
+    // v1 binary fallback: raw bytes may be lzma-compressed "sbm<width>!<rgba...>" (legacy)
+    // Try to decompress as lzma via node if available, else treat as raw uncompressed.
+    let raw = data;
+    // Heuristic: if doesn't start with 'sbm' ASCII, try lzma (node only) or fail gracefully
+    const startsSbm = (magic === "sbm3" || magic.toLowerCase().startsWith("sbm"));
+    if (!startsSbm) {
+      let lzOk = false;
+      try {
+        const req = Function("return typeof require !== 'undefined' ? require : null")();
+        if (req) {
+          try { const lz = req('lzma-native'); raw = new Uint8Array(lz.decompress(Buffer.from(data))); lzOk = true; } catch (_e) {}
+        }
+      } catch (_e) {}
+      if (!lzOk) {
+        // maybe raw already
+        raw = data;
+      }
+    }
+    // parse v1 raw
+    let headerEnd = -1;
+    for (let i=0;i<raw.length;i++) { if (raw[i] === 33 /* ! */) { headerEnd = i; break; } }
+    if (headerEnd < 0) throw new Error("Invalid SBM binary: missing header terminator '!'");
+    const header = new TextDecoder().decode(raw.slice(0, headerEnd));
+    if (!header.toLowerCase().startsWith("sbm")) throw new Error("Invalid SBM binary: bad header");
+    const width = parseInt(header.slice(3), 10);
+    if (!Number.isFinite(width) || width <= 0) throw new Error("Invalid SBM binary width");
+    const pixelBytes = raw.slice(headerEnd + 1);
+    if (pixelBytes.length % 4 !== 0) throw new Error("Invalid SBM v1 binary: pixel byte length mismatch");
+    const total = Math.floor(pixelBytes.length / 4);
+    if (total % width !== 0) throw new Error("Invalid SBM v1 binary: grid mismatch");
+    const height = Math.floor(total / width);
+    const pixels = [];
+    for (let i=0;i<total;i++) {
+      const o=i*4; const r=pixelBytes[o], g=pixelBytes[o+1], b=pixelBytes[o+2], a=pixelBytes[o+3];
+      const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+      const hex8=hh(r)+hh(g)+hh(b)+hh(a);
+      pixels.push({ r,g,b,a, hex: "#" + hex8.slice(0,6) + (a===255?"":hex8.slice(6,8)), rgba: a===255?`rgb(${r},${g},${b})`:`rgba(${r},${g},${b},${Math.round((a/255)*1000)/1000})` });
+    }
+    return { width, height, fps: null, meta: {}, layers: ["base"], frames: ["default"], animations: {}, pixels, frameLayers: { default: { base: pixels.slice() } } };
+  }
+  return null
+}
+
+export function getSbmAnimFrames(parsed: dynamic, animName: String): dynamic[] {
+  const doc: any = parsed ?? {}
+  const name = String(animName ?? "")
+  const animations: any = doc.animations ?? {}
+  const anim: any = animations[name]
+  if (!anim) { return [] }
+  const frameNames: any[] = Array.isArray(anim.frames) ? anim.frames : []
+  const frames: any[] = Array.isArray(doc.frames) ? doc.frames : []
+  const frameLayers: any = doc.frameLayers ?? null
+  const layers: any[] = Array.isArray(doc.layers) ? doc.layers : ["base"]
+  const width = Number(doc.width ?? 0)
+  const height = Number(doc.height ?? 0)
+  const size = width * height
+
+  // If we have frameLayers, composite each requested frame.
+  if (frameLayers && width > 0 && height > 0) {
+    const out: any[] = []
+    for (const fname of frameNames) {
+      const frameNameStr = String(fname)
+      const frameObj = frameLayers[frameNameStr]
+      if (!frameObj) { continue }
+      // composite
+      jscode {
+        const res = Array.from({length: size}, () => ({r:0,g:0,b:0,a:0}));
+        const toRgba = (v) => {
+          if (!v) return {r:0,g:0,b:0,a:0};
+          if (typeof v === "string") {
+            const ss = v.replace("#","").trim().toLowerCase();
+            if (ss.length === 6) return { r: parseInt(ss.slice(0,2),16)||0, g: parseInt(ss.slice(2,4),16)||0, b: parseInt(ss.slice(4,6),16)||0, a: 255 };
+            if (ss.length >= 8) return { r: parseInt(ss.slice(0,2),16)||0, g: parseInt(ss.slice(2,4),16)||0, b: parseInt(ss.slice(4,6),16)||0, a: parseInt(ss.slice(6,8),16)||0 };
+            return {r:0,g:0,b:0,a:0};
+          }
+          return { r: Number(v.r||0), g: Number(v.g||0), b: Number(v.b||0), a: (v.a==null?255:Number(v.a)) };
+        };
+        for (const ln of layers) {
+          const src = frameObj[ln];
+          if (!src) continue;
+          for (let i=0;i<size;i++) {
+            const s = toRgba(src[i]);
+            const sa = (s.a||0)/255, da = res[i].a/255, oa = sa + da*(1-sa);
+            if (oa <= 0) { res[i] = {r:0,g:0,b:0,a:0}; continue; }
+            res[i] = {
+              r: Math.max(0,Math.min(255,Math.round(((s.r||0)*sa + res[i].r*da*(1-sa))/oa))),
+              g: Math.max(0,Math.min(255,Math.round(((s.g||0)*sa + res[i].g*da*(1-sa))/oa))),
+              b: Math.max(0,Math.min(255,Math.round(((s.b||0)*sa + res[i].b*da*(1-sa))/oa))),
+              a: Math.max(0,Math.min(255,Math.round(oa*255))),
+            };
+          }
+        }
+        const hh=(n)=> (n&255).toString(16).padStart(2,"0");
+        const pixels = res.map(p => {
+          const hex8 = hh(p.r)+hh(p.g)+hh(p.b)+hh(p.a);
+          return { r:p.r,g:p.g,b:p.b,a:p.a, hex: "#" + hex8.slice(0,6) + (p.a===255?"":hex8.slice(6,8)), rgba: p.a===255?`rgb(${p.r},${p.g},${p.b})`:`rgba(${p.r},${p.g},${p.b},${Math.round((p.a/255)*1000)/1000})` };
+        });
+        out.push({ name: frameNameStr, width: width, height: height, pixels: pixels, fps: (anim && anim.fps != null ? anim.fps : (doc.fps ?? null)) });
+      }
+    }
+    return out
+  }
+
+  // Fallback: no frameLayers (v1-like parsed) — return the main pixels for each named frame if it matches.
+  const outFrames: dynamic[] = []
+  for (const fname2 of frameNames) {
+    const frameNameStr2 = String(fname2)
+    var foundFrame = frames.length == 0
+    if (!foundFrame) {
+      for (const fr of frames) {
+        if (String(fr) == frameNameStr2) { foundFrame = true; break }
+      }
+    }
+    if (foundFrame) {
+      outFrames.push({ name: frameNameStr2, width: width, height: height, pixels: Array.isArray(doc.pixels) ? doc.pixels : [], fps: (anim && anim.fps != null ? anim.fps : (doc.fps ?? null)) })
+    }
+  }
+  return outFrames
 }
 
 function pixelToToken(pixel: dynamic, customHex: String = ""): String {

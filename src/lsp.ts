@@ -588,7 +588,7 @@ export class LspServer {
             referencesProvider: true,
             renameProvider: { prepareProvider: true },
           },
-          serverInfo: { name: "tragscript-lsp", version: "1.10.0" },
+          serverInfo: { name: "tragscript-lsp", version: "1.11.0" },
         });
         return;
       }

@@ -232,17 +232,28 @@ describe("v1.8.5 trag/synth", () => {
     const { result } = await runTragSource(`
       import { playChiptune } from "trag/synth"
       export function run(): dynamic {
-        return playChiptune("C4 E4 G4", { bpm: 120 })
+        const r = playChiptune("C4 E4 G4", { bpm: 120 })
+        // stop CLI playback handle immediately if returned (avoid lingering audio in tests)
+        if (r != null && typeof r.stop === "function") {
+          try { r.stop() } catch (e) { /* ignore */ }
+        }
+        return r
       }
       var g: dynamic = globalThis
       g.__result = run()
     `);
 
     // In Bun test env there is usually no AudioContext.
-    expect(typeof result).toBe("object");
-    expect(typeof result.ok).toBe("boolean");
-    if (!result.ok) {
-      expect(String(result.reason).length).toBeGreaterThan(0);
+    // Browser path fallback: { ok: false, reason: ... }
+    // CLI fallback: handle { ok: true, playing: ..., stop() } or null when no audio player binary is installed.
+    if (result === null) {
+      expect(result).toBeNull();
+    } else {
+      expect(typeof result).toBe("object");
+      expect(typeof result.ok).toBe("boolean");
+      if (!result.ok) {
+        expect(String(result.reason).length).toBeGreaterThan(0);
+      }
     }
   });
 });

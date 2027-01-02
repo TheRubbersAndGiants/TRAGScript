@@ -4,10 +4,10 @@
   <p><strong>A multi-syntax, ActionScript-inspired web scripting language from <em>The Rubbers and Giants</em>.</strong><br/>Compile <code>.tgs</code>, <code>.trag</code>, and <code>.tragscript</code> to clean ES2022&ndash;ES2026 JavaScript, TypeScript, or ActionScript.</p>
 
   <p>
-    <a href="https://github.com/TheRubbersAndGiants/TRAGScript"><img src="https://img.shields.io/badge/version-v1.10.0-e11d48?style=flat-square&labelColor=232020" alt="Version v1.10.0" /></a>
+    <a href="https://github.com/TheRubbersAndGiants/TRAGScript"><img src="https://img.shields.io/badge/version-v1.11.0-e11d48?style=flat-square&labelColor=232020" alt="Version v1.11.0" /></a>
     <a href="https://npm.io/package/tragscript"><img src="https://img.shields.io/npm/v/tragscript?style=flat-square&label=npm&labelColor=232020&color=BFAFAF" alt="npm" /></a>
     <a href="https://marketplace.visualstudio.com/items?itemName=SunlitGold.tragscript-language"><img src="https://img.shields.io/badge/VS%20Code-Extension-5c4949?style=flat-square&labelColor=232020" alt="VS Code Extension" /></a>
-    <a href="#standard-library"><img src="https://img.shields.io/badge/stdlib-36%20modules-BFAFAF?style=flat-square&labelColor=232020" alt="36 Stdlib Modules" /></a>
+    <a href="#standard-library"><img src="https://img.shields.io/badge/stdlib-37%20modules-BFAFAF?style=flat-square&labelColor=232020" alt="37 Stdlib Modules" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-5c4949?style=flat-square&labelColor=232020" alt="License MIT" /></a>
   </p>
 
@@ -25,6 +25,12 @@
 TRAGScript is a web scripting language from *The Rubbers and Giants*. This repository contains `tragc`, a TypeScript transpiler that compiles `.tgs`, `.trag`, and `.tragscript` source files to clean ES2022 JavaScript (and more).
 
 > **Note:** Yes, this compiler was vibe-coded with AI! I designed the syntax rules, chose the features, and tested everything to build a fun, modern ActionScript-inspired language anyone can use.
+
+## v1.11.0
+
+- **`trag/puter` (37th stdlib module):** Zero-config browser + CLI-safe wrapper for [Puter.js](https://puter.com). In browser it auto-injects `https://puter.com` and awaits readiness; in Node/Bun it uses in-memory KV/FS fallbacks and clear errors for browser-only AI/auth calls (so `tragc check/run` and tests never crash).
+- **Puter API surface:** `puterReady()`, `puterChat(prompt, opts?)`, `puterTxt2Img(prompt)`, `puterKvSet/Get/Del/List()`, `puterFsWrite/Read/Mkdir/ReadDir()`, `puterSignIn/SignOut/User/IsSignedIn()`.
+- **`trag/sbm` upgraded to Sunlit Bitmap 2.0 (backwards-compatible):** keeps v1 `parseSbm`/`toSbm`/`sbmToSvg` behavior, and adds v2 text parsing (`@title/@author/@fps/@pivot/@hitbox/@tags/@custom/@palette/@layer/@frame/@anim`, named colors, RLE `color*N`/`N*color`/`Ncolor`, `repeat N:`, alpha-composited layers/frames) plus `decodeSbmBinary(bytes)` for `SBM\x02` zlib binaries and `getSbmAnimFrames(parsed, animName)`.
 
 ## v1.10.0
 
@@ -271,28 +277,31 @@ puts(Greeting.greet("namespace"))
 - Emitted imports rewrite relative `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
 
-![TRAGScript v1.10.0 Ecosystem](./assets/readme-ecosystem.svg)
+![TRAGScript v1.11.0 Ecosystem](./assets/readme-ecosystem.svg)
 
 ## Standard Library
 
-TRAGScript ships with **36 built-in stdlib modules** under [`Lib/`](Lib/) (also embedded in the compiler via `src/stdlib.ts` for browser-safe, offline resolution). Import them with the `trag/<name>` prefix:
+TRAGScript ships with **37 built-in stdlib modules** under [`Lib/`](Lib/) (also embedded in the compiler via `src/stdlib.ts` for browser-safe, offline resolution). Import them with the `trag/<name>` prefix:
 
 ```trag
 import { lerp, Vec2 } from "trag/math"
 import { aStar, StateMachine } from "trag/ai"
 import { TileMap } from "trag/tilemap"
 import { World } from "trag/ecs"
+import { puterChat, puterKvGet } from "trag/puter"
 ```
 
 | Area | Modules |
 | --- | --- |
 | **Core utilities** | `trag/math`, `trag/random`, `trag/regex`, `trag/json`, `trag/csv`, `trag/time`, `trag/color`, `trag/collections`, `trag/test` |
 | **System & I/O** | `trag/fs`, `trag/os`, `trag/path`, `trag/env`, `trag/http`, `trag/db`, `trag/channel` |
-| **Game & graphics** | `trag/tilemap` (tile grids, collision/visibility, CSV), `trag/ecs` (lightweight World/entity/component/system), `trag/ai` (A*, state machine, behavior trees, steering, OpenAI-compatible chat), `trag/synth` (chiptune/Web Audio WAV), `trag/sbm` (Sunlit Bitmap), `trag/vector` (TRAG-Vector `.tvec`/`.fla`), `trag/gui` |
+| **Game & graphics** | `trag/tilemap` (tile grids, collision/visibility, CSV), `trag/ecs` (lightweight World/entity/component/system), `trag/ai` (A*, state machine, behavior trees, steering, OpenAI-compatible chat), `trag/synth` (chiptune/Web Audio WAV), `trag/sbm` (Sunlit Bitmap v1+v2: text/`.sbm` decode, layers/frames/anims), `trag/vector` (TRAG-Vector `.tvec`/`.fla`), `trag/gui` |
 | **Data & numerics** | `trag/bignum`, `trag/save`, `trag/contract` |
+| **Cloud & web** | `trag/puter` (Puter.js wrapper: AI chat/txt2img, KV, FS, auth; browser auto-inject + CLI-safe fallbacks) |
 | **Polyglot / domain** | `trag/python`, `trag/ruby`, `trag/lua`, `trag/r`, `trag/q`, `trag/quantum`, `trag/red`, `trag/cobol`, `trag/speedcode` |
 | **UI** | `trag/tui` |
 
+- **v1.11.0 additions:** `trag/puter` (Puter.js cloud wrapper) and upgraded `trag/sbm` (Sunlit Bitmap 2.0 text/binary parsing, animations, composited layers).
 - **v1.10.0 additions:** `trag/tilemap`, `trag/ecs`, and `trag/ai` (A* pathfinding, `StateMachine`, behavior trees, 2D steering, and OpenAI-compatible `chatComplete`/`createChatSession` via `fetch`).
 - Built-in libraries are resolved to `Lib/<name>.trag`; see [`Lib/README.md`](Lib/README.md) for module details and contribution guidance.
 

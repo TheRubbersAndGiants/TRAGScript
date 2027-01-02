@@ -40,6 +40,7 @@ import bignumSource from "../Lib/bignum.trag" with { type: "text" };
 import tilemapSource from "../Lib/tilemap.trag" with { type: "text" };
 import ecsSource from "../Lib/ecs.trag" with { type: "text" };
 import aiSource from "../Lib/ai.trag" with { type: "text" };
+import puterSource from "../Lib/puter.trag" with { type: "text" };
 
 /** Keys are `Lib`-relative module paths without `.trag`/`.tragscript`. */
 export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
@@ -79,6 +80,7 @@ export const EMBEDDED_LIBRARY_SOURCES: ReadonlyMap<string, string> = new Map([
   ["tilemap", tilemapSource],
   ["ecs", ecsSource],
   ["ai", aiSource],
+  ["puter", puterSource],
 ]);
 
 export const EMBEDDED_LIBRARY_NAMES: readonly string[] = [...EMBEDDED_LIBRARY_SOURCES.keys()];
