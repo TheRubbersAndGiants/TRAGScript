@@ -4,7 +4,7 @@
   <p><strong>A multi-syntax, ActionScript-inspired web scripting language from <em>The Rubbers and Giants</em>.</strong><br/>Compile <code>.tgs</code>, <code>.trag</code>, and <code>.tragscript</code> to clean ES2022&ndash;ES2026 JavaScript, TypeScript, or ActionScript.</p>
 
   <p>
-    <a href="https://github.com/TheRubbersAndGiants/TRAGScript"><img src="https://img.shields.io/badge/version-v1.11.0-e11d48?style=flat-square&labelColor=232020" alt="Version v1.11.0" /></a>
+    <a href="https://github.com/TheRubbersAndGiants/TRAGScript"><img src="https://img.shields.io/badge/version-v1.12.0-e11d48?style=flat-square&labelColor=232020" alt="Version v1.12.0" /></a>
     <a href="https://npm.io/package/tragscript"><img src="https://img.shields.io/npm/v/tragscript?style=flat-square&label=npm&labelColor=232020&color=BFAFAF" alt="npm" /></a>
     <a href="https://marketplace.visualstudio.com/items?itemName=SunlitGold.tragscript-language"><img src="https://img.shields.io/badge/VS%20Code-Extension-5c4949?style=flat-square&labelColor=232020" alt="VS Code Extension" /></a>
     <a href="#standard-library"><img src="https://img.shields.io/badge/stdlib-37%20modules-BFAFAF?style=flat-square&labelColor=232020" alt="37 Stdlib Modules" /></a>
@@ -277,11 +277,11 @@ puts(Greeting.greet("namespace"))
 - Emitted imports rewrite relative `.trag` and `.tragscript` specifiers to `.js`. `tragc build` emits all modules with matching relative paths, so the generated output runs directly in browsers (`<script type="module">`), Bun, and Node (use `"type": "module"` or `.mjs` hosting for Node).
 - Warnings detected in a dependency are propagated to the entry module's `compile()` result.
 
-![TRAGScript v1.11.0 Ecosystem](./assets/readme-ecosystem.svg)
+![TRAGScript v1.12.0 Ecosystem](./assets/readme-ecosystem.svg)
 
 ## Standard Library
 
-TRAGScript ships with **37 built-in stdlib modules** under [`Lib/`](Lib/) (also embedded in the compiler via `src/stdlib.ts` for browser-safe, offline resolution). Import them with the `trag/<name>` prefix:
+TRAGScript ships with **38 built-in stdlib modules** under [`Lib/`](Lib/) (also embedded in the compiler via `src/stdlib.ts` for browser-safe, offline resolution). Import them with the `trag/<name>` prefix:
 
 ```trag
 import { lerp, Vec2 } from "trag/math"
@@ -289,6 +289,7 @@ import { aStar, StateMachine } from "trag/ai"
 import { TileMap } from "trag/tilemap"
 import { World } from "trag/ecs"
 import { puterChat, puterKvGet } from "trag/puter"
+import { packThought, unpackThought, createThoughtBus } from "trag/aitl64"
 ```
 
 | Area | Modules |
@@ -298,9 +299,11 @@ import { puterChat, puterKvGet } from "trag/puter"
 | **Game & graphics** | `trag/tilemap` (tile grids, collision/visibility, CSV), `trag/ecs` (lightweight World/entity/component/system), `trag/ai` (A*, state machine, behavior trees, steering, OpenAI-compatible chat), `trag/synth` (chiptune/Web Audio WAV), `trag/sbm` (Sunlit Bitmap v1+v2: text/`.sbm` decode, layers/frames/anims), `trag/vector` (TRAG-Vector `.tvec`/`.fla`), `trag/gui` |
 | **Data & numerics** | `trag/bignum`, `trag/save`, `trag/contract` |
 | **Cloud & web** | `trag/puter` (Puter.js wrapper: AI chat/txt2img, KV, FS, auth; browser auto-inject + CLI-safe fallbacks) |
+| **Interop / runtime** | `trag/aitl64` (64-bit AI Thought Lane register codec + dual-backend `TRAGThoughtBus`: bun:ffi native when available, in-memory seqlock/ring-buffer fallback for Node/browser/CI) |
 | **Polyglot / domain** | `trag/python`, `trag/ruby`, `trag/lua`, `trag/r`, `trag/q`, `trag/quantum`, `trag/red`, `trag/cobol`, `trag/speedcode` |
 | **UI** | `trag/tui` |
 
+- **v1.12.0 additions:** `trag/aitl64` (64-bit thought register codec + `TRAGThoughtBus`), `match` `default =>` alias and `return` inside match arms, and Windows drive-letter path-doubling fixes for `tragc run`/`tragc app`.
 - **v1.11.0 additions:** `trag/puter` (Puter.js cloud wrapper) and upgraded `trag/sbm` (Sunlit Bitmap 2.0 text/binary parsing, animations, composited layers).
 - **v1.10.0 additions:** `trag/tilemap`, `trag/ecs`, and `trag/ai` (A* pathfinding, `StateMachine`, behavior trees, 2D steering, and OpenAI-compatible `chatComplete`/`createChatSession` via `fetch`).
 - Built-in libraries are resolved to `Lib/<name>.trag`; see [`Lib/README.md`](Lib/README.md) for module details and contribution guidance.
@@ -515,7 +518,7 @@ v1.0.0 completes the TIMTOWTDI keyword/type/literal alias pass (additive, 1-to-1
 - **Control flow:** `repeat` → `loop`, `whenever` → `while`, `until` → negated `while (!(...))`, `otherwise` → `else`, `elif` → `elsif`, `yields` → `return`
 - **Types:** `integer` → `int`, `boolean` → `bool`, `string` → `String`, `any` → `dynamic` (`*`)
 - **Literals:** `nil` / `nothing` → `null`, `yes` → `true`, `no` → `false`
-- **Match polish:** `match` supports `case _ => ...` and `else => ...` wildcard catch-all arms (without treating `_` as an undefined variable lookup).
+- **Match polish:** `match` supports `case _ => ...`, `else => ...`, and `default => ...` wildcard catch-all arms (without treating `_` as an undefined variable lookup), and `return` is allowed inside match arms (e.g. `x => return value` or block arms) to return from the enclosing function.
 - **Interop polish:** `.constructor` is not accidentally rewritten for property access (fixes `Object.getPrototypeOf(...).constructor` and other inherited-property-name cases).
 - All aliases remain valid as property names after `.` / `?.` (e.g. `obj.variable`, `obj.yes`).
 

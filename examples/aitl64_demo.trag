@@ -1,0 +1,31 @@
+import { packThought, unpackThought, thoughtToHex, formatThought, hasFlag, setFlag, AITL_FLAG_VALID, AITL_FLAG_URGENT, createThoughtBus } from "trag/aitl64"
+
+// Pack a 64-bit AI thought register (pure BigInt codec, works everywhere).
+const t1 = packThought(7, 0x1234, 42, AITL_FLAG_VALID | AITL_FLAG_URGENT, 3, 9)
+console.log("t1:", thoughtToHex(t1))
+console.log("t1:", formatThought(t1))
+
+const u = unpackThought(t1)
+console.log("domain:", u.domainID, "concept:", u.conceptID, "nuance:", u.nuanceID)
+console.log("flags:", u.flags, "prev:", u.causalPrev, "next:", u.causalNext)
+console.log("urgent?", hasFlag(t1, AITL_FLAG_URGENT))
+
+// Flip a flag without touching other fields.
+const t2 = setFlag(t1, 0x20)
+console.log("t2:", formatThought(t2))
+
+// In-memory seqlock/ring-buffer thought bus (no native lib required).
+const bus = createThoughtBus(64)
+bus.publish(t1)
+bus.publishBurst([t2, packThought(1, 2, 3, AITL_FLAG_VALID, 0, 0)])
+
+console.log("latest:", thoughtToHex(bus.readLatest()))
+
+var msg = bus.poll()
+while (msg != null) {
+  console.log("polled:", formatThought(msg))
+  msg = bus.poll()
+}
+
+bus.close()
+console.log("bus closed:", bus.isClosed())

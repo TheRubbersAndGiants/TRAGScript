@@ -10,6 +10,7 @@ TRAGScript/
 |-- Lib/
 |   |-- README.md (72 lines)
 |   |-- ai.trag (408 lines)
+|   |-- aitl64.trag (277 lines)
 |   |-- bignum.trag (326 lines)
 |   |-- channel.trag (52 lines)
 |   |-- cobol.trag (17 lines)
@@ -47,7 +48,7 @@ TRAGScript/
 |   |-- tui.trag (92 lines)
 |   `-- vector.trag (224 lines)
 |-- Makefile (76 lines)
-|-- README.md (596 lines)
+|-- README.md (599 lines)
 |-- TREE.md (183 lines)
 |-- assets/
 |   |-- readme-ecosystem.svg (83 lines)
@@ -64,7 +65,7 @@ TRAGScript/
 |       |-- package.json (77 lines)
 |       |-- syntaxes/
 |       |   `-- tragscript.tmLanguage.json (246 lines)
-|       `-- tragscript-language-1.11.0.vsix (419 lines)
+|       `-- tragscript-language-1.11.1.vsix (415 lines)
 |-- examples/
 |   |-- 01_dom_filter.trag (86 lines)
 |   |-- 02_combat_sim.trag (76 lines)
@@ -73,6 +74,7 @@ TRAGScript/
 |   |-- 05_modules/
 |   |   |-- main.trag (15 lines)
 |   |   `-- math_utils.tragscript (25 lines)
+|   |-- aitl64_demo.trag (31 lines)
 |   |-- dom_app.trag (53 lines)
 |   |-- doom_rpg.html (26 lines)
 |   |-- doom_rpg.trag (41 lines)
@@ -119,9 +121,9 @@ TRAGScript/
 |-- src/
 |   |-- ast.ts (760 lines)
 |   |-- build.ts (785 lines)
-|   |-- checker.ts (7055 lines)
+|   |-- checker.ts (7061 lines)
 |   |-- cli.ts (1822 lines)
-|   |-- codegen.ts (2518 lines)
+|   |-- codegen.ts (2579 lines)
 |   |-- coffeescript.d.ts (7 lines)
 |   |-- compiler.ts (420 lines)
 |   |-- diagnostics.ts (347 lines)
@@ -131,11 +133,11 @@ TRAGScript/
 |   |-- lavender.ts (148 lines)
 |   |-- lexer.ts (1413 lines)
 |   |-- lsp.ts (1194 lines)
-|   |-- modules.ts (722 lines)
-|   |-- parser.ts (3759 lines)
+|   |-- modules.ts (813 lines)
+|   |-- parser.ts (3771 lines)
 |   |-- pkg.ts (341 lines)
 |   |-- polyglot.ts (2302 lines)
-|   |-- stdlib.ts (86 lines)
+|   |-- stdlib.ts (88 lines)
 |   |-- switch.ts (1339 lines)
 |   |-- tgsproj.ts (363 lines)
 |   |-- token.ts (199 lines)
@@ -167,6 +169,7 @@ TRAGScript/
 |   |-- v110-stdlib.test.ts (187 lines)
 |   |-- v110.test.ts (747 lines)
 |   |-- v111.test.ts (295 lines)
+|   |-- v112.test.ts (249 lines)
 |   |-- v140.test.ts (494 lines)
 |   |-- v150.test.ts (404 lines)
 |   |-- v160.test.ts (190 lines)

@@ -5661,16 +5661,22 @@ export class TypeChecker {
             }
           }
           if (c.guard) this.checkValueExpression(c.guard, caseScope);
-          const t =
-            c.body?.kind === "Block"
-              ? (this.checkBlockContents(c.body, caseScope), DYNAMIC)
-              : this.checkValueExpression(c.body, caseScope);
-          out =
-            out.kind === "dynamic"
-              ? t
-              : t.kind === "dynamic"
-                ? out
-                : joinTypes(out, t) ?? DYNAMIC;
+          if (c.body?.kind === "Block") {
+            this.checkBlockContents(c.body, caseScope);
+            // Block arms are treated as DYNAMIC today (last-expression inference is limited).
+            out = out.kind === "dynamic" ? DYNAMIC : out;
+          } else if (c.body?.kind === "Return") {
+            this.checkReturnStatement(c.body, caseScope);
+            // Return arms escape the enclosing function; they do not contribute to the match value type.
+          } else {
+            const t = this.checkValueExpression(c.body, caseScope);
+            out =
+              out.kind === "dynamic"
+                ? t
+                : t.kind === "dynamic"
+                  ? out
+                  : joinTypes(out, t) ?? DYNAMIC;
+          }
         }
         if (enumInfo && !hasWildcard) {
           const missing = enumInfo.variants

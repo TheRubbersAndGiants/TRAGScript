@@ -172485,8 +172485,15 @@ class TypeChecker {
           }
           if (c.guard)
             this.checkValueExpression(c.guard, caseScope);
-          const t = c.body?.kind === "Block" ? (this.checkBlockContents(c.body, caseScope), DYNAMIC) : this.checkValueExpression(c.body, caseScope);
-          out = out.kind === "dynamic" ? t : t.kind === "dynamic" ? out : joinTypes(out, t) ?? DYNAMIC;
+          if (c.body?.kind === "Block") {
+            this.checkBlockContents(c.body, caseScope);
+            out = out.kind === "dynamic" ? DYNAMIC : out;
+          } else if (c.body?.kind === "Return") {
+            this.checkReturnStatement(c.body, caseScope);
+          } else {
+            const t = this.checkValueExpression(c.body, caseScope);
+            out = out.kind === "dynamic" ? t : t.kind === "dynamic" ? out : joinTypes(out, t) ?? DYNAMIC;
+          }
         }
         if (enumInfo && !hasWildcard) {
           const missing = enumInfo.variants.map((v) => v.name).filter((name) => !covered.has(name));
@@ -176775,6 +176782,9 @@ class CodeGenerator {
       case "Assignment":
         return this.emitAssignment(statement, level);
       case "ExpressionStatement": {
+        if (statement.expression?.kind === "MatchExpression" && this.matchHasReturnArms(statement.expression)) {
+          return this.emitMatchStatement(statement.expression, level);
+        }
         const expression = this.emitExpression(statement.expression, 0, level);
         return `${this.indent(level)}${expression};`;
       }
@@ -176977,6 +176987,68 @@ ${this.indent(level)}}`;
       const asyncPrefix = m.async ? "async " : "";
       lines.push(`${this.indent(level)}${name}.prototype.${propertyKey(m.name)} = ${asyncPrefix}function(${params})${body};`);
     }
+    return lines.join(`
+`);
+  }
+  stmtContainsReturn(stmt) {
+    if (!stmt)
+      return false;
+    if (stmt.kind === "Return")
+      return true;
+    if (stmt.kind === "Block")
+      return (stmt.statements ?? []).some((s) => this.stmtContainsReturn(s));
+    if (stmt.kind === "If") {
+      return this.stmtContainsReturn(stmt.consequent) || (stmt.alternate ? this.stmtContainsReturn(stmt.alternate) : false);
+    }
+    return false;
+  }
+  matchHasReturnArms(expr) {
+    return (expr.cases ?? []).some((c) => {
+      if (!c?.body)
+        return false;
+      if (c.body.kind === "Return")
+        return true;
+      if (c.body.kind === "Block")
+        return this.stmtContainsReturn(c.body);
+      return false;
+    });
+  }
+  emitMatchStatement(expr, level) {
+    const value = this.emitExpression(expr.value, 0, level);
+    const lines = [];
+    lines.push(`${this.indent(level)}{`);
+    lines.push(`${this.indent(level + 1)}const __m = ${value};`);
+    const cases = expr.cases ?? [];
+    cases.forEach((c, idx) => {
+      const cond = this.emitMatchCondition("__m", c.pattern, level + 1);
+      const head = `${this.indent(level + 1)}${idx === 0 ? "if" : "else if"} (${cond}) {`;
+      lines.push(head);
+      const indent = level + 2 + (c.guard ? 1 : 0);
+      if (c.guard) {
+        lines.push(`${this.indent(level + 2)}if (!(${this.emitExpression(c.guard, 0, level + 2)})) { /* no match */ } else {`);
+      }
+      if (c.pattern?.kind === "CallExpression" && c.pattern.callee?.kind === "Identifier") {
+        const args = c.pattern.args ?? [];
+        args.forEach((a, i) => {
+          if (a.kind === "Identifier") {
+            lines.push(`${this.indent(indent)}const ${a.name} = __m.${a.name} ?? __m[${JSON.stringify(a.name)}] ?? Object.values(__m).slice(1)[${i}];`);
+          }
+        });
+      }
+      if (c.body?.kind === "Block") {
+        const stmts = c.body.statements ?? [];
+        for (const s of stmts)
+          lines.push(this.emitStatement(s, indent));
+      } else if (c.body?.kind === "Return") {
+        lines.push(this.emitStatement(c.body, indent));
+      } else {
+        lines.push(`${this.indent(indent)}${this.emitExpression(c.body, 0, indent)};`);
+      }
+      if (c.guard)
+        lines.push(`${this.indent(level + 2)}}`);
+      lines.push(`${this.indent(level + 1)}}`);
+    });
+    lines.push(`${this.indent(level)}}`);
     return lines.join(`
 `);
   }
@@ -177508,6 +177580,8 @@ ${this.indent(level + 1)}})()`;
               lines.push(...this.emitStatementLines(stmts, indent));
               lines.push(`${this.indent(indent)}return undefined;`);
             }
+          } else if (c.body?.kind === "Return") {
+            lines.push(this.emitStatement(c.body, indent));
           } else {
             lines.push(`${this.indent(indent)}return ${this.emitExpression(c.body, 0, indent)};`);
           }
@@ -181328,6 +181402,10 @@ class Parser {
         const t = this.advance();
         pattern = { kind: "Identifier", name: "_", span: t.span };
         isElse = true;
+      } else if ((this.check("default") || this.current().kind === "identifier" && this.current().lexeme === "default") && (this.peek().kind === "=>" || this.peek().kind === "if")) {
+        const t = this.advance();
+        pattern = { kind: "Identifier", name: "_", span: t.span };
+        isElse = true;
       } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && (this.peek().kind === "=>" || this.peek().kind === "if")) {
         const t = this.advance();
         pattern = { kind: "Identifier", name: "_", span: t.span };
@@ -181360,7 +181438,14 @@ class Parser {
       let body;
       if (this.check("{"))
         body = this.parseBlockStatement();
-      else
+      else if (this.check("return")) {
+        const ret = this.parseReturnOrPostfix();
+        if (ret.kind === "Return") {
+          body = ret;
+        } else {
+          body = { kind: "Block", statements: [ret], span: ret.span };
+        }
+      } else
         body = this.parseExpression();
       cases.push({ pattern, guard, body, span: { start: pStart.span.start, end: body.span.end } });
       this.match(",");
@@ -187916,6 +188001,286 @@ export async function puterIsSignedIn(): Promise<dynamic> {
 }
 `;
 
+// Lib/aitl64.trag
+var aitl64_default = `// aitl64: 64-bit AI Thought Lane (AITL) register codec + TRAGThoughtBus.
+// Pure-TRAG BigInt codec works in Bun, Node, and browsers with zero native deps.
+// TRAGThoughtBus uses bun:ffi when a native libaitl64 is available, otherwise
+// falls back to an in-memory seqlock/ring-buffer bus (SharedArrayBuffer /
+// BigUint64Array) so tragc check/run and browser demos work seamlessly.
+
+export const AITL64_LAYOUT: String = "domainID:8|conceptID:16|nuanceID:8|flags:8|causalPrev:12|causalNext:12"
+
+export const AITL64_DOMAIN_SHIFT: int = 56
+export const AITL64_CONCEPT_SHIFT: int = 40
+export const AITL64_NUANCE_SHIFT: int = 32
+export const AITL64_FLAGS_SHIFT: int = 24
+export const AITL64_PREV_SHIFT: int = 12
+export const AITL64_NEXT_SHIFT: int = 0
+
+export const AITL64_DOMAIN_MASK: dynamic = js("0xFFn")
+export const AITL64_CONCEPT_MASK: dynamic = js("0xFFFFn")
+export const AITL64_NUANCE_MASK: dynamic = js("0xFFn")
+export const AITL64_FLAGS_MASK: dynamic = js("0xFFn")
+export const AITL64_PREV_MASK: dynamic = js("0xFFFn")
+export const AITL64_NEXT_MASK: dynamic = js("0xFFFn")
+export const AITL64_U64_MASK: dynamic = js("0xFFFFFFFFFFFFFFFFn")
+
+// Common flag bits (convention; callers may define their own).
+export const AITL_FLAG_VALID: int = 1
+export const AITL_FLAG_URGENT: int = 2
+export const AITL_FLAG_PRIVATE: int = 4
+export const AITL_FLAG_SYNC: int = 8
+export const AITL_FLAG_ERROR: int = 16
+export const AITL_FLAG_DONE: int = 32
+export const AITL_FLAG_PINNED: int = 64
+export const AITL_FLAG_EPHEMERAL: int = 128
+
+fn __u64(v: dynamic): dynamic {
+  return js("((typeof v === 'bigint' ? v : BigInt.asIntN(64, BigInt(Math.trunc(Number(v) || 0)))) & 0xFFFFFFFFFFFFFFFFn)")
+}
+
+fn __toBigInt(v: dynamic): dynamic {
+  return js("(typeof v === 'bigint' ? v : BigInt(Math.trunc(Number(v) || 0)))")
+}
+
+fn __mask(shift: int, mask: dynamic): dynamic {
+  return js("((mask) << BigInt(shift))")
+}
+
+fn __field(word: dynamic, shift: int, mask: dynamic): dynamic {
+  return js("(((__u64(word)) >> BigInt(shift)) & mask)")
+}
+
+export fn aitlU64(v: dynamic): dynamic {
+  return __u64(v)
+}
+
+export fn packThought(domainID: dynamic, conceptID: dynamic, nuanceID: dynamic = 0, flags: dynamic = 0, causalPrev: dynamic = 0, causalNext: dynamic = 0): dynamic {
+  const d = js("(__toBigInt(domainID) & 0xFFn)")
+  const c = js("(__toBigInt(conceptID) & 0xFFFFn)")
+  const n = js("(__toBigInt(nuanceID) & 0xFFn)")
+  const f = js("(__toBigInt(flags) & 0xFFn)")
+  const p = js("(__toBigInt(causalPrev) & 0xFFFn)")
+  const x = js("(__toBigInt(causalNext) & 0xFFFn)")
+  return js("(((d << 56n) | (c << 40n) | (n << 32n) | (f << 24n) | (p << 12n) | (x)) & 0xFFFFFFFFFFFFFFFFn)")
+}
+
+export fn unpackThought(word: dynamic): dynamic {
+  const w = __u64(word)
+  return {
+    domainID: js("Number((w >> 56n) & 0xFFn)"),
+    conceptID: js("Number((w >> 40n) & 0xFFFFn)"),
+    nuanceID: js("Number((w >> 32n) & 0xFFn)"),
+    flags: js("Number((w >> 24n) & 0xFFn)"),
+    causalPrev: js("Number((w >> 12n) & 0xFFFn)"),
+    causalNext: js("Number(w & 0xFFFn)"),
+    raw: w
+  }
+}
+
+export fn thoughtDomain(word: dynamic): int {
+  return js("Number((__u64(word) >> 56n) & 0xFFn)")
+}
+
+export fn thoughtConcept(word: dynamic): int {
+  return js("Number((__u64(word) >> 40n) & 0xFFFFn)")
+}
+
+export fn thoughtNuance(word: dynamic): int {
+  return js("Number((__u64(word) >> 32n) & 0xFFn)")
+}
+
+export fn thoughtFlags(word: dynamic): int {
+  return js("Number((__u64(word) >> 24n) & 0xFFn)")
+}
+
+export fn thoughtCausalPrev(word: dynamic): int {
+  return js("Number((__u64(word) >> 12n) & 0xFFFn)")
+}
+
+export fn thoughtCausalNext(word: dynamic): int {
+  return js("Number(__u64(word) & 0xFFFn)")
+}
+
+export fn hasFlag(word: dynamic, flag: dynamic): bool {
+  const f = js("(__toBigInt(flag) & 0xFFn)")
+  return js("(((__u64(word) >> 24n) & f) === f) && f !== 0n")
+}
+
+export fn setFlag(word: dynamic, flag: dynamic): dynamic {
+  const f = js("(__toBigInt(flag) & 0xFFn)")
+  return js("(__u64(word) | (f << 24n))")
+}
+
+export fn clearFlag(word: dynamic, flag: dynamic): dynamic {
+  const f = js("(__toBigInt(flag) & 0xFFn)")
+  return js("(__u64(word) & (~(f << 24n) & 0xFFFFFFFFFFFFFFFFn))")
+}
+
+export fn withCausalPrev(word: dynamic, causalPrev: dynamic): dynamic {
+  const p = js("(__toBigInt(causalPrev) & 0xFFFn)")
+  return js("((__u64(word) & ~(0xFFFn << 12n)) | (p << 12n))")
+}
+
+export fn withCausalNext(word: dynamic, causalNext: dynamic): dynamic {
+  const x = js("(__toBigInt(causalNext) & 0xFFFn)")
+  return js("((__u64(word) & ~0xFFFn) | x)")
+}
+
+export fn thoughtToHex(word: dynamic): String {
+  const w = __u64(word)
+  return js("'0x' + w.toString(16).padStart(16, '0')")
+}
+
+export fn thoughtFromHex(hex: dynamic): dynamic {
+  return js("(() => { const s = String(hex ?? '0').trim(); const n = s.startsWith('-') ? -BigInt(s.slice(1)) : BigInt(s); return (n & 0xFFFFFFFFFFFFFFFFn); })()")
+}
+
+export fn formatThought(word: dynamic): String {
+  const t = unpackThought(word)
+  return js("\`domain=\${t.domainID} concept=\${t.conceptID} nuance=\${t.nuanceID} flags=0x\${Number(t.flags).toString(16)} prev=\${t.causalPrev} next=\${t.causalNext} raw=\${'0x'+__u64(word).toString(16).padStart(16,'0')}\`")
+}
+
+fn __isBun(): bool {
+  return js("typeof globalThis !== 'undefined' && typeof globalThis.Bun !== 'undefined'")
+}
+
+fn __defaultNativeLibCandidates(): dynamic {
+  return js("(() => { const env = (typeof process !== 'undefined' && process.env && process.env.AITL64_LIB) ? [process.env.AITL64_LIB] : []; const names = ['libaitl64.dylib','libaitl64.so','libaitl64.dll','aitl64.dll']; const bases = ['.', '../aitl64', '../../aitl64']; const out = [...env]; for (const b of bases) for (const n of names) out.push(b + '/' + n); for (const n of names) out.push(n); return out; })()")
+}
+
+async fn __tryLoadNative(libPath: dynamic = null): dynamic {
+  if (!__isBun()) return null
+  const candidates = js("libPath ? [String(libPath)] : __defaultNativeLibCandidates()")
+  const result = await js("(async () => { try { const ffi = await import('bun:'+'ffi'); const dlopen = ffi.dlopen; const FFIType = ffi.FFIType; if (typeof dlopen !== 'function') return null; for (const p of (Array.isArray(candidates) ? candidates : [])) { try { const lib = dlopen(String(p), { aitl64_bus_create: { args: [FFIType.u32], returns: FFIType.ptr }, aitl64_bus_publish: { args: [FFIType.ptr, FFIType.u64], returns: FFIType.i32 }, aitl64_bus_poll: { args: [FFIType.ptr], returns: FFIType.u64 }, aitl64_bus_read_latest: { args: [FFIType.ptr], returns: FFIType.u64 }, aitl64_bus_close: { args: [FFIType.ptr], returns: FFIType.void } }); return { kind: 'bun-ffi', path: String(p), ffi, lib, symbols: lib.symbols }; } catch (_e) { /* try next */ } } return null; } catch (_e) { return null; } })()")
+  return result
+}
+
+fn __createMemoryBus(capacity: int = 256): dynamic {
+  const cap: int = js("Math.max(1, (Number(capacity) || 256) | 0)")
+  return js("(() => { const capacity = cap; const canSAB = typeof SharedArrayBuffer !== 'undefined'; const bytes = 16 + capacity * 16; const buf = canSAB ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes); const words = new BigUint64Array(buf); const MASK = 0xFFFFFFFFFFFFFFFFn; const u64 = (v) => ((typeof v === 'bigint' ? v : BigInt(Math.trunc(Number(v)||0))) & MASK); const slotSeq = (i) => 2 + (i * 2); const slotVal = (i) => 2 + (i * 2) + 1; const bus = { kind: 'memory', backend: canSAB ? 'shared-memory-seqlock' : 'memory-seqlock', buffer: buf, words, capacity, closed: false, readCursor: 0, poll() { if (bus.closed) return null; const count = Number(words[1]); if (bus.readCursor >= count) return null; const idx = (bus.readCursor % capacity); const seq = words[slotSeq(idx)]; if ((seq & 1n) === 1n) return null; const val = words[slotVal(idx)]; const seq2 = words[slotSeq(idx)]; if (seq !== seq2 || (seq2 & 1n) === 1n) return null; bus.readCursor++; return u64(val); }, readLatest() { const count = Number(words[1]); if (count <= 0) return null; const idx = ((count - 1) % capacity); const seq = words[slotSeq(idx)]; const val = words[slotVal(idx)]; const seq2 = words[slotSeq(idx)]; if (seq !== seq2) return u64(words[slotVal(idx)]); return u64(val); }, publish(value) { if (bus.closed) throw new Error('TRAGThoughtBus is closed'); const v = u64(value); const count = Number(words[1]); const idx = count % capacity; const s = words[slotSeq(idx)]; const next = (s & ~1n) + 1n; words[slotSeq(idx)] = next; words[slotVal(idx)] = v; words[slotSeq(idx)] = next + 1n; words[1] = BigInt(count + 1); words[0] = BigInt((idx + 1) % capacity); return v; }, publishBurst(values) { const arr = Array.isArray(values) ? values : Array.from(values || []); const out = []; for (const v of arr) out.push(bus.publish(v)); return out; }, close() { bus.closed = true; }, stats() { return { kind: bus.kind, backend: bus.backend, capacity: bus.capacity, count: Number(words[1]), closed: bus.closed, readCursor: bus.readCursor }; } }; return bus; })()")
+}
+
+export class TRAGThoughtBus {
+  var _bus: dynamic = null
+  var _native: dynamic = null
+  var _backend: String = "memory"
+
+  constructor(capacity: int = 256, nativeBus: dynamic = null) {
+    this._native = nativeBus
+    if (nativeBus != null) {
+      this._bus = nativeBus
+      this._backend = "native"
+    } else {
+      this._bus = __createMemoryBus(capacity)
+      this._backend = String(js("this._bus.backend || 'memory-seqlock'"))
+    }
+  }
+
+  fn backend(): String {
+    return this._backend
+  }
+
+  fn isNative(): bool {
+    return this._backend == "native" || this._backend == "bun-ffi"
+  }
+
+  fn isClosed(): bool {
+    const b = this._bus
+    return js("Boolean(b && b.closed)")
+  }
+
+  fn stats(): dynamic {
+    const b = this._bus
+    if (this.isNative()) {
+      return { kind: "native", backend: this._backend, closed: this.isClosed() }
+    }
+    const backend = this._backend
+    return js("(() => { if (b && typeof b.stats === 'function') return b.stats(); const words = b && b.words; return { kind: (b && b.kind) || 'memory', backend: backend, capacity: (b && b.capacity) || 0, count: words ? Number(words[1]) : ((b && b.count) || 0), closed: Boolean(b && b.closed), readCursor: (b && b.readCursor) || 0 }; })()")
+  }
+
+  fn publish(value: dynamic): dynamic {
+    if (this.isClosed()) throw "TRAGThoughtBus is closed"
+    if (this.isNative()) {
+      const b = this._bus
+      const v = __u64(value)
+      const rc = js("(() => { try { if (b && b.symbols && typeof b.symbols.aitl64_bus_publish === 'function') return b.symbols.aitl64_bus_publish(b.handle ?? b.ptr ?? 0, v); if (b && typeof b.publish === 'function') return b.publish(v); } catch (_e) { return -1; } return -1; })()")
+      if (js("Number(rc) < 0")) throw "TRAGThoughtBus native publish failed"
+      return v
+    }
+    const b = this._bus
+    return js("b.publish(value)")
+  }
+
+  fn publishBurst(values: dynamic): dynamic {
+    if (this.isClosed()) throw "TRAGThoughtBus is closed"
+    const arr = js("Array.isArray(values) ? values : Array.from(values || [])")
+    const out: dynamic = js("[]")
+    // Publish in order (works for both native and memory backends).
+    var i: int = 0
+    const len: int = js("arr.length")
+    while (i < len) {
+      const v = js("arr[i]")
+      const published = this.publish(v)
+      js("out.push(published)")
+      i = i + 1
+    }
+    return out
+  }
+
+  fn poll(): dynamic {
+    if (this.isClosed()) return null
+    if (this.isNative()) {
+      const b = this._bus
+      return js("(() => { try { if (b && b.symbols && typeof b.symbols.aitl64_bus_poll === 'function') { const v = b.symbols.aitl64_bus_poll(b.handle ?? b.ptr ?? 0); if (v === null || v === undefined) return null; if (typeof v === 'bigint') return v; const n = BigInt(v); return n; } if (b && typeof b.poll === 'function') return b.poll(); } catch (_e) { return null; } return null; })()")
+    }
+    const b = this._bus
+    return js("b.poll()")
+  }
+
+  fn readLatest(): dynamic {
+    if (this.isNative()) {
+      const b = this._bus
+      return js("(() => { try { if (b && b.symbols && typeof b.symbols.aitl64_bus_read_latest === 'function') { const v = b.symbols.aitl64_bus_read_latest(b.handle ?? b.ptr ?? 0); if (v === null || v === undefined) return null; if (typeof v === 'bigint') return v; return BigInt(v); } if (b && typeof b.readLatest === 'function') return b.readLatest(); } catch (_e) { return null; } return null; })()")
+    }
+    const b = this._bus
+    return js("b.readLatest()")
+  }
+
+  fn close(): void {
+    if (this.isClosed()) return
+    if (this.isNative()) {
+      const b = this._bus
+      js("(() => { try { if (b && b.symbols && typeof b.symbols.aitl64_bus_close === 'function') b.symbols.aitl64_bus_close(b.handle ?? b.ptr ?? 0); if (b && b.lib && typeof b.lib.close === 'function') b.lib.close(); if (b) b.closed = true; } catch (_e) { if (b) b.closed = true; } })()")
+      return
+    }
+    const b = this._bus
+    js("b.close()")
+  }
+}
+
+export fn createThoughtBus(capacity: int = 256): TRAGThoughtBus {
+  return new TRAGThoughtBus(capacity, null)
+}
+
+export async fn openThoughtBus(capacity: int = 256, libPath: dynamic = null): dynamic {
+  const nativeBus = await __tryLoadNative(libPath)
+  if (nativeBus != null) {
+    // Create native bus handle if symbol exists.
+    js("(() => { try { if (nativeBus.symbols && typeof nativeBus.symbols.aitl64_bus_create === 'function') { nativeBus.handle = nativeBus.symbols.aitl64_bus_create(Number(capacity) || 256); nativeBus.ptr = nativeBus.handle; nativeBus.closed = false; } } catch (_e) { /* fall through */ } })()")
+    const hasHandle = js("Boolean(nativeBus && (nativeBus.handle !== undefined && nativeBus.handle !== null))")
+    if (hasHandle) {
+      const bus = new TRAGThoughtBus(capacity, nativeBus)
+      js("bus._backend = 'bun-ffi'")
+      return bus
+    }
+    // Library loaded but no create symbol: close and fall back.
+    js("(() => { try { if (nativeBus.lib && typeof nativeBus.lib.close === 'function') nativeBus.lib.close(); } catch (_e) {} })()")
+  }
+  return new TRAGThoughtBus(capacity, null)
+}
+`;
+
 // src/stdlib.ts
 var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["math", math_default],
@@ -187954,7 +188319,8 @@ var EMBEDDED_LIBRARY_SOURCES = new Map([
   ["tilemap", tilemap_default],
   ["ecs", ecs_default],
   ["ai", ai_default],
-  ["puter", puter_default]
+  ["puter", puter_default],
+  ["aitl64", aitl64_default]
 ]);
 var EMBEDDED_LIBRARY_NAMES = [...EMBEDDED_LIBRARY_SOURCES.keys()];
 
@@ -187986,12 +188352,46 @@ function stripModuleExtension(path) {
 function nodeProcess() {
   return globalThis.process;
 }
+function toPosixPath(path) {
+  return path.replace(/\\/g, "/");
+}
+function isWindowsDrivePath(path) {
+  return /^[a-zA-Z]:\//.test(path);
+}
+function isUncPath(path) {
+  return path.startsWith("//");
+}
+function isAbsoluteLike(path) {
+  return path.startsWith("/") || isWindowsDrivePath(path);
+}
+function pathRoot(path) {
+  if (isWindowsDrivePath(path))
+    return path.slice(0, 2).toLowerCase() + "/";
+  if (isUncPath(path)) {
+    const parts = path.slice(2).split("/").filter((p) => p.length > 0);
+    if (parts.length >= 2)
+      return `//${parts[0]}/${parts[1]}/`;
+    return "//";
+  }
+  return "/";
+}
 function splitPosix(path) {
-  return path.split("/").filter((part) => part.length > 0);
+  const p = toPosixPath(path);
+  let rest = p;
+  if (isWindowsDrivePath(p))
+    rest = p.slice(3);
+  else if (isUncPath(p)) {
+    const parts = p.slice(2).split("/").filter((s) => s.length > 0);
+    rest = parts.slice(2).join("/");
+  } else if (p.startsWith("/"))
+    rest = p.slice(1);
+  return rest.split("/").filter((part) => part.length > 0);
 }
 function normalizeAbsolute(path) {
+  const p = toPosixPath(path);
+  const root = pathRoot(p);
   const parts = [];
-  for (const part of splitPosix(path)) {
+  for (const part of splitPosix(p)) {
     if (part === ".")
       continue;
     if (part === "..") {
@@ -188000,52 +188400,97 @@ function normalizeAbsolute(path) {
     }
     parts.push(part);
   }
-  return `/${parts.join("/")}`;
+  const joined = parts.join("/");
+  if (root === "/")
+    return `/${joined}`;
+  return root + joined;
 }
 function joinPosix(...parts) {
-  return parts.join("/").replace(/\/{2,}/g, "/");
+  return toPosixPath(parts.join("/")).replace(/\/{2,}/g, (m, offset, s) => {
+    if (offset === 0)
+      return "//";
+    if (offset === 2 && /^[a-zA-Z]:/.test(s))
+      return "/";
+    return "/";
+  });
 }
 function resolvePosix(...inputs) {
   let resolved = "";
   let foundAbsolute = false;
   for (let i = inputs.length - 1;i >= 0; i--) {
-    const input = inputs[i] ?? "";
+    const input = toPosixPath(inputs[i] ?? "");
     if (input === "")
       continue;
     resolved = joinPosix(input, resolved);
-    if (input.startsWith("/")) {
+    if (isAbsoluteLike(input)) {
       foundAbsolute = true;
       break;
     }
   }
   if (!foundAbsolute) {
     const proc = nodeProcess();
-    const cwd = typeof proc?.cwd === "function" ? proc.cwd() : "/";
+    const cwd = typeof proc?.cwd === "function" ? toPosixPath(proc.cwd()) : "/";
     resolved = joinPosix(cwd, resolved);
   }
   return normalizeAbsolute(resolved);
 }
 function dirnamePosix(path) {
-  const normalized = normalizeAbsolute(path);
-  if (normalized === "/")
-    return "/";
+  const p = toPosixPath(path);
+  const normalized = normalizeAbsolute(p);
+  const root = pathRoot(normalized);
+  if (normalized === root || normalized === root.replace(/\/$/, ""))
+    return root.endsWith("/") ? root.slice(0, -1) || root : root;
   const index = normalized.lastIndexOf("/");
-  return index <= 0 ? "/" : normalized.slice(0, index);
+  if (index < 0)
+    return ".";
+  const dir = normalized.slice(0, index);
+  if (isWindowsDrivePath(normalized) && dir.length === 2)
+    return dir + "/";
+  if (isUncPath(normalized)) {
+    const rootNoSlash = root.endsWith("/") ? root.slice(0, -1) : root;
+    if (dir.length <= rootNoSlash.length)
+      return rootNoSlash;
+  }
+  return dir === "" ? root : dir;
 }
 function basenamePosix(path) {
-  const trimmed = path.replace(/\/+$/, "");
+  const trimmed = toPosixPath(path).replace(/\/+$/, "");
   const index = trimmed.lastIndexOf("/");
   return index === -1 ? trimmed : trimmed.slice(index + 1);
 }
+function sameRoot(a, b) {
+  const ra = pathRoot(toPosixPath(a));
+  const rb = pathRoot(toPosixPath(b));
+  if (isWindowsDrivePath(a) || isWindowsDrivePath(b))
+    return ra.toLowerCase() === rb.toLowerCase();
+  return ra === rb;
+}
+function toFileHref(absPath) {
+  const p = normalizeAbsolute(absPath);
+  if (isWindowsDrivePath(p)) {
+    return `file:///${p}`;
+  }
+  if (isUncPath(p)) {
+    return `file:${p}`;
+  }
+  return `file://${p}`;
+}
 function relativePosix(from, to) {
-  const fromParts = splitPosix(normalizeAbsolute(from));
-  const toParts = splitPosix(normalizeAbsolute(to));
+  const fromNorm = normalizeAbsolute(from);
+  const toNorm = normalizeAbsolute(to);
+  if (!sameRoot(fromNorm, toNorm)) {
+    return toFileHref(toNorm);
+  }
+  const fromParts = splitPosix(fromNorm);
+  const toParts = splitPosix(toNorm);
+  const win = isWindowsDrivePath(fromNorm) || isWindowsDrivePath(toNorm) || isUncPath(fromNorm);
   let common = 0;
-  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
+  while (common < fromParts.length && common < toParts.length && (win ? fromParts[common].toLowerCase() === toParts[common].toLowerCase() : fromParts[common] === toParts[common])) {
     common++;
   }
   const up = Array.from({ length: fromParts.length - common }, () => "..");
-  return [...up, ...toParts.slice(common)].join("/");
+  const parts = [...up, ...toParts.slice(common)];
+  return parts.join("/") || ".";
 }
 var LIBRARY_IMPORT_PREFIX = "trag/";
 function isLibrarySpecifier(specifier) {
@@ -188144,9 +188589,10 @@ function rewriteGraphImports(code, imports, thisOutputPath, outputPathForId, opt
     if (!targetPath)
       continue;
     const fromSpec = imp.specifier.startsWith(".") || imp.specifier.startsWith("/") ? rewriteModuleSpecifier(imp.specifier, options.target) : imp.specifier;
-    let rel = relativePosix(thisDir, targetPath).split("/").join("/");
+    let rel = toPosixPath(relativePosix(thisDir, targetPath));
+    const isAbsoluteSpecifier = /^[a-zA-Z]:\//.test(rel) || rel.startsWith("//") || rel.startsWith("file:");
     const isRelative = rel === "." || rel === ".." || rel.startsWith("./") || rel.startsWith("../");
-    if (!isRelative)
+    if (!isRelative && !isAbsoluteSpecifier)
       rel = `./${rel}`;
     const needle = `from ${JSON.stringify(fromSpec)};`;
     out = out.split(needle).join(`from ${JSON.stringify(rel)};`);
@@ -190388,7 +190834,7 @@ class LspServer {
             referencesProvider: true,
             renameProvider: { prepareProvider: true }
           },
-          serverInfo: { name: "tragscript-lsp", version: "1.11.0" }
+          serverInfo: { name: "tragscript-lsp", version: "1.12.0" }
         });
         return;
       }
@@ -192247,7 +192693,7 @@ function unpackProjectToDir(filePath, outDir) {
 }
 
 // src/cli.ts
-var VERSION = "1.11.1";
+var VERSION = "1.12.0";
 var USAGE = `Usage: tragc <input.tgs|input.trag|input.tragscript> [options]
        tragc <command> [options]
 

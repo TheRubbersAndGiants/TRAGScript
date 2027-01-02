@@ -61,14 +61,53 @@ function nodeProcess(): NodeProcessLike | undefined {
   return (globalThis as { process?: NodeProcessLike }).process;
 }
 
-/** Browser-safe POSIX path helpers (the compiler must bundle without Node). */
+/** Browser-safe path helpers (the compiler must bundle without Node).
+ *  Handles POSIX paths and Windows drive/UNC paths so temp-dir materialization
+ *  on Windows does not produce doubled drive-letter import specifiers. */
+function toPosixPath(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+function isWindowsDrivePath(path: string): boolean {
+  return /^[a-zA-Z]:\//.test(path);
+}
+
+function isUncPath(path: string): boolean {
+  return path.startsWith("//");
+}
+
+function isAbsoluteLike(path: string): boolean {
+  return path.startsWith("/") || isWindowsDrivePath(path);
+}
+
+function pathRoot(path: string): string {
+  if (isWindowsDrivePath(path)) return path.slice(0, 2).toLowerCase() + "/";
+  if (isUncPath(path)) {
+    const parts = path.slice(2).split("/").filter((p) => p.length > 0);
+    // //server/share
+    if (parts.length >= 2) return `//${parts[0]}/${parts[1]}/`;
+    return "//";
+  }
+  return "/";
+}
+
 function splitPosix(path: string): string[] {
-  return path.split("/").filter((part) => part.length > 0);
+  const p = toPosixPath(path);
+  // Strip windows drive or UNC root for segment splitting.
+  let rest = p;
+  if (isWindowsDrivePath(p)) rest = p.slice(3);
+  else if (isUncPath(p)) {
+    const parts = p.slice(2).split("/").filter((s) => s.length > 0);
+    rest = parts.slice(2).join("/");
+  } else if (p.startsWith("/")) rest = p.slice(1);
+  return rest.split("/").filter((part) => part.length > 0);
 }
 
 function normalizeAbsolute(path: string): string {
+  const p = toPosixPath(path);
+  const root = pathRoot(p);
   const parts: string[] = [];
-  for (const part of splitPosix(path)) {
+  for (const part of splitPosix(p)) {
     if (part === ".") continue;
     if (part === "..") {
       parts.pop();
@@ -76,59 +115,108 @@ function normalizeAbsolute(path: string): string {
     }
     parts.push(part);
   }
-  return `/${parts.join("/")}`;
+  const joined = parts.join("/");
+  if (root === "/") return `/${joined}`;
+  // root ends with '/'
+  return root + joined;
 }
 
 function joinPosix(...parts: string[]): string {
-  return parts.join("/").replace(/\/{2,}/g, "/");
+  return toPosixPath(parts.join("/")).replace(/\/{2,}/g, (m, offset: number, s: string) => {
+    // Preserve leading '//' for UNC and preserve 'C:/' drive.
+    if (offset === 0) return "//";
+    // Don't collapse the slash after drive letter like C:/
+    if (offset === 2 && /^[a-zA-Z]:/.test(s)) return "/";
+    return "/";
+  });
 }
 
 function resolvePosix(...inputs: string[]): string {
   let resolved = "";
   let foundAbsolute = false;
   for (let i = inputs.length - 1; i >= 0; i--) {
-    const input = inputs[i] ?? "";
+    const input = toPosixPath(inputs[i] ?? "");
     if (input === "") continue;
     resolved = joinPosix(input, resolved);
-    if (input.startsWith("/")) {
+    if (isAbsoluteLike(input)) {
       foundAbsolute = true;
       break;
     }
   }
   if (!foundAbsolute) {
     const proc = nodeProcess();
-    const cwd = typeof proc?.cwd === "function" ? proc.cwd() : "/";
+    const cwd = typeof proc?.cwd === "function" ? toPosixPath(proc.cwd()) : "/";
     resolved = joinPosix(cwd, resolved);
   }
   return normalizeAbsolute(resolved);
 }
 
 function dirnamePosix(path: string): string {
-  const normalized = normalizeAbsolute(path);
-  if (normalized === "/") return "/";
+  const p = toPosixPath(path);
+  const normalized = normalizeAbsolute(p);
+  const root = pathRoot(normalized);
+  if (normalized === root || normalized === root.replace(/\/$/, "")) return root.endsWith("/") ? root.slice(0, -1) || root : root;
   const index = normalized.lastIndexOf("/");
-  return index <= 0 ? "/" : normalized.slice(0, index);
+  if (index < 0) return ".";
+  const dir = normalized.slice(0, index);
+  // Don't strip root (e.g. C:/ or //server/share)
+  if (isWindowsDrivePath(normalized) && dir.length === 2) return dir + "/";
+  if (isUncPath(normalized)) {
+    const rootNoSlash = root.endsWith("/") ? root.slice(0, -1) : root;
+    if (dir.length <= rootNoSlash.length) return rootNoSlash;
+  }
+  return dir === "" ? root : dir;
 }
 
 function basenamePosix(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
+  const trimmed = toPosixPath(path).replace(/\/+$/, "");
   const index = trimmed.lastIndexOf("/");
   return index === -1 ? trimmed : trimmed.slice(index + 1);
 }
 
+function sameRoot(a: string, b: string): boolean {
+  const ra = pathRoot(toPosixPath(a));
+  const rb = pathRoot(toPosixPath(b));
+  if (isWindowsDrivePath(a) || isWindowsDrivePath(b)) return ra.toLowerCase() === rb.toLowerCase();
+  return ra === rb;
+}
+
+function toFileHref(absPath: string): string {
+  const p = normalizeAbsolute(absPath);
+  if (isWindowsDrivePath(p)) {
+    // file:///C:/...
+    return `file:///${p}`;
+  }
+  if (isUncPath(p)) {
+    // //server/share/foo -> file://server/share/foo
+    return `file:${p}`;
+  }
+  // POSIX
+  return `file://${p}`;
+}
+
 function relativePosix(from: string, to: string): string {
-  const fromParts = splitPosix(normalizeAbsolute(from));
-  const toParts = splitPosix(normalizeAbsolute(to));
+  const fromNorm = normalizeAbsolute(from);
+  const toNorm = normalizeAbsolute(to);
+  // Different roots (e.g. different Windows drives) cannot be relative; use file URL.
+  if (!sameRoot(fromNorm, toNorm)) {
+    return toFileHref(toNorm);
+  }
+  const fromParts = splitPosix(fromNorm);
+  const toParts = splitPosix(toNorm);
+  // Case-insensitive comparison on Windows drive paths.
+  const win = isWindowsDrivePath(fromNorm) || isWindowsDrivePath(toNorm) || isUncPath(fromNorm);
   let common = 0;
   while (
     common < fromParts.length &&
     common < toParts.length &&
-    fromParts[common] === toParts[common]
+    (win ? fromParts[common]!.toLowerCase() === toParts[common]!.toLowerCase() : fromParts[common] === toParts[common])
   ) {
     common++;
   }
   const up = Array.from({ length: fromParts.length - common }, () => "..");
-  return [...up, ...toParts.slice(common)].join("/");
+  const parts = [...up, ...toParts.slice(common)];
+  return parts.join("/") || ".";
 }
 
 export const LIBRARY_IMPORT_PREFIX = "trag/";
@@ -247,9 +335,12 @@ export function rewriteGraphImports(
       imp.specifier.startsWith(".") || imp.specifier.startsWith("/")
         ? rewriteModuleSpecifier(imp.specifier, options.target)
         : imp.specifier;
-    let rel = relativePosix(thisDir, targetPath).split("/").join("/");
+    let rel = toPosixPath(relativePosix(thisDir, targetPath));
+    // Never prepend './' to an already-absolute specifier (Windows drive, UNC, or file URL).
+    const isAbsoluteSpecifier =
+      /^[a-zA-Z]:\//.test(rel) || rel.startsWith("//") || rel.startsWith("file:");
     const isRelative = rel === "." || rel === ".." || rel.startsWith("./") || rel.startsWith("../");
-    if (!isRelative) rel = `./${rel}`;
+    if (!isRelative && !isAbsoluteSpecifier) rel = `./${rel}`;
     const needle = `from ${JSON.stringify(fromSpec)};`;
     out = out.split(needle).join(`from ${JSON.stringify(rel)};`);
   }

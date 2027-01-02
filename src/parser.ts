@@ -2348,6 +2348,10 @@ export class Parser {
         const t = this.advance();
         pattern = { kind: "Identifier", name: "_", span: t.span } as Identifier;
         isElse = true;
+      } else if ((this.check("default") || (this.current().kind === "identifier" && this.current().lexeme === "default")) && (this.peek().kind === "=>" || this.peek().kind === "if")) {
+        const t = this.advance();
+        pattern = { kind: "Identifier", name: "_", span: t.span } as Identifier;
+        isElse = true;
       } else if (this.current().kind === "identifier" && this.current().lexeme === "_" && (this.peek().kind === "=>" || this.peek().kind === "if")) {
         const t = this.advance();
         pattern = { kind: "Identifier", name: "_", span: t.span } as Identifier;
@@ -2378,9 +2382,17 @@ export class Parser {
         }
       }
       this.expect("=>", "Expected '=>' in match case");
-      let body: Expression | BlockStatement;
+      let body: Expression | BlockStatement | ReturnStatement;
       if (this.check("{")) body = this.parseBlockStatement();
-      else body = this.parseExpression();
+      else if (this.check("return")) {
+        const ret = this.parseReturnOrPostfix();
+        if (ret.kind === "Return") {
+          body = ret;
+        } else {
+          // Postfix-if on return (`return x if cond`) — wrap as a block.
+          body = { kind: "Block", statements: [ret], span: ret.span } as BlockStatement;
+        }
+      } else body = this.parseExpression();
       cases.push({ pattern, guard, body, span: { start: pStart.span.start, end: (body as any).span.end } });
       this.match(",");
       this.match(";");

@@ -1,10 +1,10 @@
 # TRAGScript Agent Notes
 
-## v1.11.1 notes
+## v1.12.0 notes
 - New stdlib module: `trag/puter` (`Lib/puter.trag`, registered in `src/stdlib.ts`) — zero-config Puter.js wrapper. Browser: auto-injects `https://puter.com` and awaits readiness; Node/Bun: in-memory KV/FS fallback and clear errors for browser-only AI/auth calls (no crashes in `tragc check/run`/tests).
 - `trag/puter` exports: `puterReady`, `puterChat`, `puterTxt2Img`, `puterKvSet/Get/Del/List`, `puterFsWrite/Read/Mkdir/ReadDir`, `puterSignIn/SignOut/User/IsSignedIn`.
 - `trag/sbm` upgraded to Sunlit Bitmap 2.0 (backwards-compatible with v1): v2 text directives (`@title/@author/@fps/@pivot/@hitbox/@tags/@custom/@palette/@layer/@frame/@anim`), named colors, RLE (`color*N`/`N*color`/`Ncolor`), `repeat N:`, alpha-composited layers/frames; binary `SBM\x02` decode (`decodeSbmBinary(bytes)`, zlib in Node/Bun/browser) + `getSbmAnimFrames(parsed, animName)`.
-- Version bump: `1.10.0` -> `1.11.1` (`package.json`, `editors/vscode/package.json`, `src/cli.ts`, `src/lsp.ts`, README/docs metadata).
+- Version bump: `1.10.0` -> `1.12.0` (`package.json`, `editors/vscode/package.json`, `src/cli.ts`, `src/lsp.ts`, README/docs metadata).
 
 ## v1.10.0 notes
 - Language core: `interface` declarations (structural conformance on `implements` and interface-typed vars/params/returns), class `get`/`set` accessors (native ES2022 emit), `defer` statements (block-scope LIFO cleanup via `try/finally`), and fixed-width integer runtime semantics for explicitly-typed `byte`/`int`/`uint`/`long`/`ulong` (wrapping on init/assignment/compound assignment and explicit casts).

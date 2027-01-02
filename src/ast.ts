@@ -709,7 +709,7 @@ export type AssignmentTarget = Identifier | MemberExpression | IndexExpression;
 export interface MatchCase extends BaseNode {
   pattern: Expression; // Identifier, CallExpression (variant destructure), literal, or wildcard Identifier '_'
   guard?: Expression;
-  body: Expression | BlockStatement;
+  body: Expression | BlockStatement | ReturnStatement;
 }
 
 export interface MatchExpression extends BaseNode {

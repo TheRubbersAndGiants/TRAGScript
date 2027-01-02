@@ -71,7 +71,7 @@ function makeSbmV2Binary(): Uint8Array {
   return out;
 }
 
-describe("v1.11.1 stdlib: trag/puter (typecheck + runtime smoke)", () => {
+describe("v1.12.0 stdlib: trag/puter (typecheck + runtime smoke)", () => {
   it("typechecks a program importing trag/puter exports", () => {
     const dir = makeTempDir("trag-puter-check-");
     const src = `
@@ -155,7 +155,7 @@ describe("v1.11.1 stdlib: trag/puter (typecheck + runtime smoke)", () => {
   });
 });
 
-describe("v1.11.1 stdlib: trag/sbm v1 compat + v2 text/binary", () => {
+describe("v1.12.0 stdlib: trag/sbm v1 compat + v2 text/binary", () => {
   it("keeps v1 parseSbm/toSbm/sbmToSvg behavior", async () => {
     const mod: any = await runLib("sbm", `
       import { parseSbm, toSbm, sbmToSvg } from "./lib.trag"

@@ -1270,6 +1270,9 @@ export class CodeGenerator {
       case "Assignment":
         return this.emitAssignment(statement, level);
       case "ExpressionStatement": {
+        if (statement.expression?.kind === "MatchExpression" && this.matchHasReturnArms(statement.expression)) {
+          return this.emitMatchStatement(statement.expression, level);
+        }
         const expression = this.emitExpression(statement.expression, 0, level);
         return `${this.indent(level)}${expression};`;
       }
@@ -1476,6 +1479,62 @@ export class CodeGenerator {
       const asyncPrefix = m.async ? "async " : "";
       lines.push(`${this.indent(level)}${name}.prototype.${propertyKey(m.name)} = ${asyncPrefix}function(${params})${body};`);
     }
+    return lines.join("\n");
+  }
+
+  private stmtContainsReturn(stmt: any): boolean {
+    if (!stmt) return false;
+    if (stmt.kind === "Return") return true;
+    if (stmt.kind === "Block") return (stmt.statements ?? []).some((s: any) => this.stmtContainsReturn(s));
+    if (stmt.kind === "If") {
+      return this.stmtContainsReturn(stmt.consequent) || (stmt.alternate ? this.stmtContainsReturn(stmt.alternate) : false);
+    }
+    return false;
+  }
+
+  private matchHasReturnArms(expr: any): boolean {
+    return (expr.cases ?? []).some((c: any) => {
+      if (!c?.body) return false;
+      if (c.body.kind === "Return") return true;
+      if (c.body.kind === "Block") return this.stmtContainsReturn(c.body);
+      return false;
+    });
+  }
+
+  private emitMatchStatement(expr: any, level: number): string {
+    const value = this.emitExpression(expr.value, 0, level);
+    const lines: string[] = [];
+    lines.push(`${this.indent(level)}{`);
+    lines.push(`${this.indent(level + 1)}const __m = ${value};`);
+    const cases = expr.cases ?? [];
+    cases.forEach((c: any, idx: number) => {
+      const cond = this.emitMatchCondition("__m", c.pattern, level + 1);
+      const head = `${this.indent(level + 1)}${idx === 0 ? "if" : "else if"} (${cond}) {`;
+      lines.push(head);
+      const indent = level + 2 + (c.guard ? 1 : 0);
+      if (c.guard) {
+        lines.push(`${this.indent(level + 2)}if (!(${this.emitExpression(c.guard, 0, level + 2)})) { /* no match */ } else {`);
+      }
+      if (c.pattern?.kind === "CallExpression" && c.pattern.callee?.kind === "Identifier") {
+        const args = c.pattern.args ?? [];
+        args.forEach((a: any, i: number) => {
+          if (a.kind === "Identifier") {
+            lines.push(`${this.indent(indent)}const ${a.name} = __m.${a.name} ?? __m[${JSON.stringify(a.name)}] ?? Object.values(__m).slice(1)[${i}];`);
+          }
+        });
+      }
+      if (c.body?.kind === "Block") {
+        const stmts = c.body.statements ?? [];
+        for (const s of stmts) lines.push(this.emitStatement(s, indent));
+      } else if (c.body?.kind === "Return") {
+        lines.push(this.emitStatement(c.body, indent));
+      } else {
+        lines.push(`${this.indent(indent)}${this.emitExpression(c.body, 0, indent)};`);
+      }
+      if (c.guard) lines.push(`${this.indent(level + 2)}}`);
+      lines.push(`${this.indent(level + 1)}}`);
+    });
+    lines.push(`${this.indent(level)}}`);
     return lines.join("\n");
   }
 
@@ -2084,6 +2143,8 @@ export class CodeGenerator {
               lines.push(...this.emitStatementLines(stmts, indent));
               lines.push(`${this.indent(indent)}return undefined;`);
             }
+          } else if (c.body?.kind === "Return") {
+            lines.push(this.emitStatement(c.body, indent));
           } else {
             lines.push(`${this.indent(indent)}return ${this.emitExpression(c.body, 0, indent)};`);
           }
