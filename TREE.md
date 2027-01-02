@@ -49,7 +49,7 @@ TRAGScript/
 |   `-- vector.trag (224 lines)
 |-- Makefile (76 lines)
 |-- README.md (599 lines)
-|-- TREE.md (183 lines)
+|-- TREE.md (186 lines)
 |-- assets/
 |   |-- readme-ecosystem.svg (83 lines)
 |   `-- readme-pipeline.svg (91 lines)
